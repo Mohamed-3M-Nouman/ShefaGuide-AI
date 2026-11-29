@@ -45,43 +45,6 @@ function getSafeUrl(value) {
   return null;
 }
 
-function splitSpeechChunks(text, maxLength = 220) {
-  const normalized = (text || "").replace(/\s+/g, " ").trim();
-  if (!normalized) return [];
-  if (normalized.length <= maxLength) return [normalized];
-
-  const sentences = normalized.split(/(?<=[.!؟?\n])\s+/);
-  const chunks = [];
-  let current = "";
-
-  for (const sentence of sentences) {
-    if (!sentence) continue;
-    if (sentence.length > maxLength) {
-      if (current) {
-        chunks.push(current.trim());
-        current = "";
-      }
-      for (let i = 0; i < sentence.length; i += maxLength) {
-        chunks.push(sentence.slice(i, i + maxLength).trim());
-      }
-      continue;
-    }
-
-    const candidate = current ? `${current} ${sentence}` : sentence;
-    if (candidate.length <= maxLength) {
-      current = candidate;
-    } else {
-      if (current) chunks.push(current.trim());
-      current = sentence;
-    }
-  }
-
-  if (current.trim()) {
-    chunks.push(current.trim());
-  }
-  return chunks;
-}
-
 function base64ToBlobUrl(base64, mimeType) {
   const binaryString = window.atob(base64);
   const bytes = new Uint8Array(binaryString.length);
@@ -184,91 +147,6 @@ export default function TriageCard({
       parts.push(`الأسئلة التوضيحية: ${clarifying_questions.join("، ")}`);
     }
     return parts.join("\n\n").trim() || "إرشادات الفرز الطبي المبدئي";
-  }
-
-  function resolveArabicVoice() {
-    const voices = window.speechSynthesis.getVoices();
-    return (
-      voices.find((v) => v.lang.toLowerCase() === "ar-eg") ||
-      voices.find((v) => v.lang.toLowerCase().startsWith("ar")) ||
-      null
-    );
-  }
-
-  function playBrowserSpeechSynthesis(textToSpeak) {
-    if (typeof window === "undefined" || !("speechSynthesis" in window)) {
-      setIsPlayingAudio(false);
-      setIsLoadingAudio(false);
-      setAudioError("المتصفح الحالي لا يدعم تشغيل الصوت تلقائياً.");
-      return;
-    }
-
-    const chunks = splitSpeechChunks(textToSpeak);
-    if (chunks.length === 0) {
-      setIsPlayingAudio(false);
-      setIsLoadingAudio(false);
-      return;
-    }
-
-    const sessionToken = ++speechSessionRef.current;
-    window.speechSynthesis.cancel();
-
-    const startSpeaking = () => {
-      if (speechSessionRef.current !== sessionToken) return;
-      const arabicVoice = resolveArabicVoice();
-
-      const speakChunk = (index) => {
-        if (speechSessionRef.current !== sessionToken) return;
-        if (index >= chunks.length) {
-          setIsPlayingAudio(false);
-          setIsLoadingAudio(false);
-          return;
-        }
-
-        const utterance = new SpeechSynthesisUtterance(chunks[index]);
-        utterance.lang = arabicVoice?.lang || "ar-EG";
-        utterance.rate = 0.95;
-        if (arabicVoice) {
-          utterance.voice = arabicVoice;
-        }
-
-        utterance.onstart = () => {
-          if (speechSessionRef.current !== sessionToken) return;
-          setIsPlayingAudio(true);
-          setIsLoadingAudio(false);
-        };
-        utterance.onend = () => {
-          if (speechSessionRef.current !== sessionToken) return;
-          speakChunk(index + 1);
-        };
-        utterance.onerror = () => {
-          if (speechSessionRef.current !== sessionToken) return;
-          setIsPlayingAudio(false);
-          setIsLoadingAudio(false);
-          setAudioError("تعذر تشغيل الصوت عبر المتصفح؛ يرجى قراءة الإرشادات نصياً.");
-        };
-
-        window.speechSynthesis.speak(utterance);
-      };
-
-      speakChunk(0);
-    };
-
-    const existingVoices = window.speechSynthesis.getVoices();
-    if (existingVoices.length > 0) {
-      startSpeaking();
-      return;
-    }
-
-    let started = false;
-    const triggerOnce = () => {
-      if (started) return;
-      started = true;
-      window.speechSynthesis.removeEventListener?.("voiceschanged", triggerOnce);
-      startSpeaking();
-    };
-    window.speechSynthesis.addEventListener?.("voiceschanged", triggerOnce);
-    setTimeout(triggerOnce, 150);
   }
 
   async function handleAudioPlayback() {

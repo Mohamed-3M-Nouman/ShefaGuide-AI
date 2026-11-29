@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Generator
 from typing import Any
+
+os.environ.setdefault("SKIP_QDRANT_AUTO_INGEST", "1")
+os.environ["GEMINI_MODEL"] = "gemini-3.8-flash"
+os.environ["SOVEREIGNEG_MODEL"] = "gemini-3.8-flash"
 
 import pytest
 from starlette.testclient import TestClient
@@ -29,6 +34,11 @@ def reset_session_store(monkeypatch: pytest.MonkeyPatch) -> Generator[None, None
     """Reset session store and isolate unit/gateway tests from live .env LLM API calls."""
     monkeypatch.setattr(agent_tools, "_has_live_gemini_key", lambda: False)
     monkeypatch.setattr(agent_tools, "_has_live_sovereigneg_key", lambda: False)
+    reset_cb = getattr(agent_tools, "reset_llm_circuit_breakers", None)
+    if callable(reset_cb):
+        reset_cb()
     session_store.reset()
     yield
+    if callable(reset_cb):
+        reset_cb()
     session_store.reset()

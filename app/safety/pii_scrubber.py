@@ -6,16 +6,28 @@ import re
 
 REDACTED_TOKEN: str = "[REDACTED]"
 
+_ANY_DIGIT: str = r"[0-9\u0660-\u0669\u06F0-\u06F9]"
+_ZERO: str = r"[0\u0660\u06F0]"
+_ONE: str = r"[1\u0661\u06F1]"
+_TWO: str = r"[2\u0662\u06F2]"
+_MOBILE_SECOND: str = r"[0125\u0660\u0661\u0662\u0665\u06F0\u06F1\u06F2\u06F5]"
+
 # 1. Egyptian 14-digit National ID (starts with century digit 2 or 3, followed by YYMMDD, governorate, etc.)
-# Also catches general 14-digit continuous numbers to ensure zero PHI leakage.
+# Also catches general 14-digit continuous numbers (ASCII or Arabic-Indic) to ensure zero PHI leakage.
 EGYPTIAN_NATIONAL_ID_PATTERN: re.Pattern[str] = re.compile(
-    r"(?<!\d)(?<!\d\.)(?:[23]\d{13}|\d{14})(?!\d)(?!\.\d)"
+    rf"(?<!{_ANY_DIGIT})(?<!{_ANY_DIGIT}\.)(?:[23\u0662\u0663\u06F2\u06F3]{_ANY_DIGIT}{{13}}|{_ANY_DIGIT}{{14}})(?!{_ANY_DIGIT})(?!\.{_ANY_DIGIT})"
 )
 
-# 2. Egyptian mobile phone numbers:
-# Supports optional +20 or 0020 or 20 prefix, optional separators, and 01[0125]XXXXXXXX
+# 2. Egyptian mobile phone numbers & landlines (ASCII and Arabic-Indic digits):
+# Supports optional +20 / 0020 / 20 prefix, optional separators, 01[0125]XXXXXXXX mobile,
+# 02/03 + 7-8 digits (Cairo/Alex), and 0[45689]X + 7 digits (regional governorate landlines).
 EGYPTIAN_PHONE_PATTERN: re.Pattern[str] = re.compile(
-    r"(?<!\d)(?:(?:\+|00)?20[\s\-]?)?0?1[0125](?:[\s\-]?\d){8}(?!\d)"
+    rf"(?<!{_ANY_DIGIT})(?:(?:\+|{_ZERO}{{2}})?{_TWO}{_ZERO}[\s\-]?)?"
+    rf"(?:"
+    rf"{_ZERO}?{_ONE}{_MOBILE_SECOND}(?:[\s\-]?{_ANY_DIGIT}){{8}}"
+    rf"|{_ZERO}[23\u0662\u0663\u06F2\u06F3][\s\-]?{_ANY_DIGIT}{{7,8}}"
+    rf"|{_ZERO}[45689\u0664\u0665\u0666\u0668\u0669\u06F4\u06F5\u06F6\u06F8\u06F9]{_ANY_DIGIT}[\s\-]?{_ANY_DIGIT}{{7}}"
+    rf")(?!{_ANY_DIGIT})"
 )
 
 # 3. Email addresses

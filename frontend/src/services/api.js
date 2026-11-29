@@ -13,15 +13,27 @@ export function getSupervisorKey() {
   try {
     const saved = window.localStorage.getItem(SUPERVISOR_STORAGE_KEY);
     if (saved && saved.trim()) return saved.trim();
-  } catch {}
-  return (import.meta.env.VITE_SUPERVISOR_KEY ?? "").trim();
+  } catch (err) {
+    console.warn("Unable to read supervisor key from localStorage:", err);
+  }
+  return "";
 }
 
 export function setSupervisorKey(key) {
   try {
     if (key && key.trim()) window.localStorage.setItem(SUPERVISOR_STORAGE_KEY, key.trim());
     else window.localStorage.removeItem(SUPERVISOR_STORAGE_KEY);
-  } catch {}
+  } catch (err) {
+    console.warn("Unable to persist supervisor key to localStorage:", err);
+  }
+}
+
+export function clearSupervisorKey() {
+  try {
+    window.localStorage.removeItem(SUPERVISOR_STORAGE_KEY);
+  } catch (err) {
+    console.warn("Unable to clear supervisor key from localStorage:", err);
+  }
 }
 
 function getSupervisorHeaders(extra = {}) {
@@ -191,9 +203,11 @@ export async function fetchEscalations({ status, limit = 50 } = {}) {
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
-    throw new Error(
+    const err = new Error(
       formatErrorDetail(errorData, `تعذر جلب بلاغات الطوارئ (${response.status})`)
     );
+    err.status = response.status;
+    throw err;
   }
 
   return await response.json();
@@ -218,9 +232,11 @@ export async function patchEscalationStatus(escalationId, status) {
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
-    throw new Error(
+    const err = new Error(
       formatErrorDetail(errorData, `تعذر تحديث حالة البلاغ (${response.status})`)
     );
+    err.status = response.status;
+    throw err;
   }
 
   return await response.json();
@@ -242,9 +258,11 @@ export async function fetchAuditLogs({ limit = 50, escalated_only = false } = {}
 
   if (!response.ok) {
     const errorData = await response.json().catch(() => null);
-    throw new Error(
+    const err = new Error(
       formatErrorDetail(errorData, `تعذر جلب سجلات التدقيق (${response.status})`)
     );
+    err.status = response.status;
+    throw err;
   }
 
   return await response.json();
@@ -252,7 +270,15 @@ export async function fetchAuditLogs({ limit = 50, escalated_only = false } = {}
 
 /**
  * Create an EventSource connection for real-time emergency escalations stream.
+ * @param {{ replayRecent?: boolean }} [options]
  */
-export function createEscalationEventSource() {
-  return (() => { const k = getSupervisorKey(); const u = new URL(`${API_BASE_URL}/api/v1/escalations/stream`); if (k) u.searchParams.set("supervisor_key", k); return new EventSource(u.toString()); })();
+export function createEscalationEventSource({ replayRecent = false } = {}) {
+  const base = API_BASE_URL || window.location.origin;
+  const url = new URL("/api/v1/escalations/stream", base);
+  url.searchParams.set("replay_recent", replayRecent ? "true" : "false");
+  const key = getSupervisorKey();
+  if (key) {
+    url.searchParams.set("supervisor_key", key);
+  }
+  return new EventSource(url.toString());
 }

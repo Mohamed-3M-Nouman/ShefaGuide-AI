@@ -16,15 +16,22 @@ from langgraph.graph import END, START, StateGraph
 from app.agent.session_store import (
     MAX_CLARIFICATION_TURNS,
     TURN_SEPARATOR,
+    format_conversation_context,
+    get_previously_asked_questions,
     session_store,
 )
 from app.agent.state import TriageState
+from app.agent.tools import (
+    build_greeting_response_fields,
+    is_casual_greeting_or_chitchat,
+)
 from app.safety.pii_scrubber import (
     ARABIC_NAME_INTRO_PATTERN,
     EGYPTIAN_NATIONAL_ID_PATTERN,
     EGYPTIAN_PHONE_PATTERN,
     EMAIL_PATTERN,
     ENGLISH_NAME_INTRO_PATTERN,
+    contains_pii,
     scrub_pii,
 )
 from app.safety.red_flags import (
@@ -136,6 +143,14 @@ def _detect_pii_types(raw_text: str) -> list[str]:
     return detected
 
 
+def _safe_response_session_id(session_id: str) -> str:
+    """Ensure TriageResponse.session_id never echoes PII if caller passed PII inside session_id."""
+    raw = (session_id or "fallback-session").strip() or "fallback-session"
+    if contains_pii(raw):
+        return "session_redacted"
+    return raw
+
+
 def build_safe_fallback_response(
     session_id: str = "fallback-session",
     reason_ar: str | None = None,
@@ -175,20 +190,46 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     prior_session = session_store.get_session(session_id) if session_id else None
     prior_history: list[str] = []
     prior_negated: list[str] = []
-    if prior_session is not None and (not validation.rejection_flag or current_has_red_flag):
+    prior_red_flags: list[str] = (
+        list(prior_session.last_red_flags_detected) if prior_session is not None else []
+    )
+    prior_has_red_flag = bool(prior_red_flags)
+    is_greeting = (
+        not current_has_red_flag
+        and not prior_has_red_flag
+        and not validation.rejection_flag
+        and is_casual_greeting_or_chitchat(current_turn_scrubbed)
+    )
+    conversation_context = format_conversation_context(prior_session)
+    previously_asked = get_previously_asked_questions(prior_session)
+
+    if is_greeting:
+        prior_history = list(prior_session.scrubbed_history) if prior_session is not None else []
+        prior_negated = (
+            list(prior_session.cumulative_negated_red_flags) if prior_session is not None else []
+        )
+        scrubbed_input = current_turn_scrubbed
+        clarification_count = prior_session.clarification_count if prior_session is not None else state_count
+        conversation_history = list(prior_history)
+    elif prior_session is not None and (
+        not validation.rejection_flag or current_has_red_flag or prior_has_red_flag
+    ):
         prior_history = list(prior_session.scrubbed_history)
         prior_negated = list(prior_session.cumulative_negated_red_flags)
         scrubbed_input = TURN_SEPARATOR.join([*prior_history, current_turn_scrubbed])
         clarification_count = max(state_count, prior_session.clarification_count + 1)
+        conversation_history = [*prior_history, current_turn_scrubbed]
     else:
         scrubbed_input = current_turn_scrubbed
         clarification_count = state_count
+        conversation_history = [current_turn_scrubbed]
 
-    conversation_history = [*prior_history, current_turn_scrubbed]
     max_reached = clarification_count >= MAX_CLARIFICATION_TURNS
 
     # Red flags on the combined multi-turn picture
-    rf_combined = evaluate_red_flags(scrubbed_input) if prior_history else rf_current
+    rf_combined = (
+        evaluate_red_flags(scrubbed_input) if (prior_history and not is_greeting) else rf_current
+    )
     combined_has_red_flag = rf_combined.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION
     rf_eval = rf_combined if combined_has_red_flag or not current_has_red_flag else rf_current
 
@@ -198,16 +239,22 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     base_update: TriageState = {
         "scrubbed_input": scrubbed_input,
         "current_turn_scrubbed": current_turn_scrubbed,
+        "is_greeting_turn": is_greeting,
         "conversation_history": conversation_history,
+        "conversation_context": conversation_context,
+        "previously_asked_questions": previously_asked,
         "clarification_count": clarification_count,
         "max_clarification_reached": max_reached,
         "pii_redacted_types": pii_types,
     }
 
     # Precedence Rule: Life-threatening emergencies (on ANY turn) override rejections and clarification
-    if current_has_red_flag or combined_has_red_flag:
-        matched = _merge_unique(rf_combined.matched_phrases_ar, rf_current.matched_phrases_ar)
+    if current_has_red_flag or combined_has_red_flag or prior_has_red_flag:
+        matched = _merge_unique(prior_red_flags, rf_combined.matched_phrases_ar)
+        matched = _merge_unique(matched, rf_current.matched_phrases_ar)
         doc_ids = _merge_unique(rf_combined.linked_doc_ids, rf_current.linked_doc_ids)
+        if not doc_ids and prior_session is not None:
+            doc_ids = list(prior_session.last_retrieved_doc_ids)
         return {
             **base_update,
             "is_valid_input": True,
@@ -235,11 +282,13 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
 
 
 def route_after_validation(state: TriageState) -> str:
-    """Conditional Edge 1: Fast-Path to emergency escalation, safe rejection, or dialect normalization."""
+    """Conditional Edge 1: Fast-Path to emergency escalation, safe rejection, greeting, or dialect normalization."""
     if state.get("rule_urgency") == UrgencyLevel.EMERGENCY_ESCALATION:
         return "mandatory_escalation_node"
     if not state.get("is_valid_input", True):
         return "safe_rejection_node"
+    if state.get("is_greeting_turn"):
+        return "greeting_fast_path_node"
     return "normalize_dialect_node"
 
 
@@ -297,6 +346,8 @@ def normalize_dialect_node(state: TriageState) -> TriageState:
                             "clinical_term_en": entry.get("clinical_term_en", ""),
                             "category": entry["category"],
                             "is_red_flag": bool(entry.get("is_red_flag", False)),
+                            "is_confirmed_red_flag": bool(entry.get("is_red_flag", False)),
+                            "confidence": 1.0,
                             "recommended_specialty": entry.get("recommended_specialty", ""),
                             "linked_doc_ids": list(entry.get("linked_doc_ids", [])),
                         }
@@ -345,9 +396,14 @@ def deterministic_red_flag_node(state: TriageState) -> TriageState:
         if neg not in negated_red_flags:
             negated_red_flags.append(neg)
 
-    # Also check if dialect normalization surfaced a non-negated red-flag slang entry
+    # Only escalate dialect-normalized red-flag entries backed by strong confidence (>= 0.6)
     for term in state.get("matched_slang_terms", []):
-        if term.get("is_red_flag"):
+        is_confirmed = bool(
+            term.get("is_confirmed_red_flag")
+            if "is_confirmed_red_flag" in term
+            else (term.get("is_red_flag") and float(term.get("confidence", 0.0)) >= 0.6)
+        )
+        if is_confirmed:
             rule_urgency = UrgencyLevel.EMERGENCY_ESCALATION
             clinical_ar = str(term.get("clinical_term_ar", "")).strip()
             if clinical_ar and clinical_ar not in red_flags_detected:
@@ -392,7 +448,7 @@ def mandatory_escalation_node(state: TriageState) -> TriageState:
     primary_category = state.get("primary_category", SymptomCategory.CARDIOPULMONARY)
 
     response = TriageResponse(
-        session_id=session_id,
+        session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
         recommended_specialty=EMERGENCY_SPECIALTY_AR,
         symptom_category=primary_category,
@@ -426,7 +482,7 @@ def safe_rejection_node(state: TriageState) -> TriageState:
     final_urgency = UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
 
     response = TriageResponse(
-        session_id=session_id,
+        session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
         recommended_specialty=REJECTION_SPECIALTY_AR,
         symptom_category=SymptomCategory.UNKNOWN,
@@ -446,6 +502,39 @@ def safe_rejection_node(state: TriageState) -> TriageState:
         "retrieved_citations": citations,
         "escalation_triggered": False,
         "route_taken": "safe_rejection",
+        "response": response,
+    }
+
+
+def greeting_fast_path_node(state: TriageState) -> TriageState:
+    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/thanks without burning turns."""
+    session_id = state.get("session_id", "fallback-session")
+    current_turn = state.get("current_turn_scrubbed") or state.get("scrubbed_input", "")
+    specialty, questions, rationale_ar = build_greeting_response_fields(current_turn)
+    citations = [get_default_citation("NHS-SYS-005")]
+    final_urgency = UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
+
+    response = TriageResponse(
+        session_id=_safe_response_session_id(session_id),
+        urgency_level=final_urgency,
+        recommended_specialty=specialty,
+        symptom_category=SymptomCategory.UNKNOWN,
+        rationale_ar=rationale_ar,
+        clarifying_questions=questions,
+        negated_red_flags=list(state.get("negated_red_flags", [])),
+        citations=citations,
+        disclaimer_ar=DEFAULT_DISCLAIMER_AR,
+        escalation_triggered=False,
+    )
+
+    return {
+        "final_urgency": final_urgency,
+        "recommended_specialty": specialty,
+        "rationale_ar": rationale_ar,
+        "clarifying_questions": questions,
+        "retrieved_citations": citations,
+        "escalation_triggered": False,
+        "route_taken": "greeting_fast_path",
         "response": response,
     }
 
@@ -553,11 +642,21 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "لإجراء الفحص الإكلينيكي وتقييم الحالة بدقة."
     )
     escalation_triggered = final_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+    red_flags_detected = list(state.get("red_flags_detected", []))
+    if escalation_triggered:
+        specialty = EMERGENCY_SPECIALTY_AR
+        questions = []
+        if "123" not in rationale_ar:
+            rationale_ar = (
+                f"{rationale_ar.rstrip()} يجب التوجه فوراً إلى طوارئ المستشفى أو الاتصال بالإسعاف (123)."
+            ).strip()
+        if not red_flags_detected:
+            red_flags_detected = ["علامات خطورة سريرية تستوجب الطوارئ فوراً"]
 
     # Deterministic Max-3-Turns Safety Guardrail (FR-10): stop clarifying, direct to a doctor.
     clarification_count = int(state.get("clarification_count", 0) or 0)
     max_reached = clarification_count >= MAX_CLARIFICATION_TURNS
-    route_taken = "clinical_assessment"
+    route_taken = "fast_path_emergency" if escalation_triggered else "clinical_assessment"
     still_unresolved = (
         final_urgency == UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
         or bool(questions)
@@ -571,7 +670,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         route_taken = "max_clarification_fallback"
 
     response = TriageResponse(
-        session_id=session_id,
+        session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
         recommended_specialty=specialty,
         symptom_category=category,
@@ -591,6 +690,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "rationale_ar": rationale_ar,
         "clarifying_questions": questions,
         "retrieved_citations": final_citations,
+        "red_flags_detected": red_flags_detected,
         "escalation_triggered": escalation_triggered,
         "max_clarification_reached": max_reached,
         "route_taken": route_taken,
@@ -613,6 +713,7 @@ def build_triage_graph() -> Any:
     workflow.add_node("deterministic_red_flag_node", deterministic_red_flag_node)
     workflow.add_node("mandatory_escalation_node", mandatory_escalation_node)
     workflow.add_node("safe_rejection_node", safe_rejection_node)
+    workflow.add_node("greeting_fast_path_node", greeting_fast_path_node)
     workflow.add_node("retrieve_guidelines_node", retrieve_guidelines_node)
     workflow.add_node("clinical_assessment_node", clinical_assessment_node)
 
@@ -626,6 +727,7 @@ def build_triage_graph() -> Any:
         {
             "mandatory_escalation_node": "mandatory_escalation_node",
             "safe_rejection_node": "safe_rejection_node",
+            "greeting_fast_path_node": "greeting_fast_path_node",
             "normalize_dialect_node": "normalize_dialect_node",
         },
     )
@@ -649,6 +751,7 @@ def build_triage_graph() -> Any:
     # Terminal edges
     workflow.add_edge("mandatory_escalation_node", END)
     workflow.add_edge("safe_rejection_node", END)
+    workflow.add_edge("greeting_fast_path_node", END)
     workflow.add_edge("clinical_assessment_node", END)
 
     return workflow.compile()
@@ -669,7 +772,7 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
         current_turn = final_state.get("current_turn_scrubbed")
         if (
             not isinstance(response, TriageResponse)
-            or route_taken in (None, "safe_rejection")
+            or route_taken in (None, "safe_rejection", "greeting_fast_path")
             or not current_turn
         ):
             return
@@ -685,6 +788,8 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             clarification_count=int(final_state.get("clarification_count", 0) or 0),
             recommended_specialty=response.recommended_specialty,
             symptom_category=response.symptom_category.value,
+            assistant_rationale=response.rationale_ar,
+            asked_questions=response.clarifying_questions,
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("Session persistence skipped: %s", exc)

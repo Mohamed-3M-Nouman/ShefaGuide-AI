@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { AppContext } from "./appContext";
+import { clearSupervisorKey } from "../services/api";
 import { mockResponses } from "../data/mockResponses";
 
 const INITIAL_VAULT = {
@@ -178,6 +179,7 @@ export default function AppProvider({ children }) {
   }, []);
 
   const wipeAllMemory = useCallback(() => {
+    clearSupervisorKey();
     const fresh = createEmptySession(1);
     setAuthUser(INITIAL_GUEST_AUTH);
     setPatientVault(INITIAL_VAULT);

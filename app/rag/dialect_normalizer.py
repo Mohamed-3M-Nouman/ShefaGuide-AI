@@ -33,7 +33,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.safety.red_flags import normalize_arabic
+from app.safety.red_flags import is_negated_match, normalize_arabic
 from app.schemas.triage import SymptomCategory
 
 DEFAULT_LEXICON_PATH: Path = (
@@ -77,23 +77,13 @@ _STOPWORDS: frozenset[str] = _norm_set(
 # any body part and create false cues such as "رجلي الشمال" or "أربع أيام".
 _GENERIC_WORDS: frozenset[str] = _norm_set(
     """
-    شمال الشمال يمين اليمين جنب الجنب اتنين الاتنين تلات تلاتة أربع اربع خمس يوم يومين ايام
+    شمال الشمال يمين اليمين ايمن الأيمن ايسر الأيسر اتنين الاتنين تلات تلاتة أربع اربع خمس يوم يومين ايام
     أيام اسبوع أسبوع اسبوعين أسبوعين شهر شهرين ساعة ساعتين فيه فيها تحت فوق جوه بره ورا قدام
-    فجأة فجاه بسرعة كله كلها مرة بتروح وتيجي بيروح وبيجي بيجي بتيجي معا
+    فجأة فجاه بسرعة كله كلها مرة بتروح وتيجي بيروح وبيجي بيجي بتيجي معا جنب الجنب
     """
 )
 # Intensity words ("شديدة", "رهيب") are deliberately NOT generic: they separate red-flag entries
 # such as "كرشة نفس شديدة" from their routine counterparts.
-
-# A negator immediately before the symptom, optionally in the forms "مفيش X ولا <symptom>"
-# or "لا X ولا <symptom>". Mirrors the anchored negation logic of `app.safety.red_flags`.
-_NEGATION_PREFIX: re.Pattern[str] = re.compile(
-    normalize_arabic(
-        r"(?:مفيش|مافيش|معنديش|ماعنديش|لا\s+يوجد|لا\s+اشعر\s+بـ?|لا\s+اعاني\s+من|بدون|من\s+غير)"
-        r"(?:\s+لا)?(?:(?:\s+\S+){1,3}\s+ولا)?\s+$"
-    )
-)
-_NEGATION_WINDOW_CHARS: int = 40
 
 
 class MatchType(str, Enum):
@@ -459,7 +449,12 @@ class DialectNormalizer:
                 default=0.0,
             )
             evidence = 1.0 - 0.5**candidate.evidence
-            confidence = round(min(_MAX_PARTIAL_CONFIDENCE, max(coverage, evidence)), 3)
+            # A single bigram partial match (2 content tokens) must not cross RED_FLAG_MIN_CONFIDENCE
+            # on its own, preventing routine symptoms from falsely escalating as emergencies.
+            if entry.is_red_flag and len(candidate.matched_bigrams) < 2:
+                confidence = round(min(0.55, evidence), 3)
+            else:
+                confidence = round(min(_MAX_PARTIAL_CONFIDENCE, max(coverage, evidence)), 3)
             matches.append(
                 (
                     candidate.score,
@@ -532,9 +527,7 @@ def _bigrams(stems: list[str]) -> set[tuple[str, str]]:
 
 
 def _is_negated(normalized: str, start: int) -> bool:
-    window = normalized[max(0, start - _NEGATION_WINDOW_CHARS) : start]
-    # The window may cut a word in half; prepend a space so the anchored regex still works.
-    return bool(_NEGATION_PREFIX.search(" " + window if not window.startswith(" ") else window))
+    return is_negated_match(normalized, start)
 
 
 @lru_cache(maxsize=1)
@@ -563,6 +556,11 @@ def normalize_egyptian_dialect(text: str) -> dict[str, Any]:
                     else str(match.category)
                 ),
                 "is_red_flag": match.is_red_flag,
+                "is_confirmed_red_flag": bool(
+                    match.is_red_flag and match.confidence >= RED_FLAG_MIN_CONFIDENCE
+                ),
+                "confidence": round(match.confidence, 4),
+                "match_type": match.match_type.value,
                 "recommended_specialty": match.recommended_specialty,
                 "linked_doc_ids": list(match.linked_doc_ids),
             }

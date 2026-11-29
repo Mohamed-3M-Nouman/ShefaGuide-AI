@@ -3053,7 +3053,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
+      "WHO-CARDIO-005",
       "NHS-CARDIO-006"
     ]
   },
@@ -3100,12 +3100,12 @@
     ],
     "category": "cardiopulmonary",
     "clinical_term_en": "Nocturnal dyspnea / possible sleep-disordered breathing",
-    "clinical_term_ar": "ضيق تنفس ليلي / احتمال اضطراب التنفس أثناء النوم",
+    "clinical_term_ar": "ضيق تنفس ليلي متكرر أثناء النوم",
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-007",
-      "NHS-CARDIO-008"
+      "NHS-CARDIO-019",
+      "NHS-CARDIO-009"
     ]
   },
   {
@@ -3155,8 +3155,8 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-011",
-      "NHS-CARDIO-012"
+      "NHS-CARDIO-010",
+      "WHO-CARDIO-013"
     ]
   },
   {
@@ -3172,7 +3172,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
+      "WHO-CARDIO-005",
       "NHS-CARDIO-006"
     ]
   },
@@ -3189,8 +3189,8 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-007",
-      "NHS-CARDIO-013"
+      "WHO-CARDIO-007",
+      "WHO-CARDIO-013"
     ]
   },
   {
@@ -3274,8 +3274,8 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-012",
-      "NHS-CARDIO-013"
+      "NHS-CARDIO-010",
+      "WHO-CARDIO-013"
     ]
   },
   {
@@ -3342,8 +3342,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
-      "NHS-CARDIO-007"
+      "WHO-CARDIO-005",
+      "WHO-CARDIO-007"
     ]
   },
   {
@@ -3376,7 +3376,7 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-013",
+      "WHO-CARDIO-013",
       "NHS-CARDIO-014"
     ]
   },
@@ -3393,8 +3393,8 @@
     "is_red_flag": true,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
-      "NHS-CARDIO-007"
+      "WHO-CARDIO-005",
+      "WHO-CARDIO-007"
     ]
   },
   {
@@ -3462,7 +3462,7 @@
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
       "NHS-CARDIO-009",
-      "NHS-CARDIO-013"
+      "WHO-CARDIO-013"
     ]
   },
   {
@@ -3478,7 +3478,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
+      "WHO-CARDIO-005",
       "NHS-CARDIO-006"
     ]
   },
@@ -3491,7 +3491,7 @@
     ],
     "category": "cardiopulmonary",
     "clinical_term_en": "Burning sensation in chest / possible esophageal or cardiac origin",
-    "clinical_term_ar": "إحساس حرقة في الصدر / احتمال مريئي أو قلبي",
+    "clinical_term_ar": "إحساس حرقة في منتصف الصدر",
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
@@ -3581,7 +3581,7 @@
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
       "NHS-CARDIO-002",
-      "NHS-CARDIO-005"
+      "WHO-CARDIO-005"
     ]
   },
   {
@@ -3598,7 +3598,7 @@
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
       "NHS-CARDIO-010",
-      "NHS-CARDIO-013"
+      "WHO-CARDIO-013"
     ]
   },
   {
@@ -3614,8 +3614,8 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-011",
-      "NHS-CARDIO-012"
+      "NHS-CARDIO-002",
+      "NHS-CARDIO-010"
     ]
   },
   {
@@ -3631,7 +3631,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
+      "WHO-CARDIO-005",
       "NHS-CARDIO-006"
     ]
   },
@@ -3665,8 +3665,8 @@
     "is_red_flag": true,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
-      "NHS-CARDIO-007"
+      "WHO-CARDIO-005",
+      "WHO-CARDIO-007"
     ]
   },
   {
@@ -3678,7 +3678,7 @@
     ],
     "category": "cardiopulmonary",
     "clinical_term_en": "Left shoulder pain of possible cardiac origin",
-    "clinical_term_ar": "ألم الكتف الأيسر محتمل القلبية المنشأ",
+    "clinical_term_ar": "ألم الكتف الأيسر الممتد",
     "is_red_flag": true,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
@@ -3699,8 +3699,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
-      "NHS-CARDIO-007"
+      "WHO-CARDIO-005",
+      "WHO-CARDIO-007"
     ]
   },
   {
@@ -3716,7 +3716,7 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-013",
+      "WHO-CARDIO-013",
       "NHS-CARDIO-014"
     ]
   },
@@ -3733,7 +3733,7 @@
     "is_red_flag": false,
     "recommended_specialty": "أمراض الصدر والرئة",
     "linked_doc_ids": [
-      "NHS-CARDIO-007",
+      "WHO-CARDIO-007",
       "NHS-CARDIO-009"
     ]
   },
@@ -3750,7 +3750,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب القلب والأوعية الدموية",
     "linked_doc_ids": [
-      "NHS-CARDIO-005",
+      "WHO-CARDIO-005",
       "NHS-CARDIO-006"
     ]
   },
@@ -3785,7 +3785,7 @@
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
       "NHS-NEURO-001",
-      "NHS-NEURO-002"
+      "NHS-NEURO-009"
     ]
   },
   {
@@ -3801,7 +3801,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
-      "NHS-NEURO-002",
+      "NHS-NEURO-009",
       "NHS-NEURO-003"
     ]
   },
@@ -3836,7 +3836,7 @@
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
       "NHS-NEURO-006",
-      "NHS-NEURO-007"
+      "MAYO-NEURO-002"
     ]
   },
   {
@@ -3887,7 +3887,7 @@
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
       "NHS-NEURO-001",
-      "NHS-NEURO-002"
+      "NHS-NEURO-009"
     ]
   },
   {
@@ -3903,7 +3903,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
-      "NHS-NEURO-002",
+      "NHS-NEURO-009",
       "MAYO-NEURO-002"
     ]
   },
@@ -4035,7 +4035,7 @@
     ],
     "category": "neurological_ent_ophth",
     "clinical_term_en": "Lower limb weakness / possible motor deficit",
-    "clinical_term_ar": "ضعف في الأطراف السفلية / احتمال عجز حركي",
+    "clinical_term_ar": "ضعف في الأطراف السفلية وتأثر الحركة",
     "is_red_flag": false,
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
@@ -4073,8 +4073,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأنف والأذن والحنجرة",
     "linked_doc_ids": [
-      "NHS-NEURO-007",
-      "NHS-NEURO-008"
+      "NHS-NEURO-016",
+      "NHS-NEURO-003"
     ]
   },
   {
@@ -4158,7 +4158,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأنف والأذن والحنجرة",
     "linked_doc_ids": [
-      "NHS-NEURO-007",
+      "MAYO-NEURO-002",
       "NHS-NEURO-009"
     ]
   },
@@ -4311,7 +4311,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأنف والأذن والحنجرة",
     "linked_doc_ids": [
-      "NHS-NEURO-007",
+      "MAYO-NEURO-002",
       "MAYO-NEURO-007"
     ]
   },
@@ -4328,8 +4328,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
-      "NHS-NEURO-001",
-      "NHS-NEURO-002"
+      "NHS-NEURO-009",
+      "NHS-NEURO-016"
     ]
   },
   {
@@ -4460,7 +4460,7 @@
     ],
     "category": "neurological_ent_ophth",
     "clinical_term_en": "Voice changes / possible vocal cord involvement",
-    "clinical_term_ar": "تغيرات في الصوت / احتمال مشاركة الحبال الصوتية",
+    "clinical_term_ar": "تغيرات أو بحة مستمرة في الصوت",
     "is_red_flag": false,
     "recommended_specialty": "طب الأنف والأذن والحنجرة",
     "linked_doc_ids": [
@@ -4499,7 +4499,7 @@
     "recommended_specialty": "طب الأعصاب",
     "linked_doc_ids": [
       "NHS-NEURO-006",
-      "NHS-NEURO-007"
+      "MAYO-NEURO-002"
     ]
   },
   {
@@ -4600,7 +4600,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
+      "NHS-GI-011",
       "WHO-GI-007"
     ]
   },
@@ -4617,8 +4617,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
-      "NHS-GI-008"
+      "NHS-GI-011",
+      "MAYO-GI-008"
     ]
   },
   {
@@ -4719,7 +4719,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-008",
+      "MAYO-GI-008",
       "NHS-GI-009"
     ]
   },
@@ -4732,7 +4732,7 @@
     ],
     "category": "gastrointestinal",
     "clinical_term_en": "Right hypochondriac pain / possible hepatic origin",
-    "clinical_term_ar": "ألم تحت الضلوع من الجانب الأيمن / احتمال كبدي المنشأ",
+    "clinical_term_ar": "ألم تحت الضلوع في الجانب الأيمن",
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي وأمراض الكبد",
     "linked_doc_ids": [
@@ -4770,8 +4770,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
-      "NHS-GI-008"
+      "NHS-GI-011",
+      "MAYO-GI-008"
     ]
   },
   {
@@ -4838,8 +4838,8 @@
     "is_red_flag": true,
     "recommended_specialty": "الجراحة العامة",
     "linked_doc_ids": [
-      "NHS-GI-006",
-      "NHS-GI-007"
+      "NHS-GI-009",
+      "NHS-GI-002"
     ]
   },
   {
@@ -4923,8 +4923,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-005",
-      "NHS-GI-007"
+      "NHS-GI-004",
+      "MAYO-GI-008"
     ]
   },
   {
@@ -5025,8 +5025,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-004",
-      "NHS-GI-007"
+      "NHS-GI-002",
+      "NHS-GI-004"
     ]
   },
   {
@@ -5059,8 +5059,8 @@
     "is_red_flag": true,
     "recommended_specialty": "الجراحة العامة",
     "linked_doc_ids": [
-      "NHS-GI-006",
-      "NHS-GI-007"
+      "NHS-GI-009",
+      "MAYO-GI-030"
     ]
   },
   {
@@ -5127,8 +5127,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
-      "NHS-GI-008"
+      "NHS-GI-011",
+      "MAYO-GI-008"
     ]
   },
   {
@@ -5161,8 +5161,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
-      "WHO-GI-007"
+      "WHO-GI-026",
+      "NHS-GI-011"
     ]
   },
   {
@@ -5178,8 +5178,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-005",
-      "NHS-GI-007"
+      "MAYO-GI-008",
+      "NHS-GI-018"
     ]
   },
   {
@@ -5246,8 +5246,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-005",
-      "NHS-GI-007"
+      "NHS-GI-004",
+      "NHS-GI-002"
     ]
   },
   {
@@ -5263,8 +5263,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الجهاز الهضمي",
     "linked_doc_ids": [
-      "NHS-GI-007",
-      "NHS-GI-008"
+      "NHS-GI-011",
+      "MAYO-GI-008"
     ]
   },
   {
@@ -5297,8 +5297,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-003",
-      "NHS-MSK-004"
+      "MAYO-MSK-013",
+      "NHS-MSK-022"
     ]
   },
   {
@@ -5314,7 +5314,7 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-004",
+      "MAYO-MSK-004",
       "NHS-MSK-005"
     ]
   },
@@ -5331,8 +5331,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5416,8 +5416,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
-      "MAYO-MSK-013"
+      "NHS-MSK-006",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5433,8 +5433,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
-      "NHS-MSK-013"
+      "NHS-MSK-011",
+      "WHO-MSK-023"
     ]
   },
   {
@@ -5501,8 +5501,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5552,8 +5552,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
-      "NHS-MSK-013"
+      "NHS-MSK-011",
+      "WHO-MSK-023"
     ]
   },
   {
@@ -5569,8 +5569,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-003",
-      "NHS-MSK-004"
+      "MAYO-MSK-013",
+      "NHS-MSK-022"
     ]
   },
   {
@@ -5620,8 +5620,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
-      "NHS-MSK-013"
+      "NHS-MSK-011",
+      "WHO-MSK-023"
     ]
   },
   {
@@ -5637,8 +5637,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5654,8 +5654,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5671,8 +5671,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-011",
-      "NHS-MSK-012"
+      "NHS-MSK-005",
+      "NHS-MSK-006"
     ]
   },
   {
@@ -5773,7 +5773,7 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
+      "NHS-MSK-011",
       "WHO-MSK-008"
     ]
   },
@@ -5790,7 +5790,7 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-004",
+      "MAYO-MSK-004",
       "NHS-MSK-005"
     ]
   },
@@ -5807,8 +5807,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-013",
-      "NHS-MSK-014"
+      "NHS-MSK-021",
+      "MAYO-MSK-007"
     ]
   },
   {
@@ -5858,8 +5858,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-003",
-      "NHS-MSK-004"
+      "MAYO-MSK-013",
+      "NHS-MSK-003"
     ]
   },
   {
@@ -5875,8 +5875,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5892,8 +5892,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-MSK-012",
-      "MAYO-MSK-013"
+      "NHS-MSK-006",
+      "NHS-MSK-019"
     ]
   },
   {
@@ -5926,8 +5926,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-007",
-      "NHS-MSK-008"
+      "NHS-MSK-009",
+      "WHO-MSK-008"
     ]
   },
   {
@@ -5994,7 +5994,7 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-004",
+      "MAYO-MSK-004",
       "MAYO-MSK-012"
     ]
   },
@@ -6011,8 +6011,8 @@
     "is_red_flag": false,
     "recommended_specialty": "جراحة العظام",
     "linked_doc_ids": [
-      "NHS-MSK-013",
-      "NHS-MSK-014"
+      "NHS-MSK-021",
+      "MAYO-MSK-007"
     ]
   },
   {
@@ -6079,8 +6079,8 @@
     "is_red_flag": false,
     "recommended_specialty": "الأمراض الجلدية",
     "linked_doc_ids": [
-      "NHS-SYS-007",
-      "NHS-SYS-008"
+      "NHS-SYS-008",
+      "NHS-SYS-004"
     ]
   },
   {
@@ -6097,7 +6097,7 @@
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
       "NHS-SYS-002",
-      "NHS-SYS-003"
+      "WHO-SYS-003"
     ]
   },
   {
@@ -6126,7 +6126,7 @@
     ],
     "category": "systemic_fever_derm",
     "clinical_term_en": "Excessive hair loss / possible systemic or hormonal cause",
-    "clinical_term_ar": "تساقط شعر مفرط / احتمال سبب جهازي أو هرموني",
+    "clinical_term_ar": "تساقط شعر مفرط ومستمر",
     "is_red_flag": false,
     "recommended_specialty": "الأمراض الجلدية",
     "linked_doc_ids": [
@@ -6181,8 +6181,8 @@
     "is_red_flag": true,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
-      "WHO-SYS-013"
+      "WHO-GI-007",
+      "NHS-GI-010"
     ]
   },
   {
@@ -6215,7 +6215,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "WHO-SYS-003",
       "NHS-SYS-004"
     ]
   },
@@ -6368,7 +6368,6 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
       "WHO-SYS-003"
     ]
   },
@@ -6385,7 +6384,7 @@
     "is_red_flag": false,
     "recommended_specialty": "الروماتولوجيا",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "WHO-SYS-003",
       "NHS-SYS-004"
     ]
   },
@@ -6419,8 +6418,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب المسالك البولية",
     "linked_doc_ids": [
-      "NHS-SYS-006",
-      "NHS-SYS-007"
+      "NHS-SYS-001",
+      "NHS-SYS-018"
     ]
   },
   {
@@ -6454,7 +6453,7 @@
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
       "NHS-SYS-001",
-      "NHS-SYS-003"
+      "WHO-SYS-003"
     ]
   },
   {
@@ -6572,7 +6571,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "NHS-NEURO-012",
       "NHS-SYS-004"
     ]
   },
@@ -6606,8 +6605,8 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
-      "NHS-SYS-007"
+      "NHS-SYS-004",
+      "WHO-SYS-003"
     ]
   },
   {
@@ -6657,8 +6656,8 @@
     "is_red_flag": true,
     "recommended_specialty": "طب المسالك البولية",
     "linked_doc_ids": [
-      "NHS-SYS-006",
-      "NHS-SYS-007"
+      "NHS-SYS-001",
+      "NHS-SYS-006"
     ]
   },
   {
@@ -6674,8 +6673,8 @@
     "is_red_flag": true,
     "recommended_specialty": "طب الحساسية والمناعة",
     "linked_doc_ids": [
-      "NHS-SYS-007",
-      "WHO-SYS-003"
+      "NHS-SYS-002",
+      "NHS-SYS-020"
     ]
   },
   {
@@ -6708,7 +6707,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "WHO-SYS-003",
       "NHS-SYS-004"
     ]
   },
@@ -6742,7 +6741,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "WHO-SYS-003",
       "NHS-SYS-004"
     ]
   },
@@ -6759,7 +6758,7 @@
     "is_red_flag": false,
     "recommended_specialty": "طب الأمراض المعدية",
     "linked_doc_ids": [
-      "NHS-SYS-003",
+      "NHS-NEURO-012",
       "NHS-SYS-004"
     ]
   }

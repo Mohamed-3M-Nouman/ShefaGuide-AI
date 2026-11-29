@@ -8,11 +8,43 @@ import {
   setSupervisorKey,
 } from "../services/api";
 
+const CATEGORY_LABELS_AR = {
+  cardiopulmonary: "القلب والصدر والتنفس",
+  neurological_ent_ophth: "المخ والأعصاب والعيون والأنف والأذن",
+  gastrointestinal: "الجهاز الهضمي والكبد",
+  musculoskeletal: "العظام والمفاصل والعمود الفقري",
+  systemic_fever_derm: "الحميات والحساسية والجلدية والباطنة",
+  unknown: "تقييم مبدئي عام",
+};
+
+function translateCategory(category) {
+  if (!category) return "طوارئ";
+  const key = String(category).trim().toLowerCase();
+  return CATEGORY_LABELS_AR[key] || category;
+}
+
+function formatDate(isoString) {
+  if (!isoString) return "—";
+  try {
+    const d = new Date(isoString);
+    if (Number.isNaN(d.getTime())) return String(isoString);
+    return d.toLocaleString("ar-EG", {
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
+  } catch {
+    return String(isoString);
+  }
+}
+
 export default function Dashboard() {
   const [escalations, setEscalations] = useState([]);
   const [escalationsCount, setEscalationsCount] = useState(0);
   const [escalationFilter, setEscalationFilter] = useState("all");
-  const [updatingEscalationId, setUpdatingEscalationId] = useState(null);
+  const [updatingIds, setUpdatingIds] = useState(() => new Set());
 
   const [auditLogs, setAuditLogs] = useState([]);
   const [metrics, setMetrics] = useState({
@@ -21,15 +53,37 @@ export default function Dashboard() {
     avg_latency_ms: 0,
   });
 
-  const [isLoading, setIsLoading] = useState(true);
+  const [isLoadingEscalations, setIsLoadingEscalations] = useState(true);
+  const [isLoadingAudit, setIsLoadingAudit] = useState(true);
   const [errorMessage, setErrorMessage] = useState(null);
+  const [isAuthError, setIsAuthError] = useState(false);
   const [liveAlert, setLiveAlert] = useState(null);
   const [isConnectedSSE, setIsConnectedSSE] = useState(false);
+
   const [supervisorKeyInput, setSupervisorKeyInput] = useState(() => getSupervisorKey());
+  const [activeSupervisorKey, setActiveSupervisorKey] = useState(() => getSupervisorKey());
+  const [showSupervisorKey, setShowSupervisorKey] = useState(false);
 
   const eventSourceRef = useRef(null);
   const alertDismissTimeoutRef = useRef(null);
   const audioCtxRef = useRef(null);
+  const filterRef = useRef(escalationFilter);
+
+  useEffect(() => {
+    filterRef.current = escalationFilter;
+  }, [escalationFilter]);
+
+  const handleApiError = useCallback((err, fallbackMsg) => {
+    if (err?.status === 401) {
+      setIsAuthError(true);
+      setErrorMessage(
+        "مفتاح المشرف غير صحيح أو غير مُدخل (401) — يرجى إدخال المفتاح والضغط على تطبيق."
+      );
+      return;
+    }
+    setIsAuthError(false);
+    setErrorMessage(err?.message || fallbackMsg);
+  }, []);
 
   // Reusable Web AudioContext emergency chime (avoids hitting browser 6-context cap)
   const playEmergencyTone = useCallback(() => {
@@ -72,84 +126,129 @@ export default function Dashboard() {
     };
   }, []);
 
-  const reloadAllData = useCallback(async () => {
-    setIsLoading(true);
-    setErrorMessage(null);
+  const loadEscalations = useCallback(
+    async (filterValue = filterRef.current) => {
+      setIsLoadingEscalations(true);
+      try {
+        const filterParam = filterValue === "all" ? undefined : filterValue;
+        const escData = await fetchEscalations({ status: filterParam, limit: 50 });
+        setEscalations(escData.items || []);
+        setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
+        setErrorMessage(null);
+        setIsAuthError(false);
+        return escData;
+      } catch (err) {
+        handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
+        return null;
+      } finally {
+        setIsLoadingEscalations(false);
+      }
+    },
+    [handleApiError]
+  );
+
+  const loadAuditLogs = useCallback(async () => {
+    setIsLoadingAudit(true);
     try {
-      const filterParam =
-        escalationFilter === "all" ? undefined : escalationFilter;
-      const [escData, auditData] = await Promise.all([
-        fetchEscalations({ status: filterParam, limit: 50 }),
-        fetchAuditLogs({ limit: 50 }),
-      ]);
-      setEscalations(escData.items || []);
-      setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
+      const auditData = await fetchAuditLogs({ limit: 50 });
       setAuditLogs(auditData.items || []);
       setMetrics({
         total_count: auditData.total_count ?? 0,
         escalated_count: auditData.escalated_count ?? 0,
-        avg_latency_ms: auditData.avg_latency_ms ?? 0,
+        avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
       });
+      setErrorMessage(null);
+      setIsAuthError(false);
+      return auditData;
     } catch (err) {
-      setErrorMessage("تعذر الاتصال بالخادم لجلب بيانات لوحة التحكم.");
-      console.error(err);
+      handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
+      return null;
     } finally {
-      setIsLoading(false);
+      setIsLoadingAudit(false);
     }
-  }, [escalationFilter]);
+  }, [handleApiError]);
 
+  const reloadAllData = useCallback(async () => {
+    await Promise.all([loadEscalations(filterRef.current), loadAuditLogs()]);
+  }, [loadEscalations, loadAuditLogs]);
+
+  // Initial audit load & reload when committed supervisor key changes
   useEffect(() => {
     let ignore = false;
-    async function loadInitialData() {
+    async function run() {
+      setIsLoadingAudit(true);
       try {
-        const filterParam =
-          escalationFilter === "all" ? undefined : escalationFilter;
-        const [escData, auditData] = await Promise.all([
-          fetchEscalations({ status: filterParam, limit: 50 }),
-          fetchAuditLogs({ limit: 50 }),
-        ]);
+        const auditData = await fetchAuditLogs({ limit: 50 });
         if (!ignore) {
-          setEscalations(escData.items || []);
-          setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
           setAuditLogs(auditData.items || []);
           setMetrics({
             total_count: auditData.total_count ?? 0,
             escalated_count: auditData.escalated_count ?? 0,
-            avg_latency_ms: auditData.avg_latency_ms ?? 0,
+            avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
           });
-          setIsLoading(false);
+          setErrorMessage(null);
+          setIsAuthError(false);
         }
       } catch (err) {
         if (!ignore) {
-          setErrorMessage("تعذر الاتصال بالخادم لجلب بيانات لوحة التحكم.");
-          setIsLoading(false);
+          handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
         }
-        console.error(err);
+      } finally {
+        if (!ignore) setIsLoadingAudit(false);
       }
     }
-
-    loadInitialData();
+    run();
     return () => {
       ignore = true;
     };
-  }, [escalationFilter]);
+  }, [activeSupervisorKey, handleApiError]);
 
-  // Real-time SSE subscription for Level 4 emergency escalations
+  // Load escalations independently when filter or committed supervisor key changes
   useEffect(() => {
+    let ignore = false;
+    async function run() {
+      setIsLoadingEscalations(true);
+      try {
+        const filterParam = escalationFilter === "all" ? undefined : escalationFilter;
+        const escData = await fetchEscalations({ status: filterParam, limit: 50 });
+        if (!ignore) {
+          setEscalations(escData.items || []);
+          setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
+          setErrorMessage(null);
+          setIsAuthError(false);
+        }
+      } catch (err) {
+        if (!ignore) {
+          handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
+        }
+      } finally {
+        if (!ignore) setIsLoadingEscalations(false);
+      }
+    }
+    run();
+    return () => {
+      ignore = true;
+    };
+  }, [escalationFilter, activeSupervisorKey, handleApiError]);
+
+  // Real-time SSE subscription (reconnects ONLY when activeSupervisorKey changes; no filter tear-downs)
+  useEffect(() => {
+    let ignore = false;
     let es;
     try {
-      es = createEscalationEventSource();
+      es = createEscalationEventSource({ replayRecent: false });
       eventSourceRef.current = es;
 
       es.addEventListener("open", () => {
-        setIsConnectedSSE(true);
+        if (!ignore) setIsConnectedSSE(true);
       });
 
       es.addEventListener("connected", () => {
-        setIsConnectedSSE(true);
+        if (!ignore) setIsConnectedSSE(true);
       });
 
       es.addEventListener("escalation", (event) => {
+        if (ignore) return;
         try {
           const raw = JSON.parse(event.data);
           if (!raw) return;
@@ -162,7 +261,7 @@ export default function Dashboard() {
             recommended_specialty: raw.recommended_specialty,
             detected_red_flags: raw.detected_red_flags || [],
             scrubbed_summary: raw.scrubbed_summary,
-            timestamp: new Date().toLocaleTimeString("ar-EG"),
+            timestamp: formatDate(raw.timestamp || new Date().toISOString()),
           });
 
           if (alertDismissTimeoutRef.current) {
@@ -172,38 +271,45 @@ export default function Dashboard() {
             setLiveAlert(null);
           }, 12000);
 
-          // Sync from DB endpoints so newly persisted EscalationAlert UUIDs are immediately patchable
-          const filterParam =
-            escalationFilter === "all" ? undefined : escalationFilter;
+          const currentFilter = filterRef.current;
+          const filterParam = currentFilter === "all" ? undefined : currentFilter;
           Promise.all([
             fetchEscalations({ status: filterParam, limit: 50 }),
             fetchAuditLogs({ limit: 50 }),
           ])
             .then(([escData, auditData]) => {
+              if (ignore) return;
               setEscalations(escData.items || []);
               setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
               setAuditLogs(auditData.items || []);
               setMetrics({
                 total_count: auditData.total_count ?? 0,
                 escalated_count: auditData.escalated_count ?? 0,
-                avg_latency_ms: auditData.avg_latency_ms ?? 0,
+                avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
               });
             })
             .catch(() => {
+              if (ignore) return;
+              const incomingId = raw.id || raw.event_id;
               setEscalations((prev) => {
-                const exists = prev.some(
-                  (item) => item.id === raw.id || item.event_id === raw.event_id
-                );
-                if (exists) return prev;
+                if (
+                  incomingId &&
+                  prev.some((item) => item.id === incomingId || item.event_id === incomingId)
+                ) {
+                  return prev;
+                }
+                if (currentFilter !== "all" && (raw.status || "pending") !== currentFilter) {
+                  return prev;
+                }
+                setEscalationsCount((c) => c + 1);
                 return [
                   {
-                    id: raw.id || raw.event_id || crypto.randomUUID(),
+                    id: incomingId || crypto.randomUUID(),
                     session_id: raw.session_id,
                     created_at: raw.timestamp || new Date().toISOString(),
                     symptom_category: raw.symptom_category,
                     detected_red_flags: raw.detected_red_flags || [],
-                    scrubbed_summary:
-                      raw.scrubbed_summary || raw.recommended_specialty,
+                    scrubbed_summary: raw.scrubbed_summary || raw.recommended_specialty,
                     status: raw.status || "pending",
                   },
                   ...prev,
@@ -215,58 +321,108 @@ export default function Dashboard() {
         }
       });
 
+      es.addEventListener("escalation_updated", (event) => {
+        if (ignore) return;
+        try {
+          const updated = JSON.parse(event.data);
+          if (!updated?.id) return;
+          const currentFilter = filterRef.current;
+          setEscalations((prev) => {
+            const exists = prev.some((item) => item.id === updated.id);
+            if (!exists) return prev;
+            const nextStatus = updated.status;
+            if (currentFilter !== "all" && nextStatus !== currentFilter) {
+              setEscalationsCount((c) => Math.max(0, c - 1));
+              return prev.filter((item) => item.id !== updated.id);
+            }
+            return prev.map((item) =>
+              item.id === updated.id
+                ? {
+                    ...item,
+                    status: nextStatus,
+                    acknowledged_at: updated.acknowledged_at ?? item.acknowledged_at,
+                    resolved_at: updated.resolved_at ?? item.resolved_at,
+                  }
+                : item
+            );
+          });
+        } catch (parseErr) {
+          console.warn("SSE update JSON parse error:", parseErr);
+        }
+      });
+
       es.onerror = () => {
-        setIsConnectedSSE(false);
+        if (!ignore) setIsConnectedSSE(false);
       };
     } catch (err) {
       console.warn("EventSource setup failed:", err);
+      queueMicrotask(() => {
+        if (!ignore) setIsConnectedSSE(false);
+      });
     }
 
     return () => {
+      ignore = true;
       if (es) es.close();
+      eventSourceRef.current = null;
+      setIsConnectedSSE(false);
       if (alertDismissTimeoutRef.current) {
         clearTimeout(alertDismissTimeoutRef.current);
       }
     };
-  }, [playEmergencyTone, escalationFilter]);
+  }, [activeSupervisorKey, playEmergencyTone]);
+
+  function handleApplySupervisorKey(e) {
+    if (e) e.preventDefault();
+    const trimmed = supervisorKeyInput.trim();
+    setSupervisorKey(trimmed);
+    setActiveSupervisorKey(trimmed);
+  }
 
   async function handleStatusChange(escalationId, newStatus) {
-    setUpdatingEscalationId(escalationId);
+    setUpdatingIds((prev) => {
+      const next = new Set(prev);
+      next.add(escalationId);
+      return next;
+    });
+    setErrorMessage(null);
     try {
       const updated = await patchEscalationStatus(escalationId, newStatus);
-      setEscalations((prev) =>
-        prev.map((item) => {
+      const resolvedStatus = updated.status || newStatus;
+      const currentFilter = filterRef.current;
+
+      setEscalations((prev) => {
+        if (currentFilter !== "all" && resolvedStatus !== currentFilter) {
+          setEscalationsCount((c) => Math.max(0, c - 1));
+          return prev.filter(
+            (item) => item.id !== escalationId && item.event_id !== escalationId
+          );
+        }
+        return prev.map((item) => {
           if (item.id === escalationId || item.event_id === escalationId) {
             return {
               ...item,
-              status: updated.status || newStatus,
-              acknowledged_at: updated.acknowledged_at || item.acknowledged_at,
-              resolved_at: updated.resolved_at || item.resolved_at,
+              status: resolvedStatus,
+              acknowledged_at: updated.acknowledged_at ?? item.acknowledged_at,
+              resolved_at: updated.resolved_at ?? item.resolved_at,
             };
           }
           return item;
-        })
-      );
+        });
+      });
     } catch (err) {
-      setErrorMessage(err.message || "فشل في تحديث حالة البلاغ.");
+      handleApiError(err, "فشل في تحديث حالة البلاغ.");
     } finally {
-      setUpdatingEscalationId(null);
+      setUpdatingIds((prev) => {
+        const next = new Set(prev);
+        next.delete(escalationId);
+        return next;
+      });
     }
   }
 
-  function formatDate(isoString) {
-    if (!isoString) return "—";
-    try {
-      const d = new Date(isoString);
-      return d.toLocaleTimeString("ar-EG", {
-        hour: "2-digit",
-        minute: "2-digit",
-        second: "2-digit",
-      });
-    } catch {
-      return String(isoString);
-    }
-  }
+  const isBusy = isLoadingEscalations || isLoadingAudit;
+  const avgLatencyNumeric = Number(metrics.avg_latency_ms ?? 0);
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC] p-4 sm:p-6 dark:bg-[#0F172A]">
@@ -287,7 +443,7 @@ export default function Dashboard() {
               >
                 <span
                   className={`h-2 w-2 rounded-full ${
-                    isConnectedSSE ? "bg-emerald-500 animate-ping" : "bg-slate-400"
+                    isConnectedSSE ? "bg-emerald-500 animate-ping motion-reduce:animate-none" : "bg-slate-400"
                   }`}
                 />
                 <span>
@@ -300,24 +456,41 @@ export default function Dashboard() {
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <input
-              type="password"
-              value={supervisorKeyInput}
-              onChange={(e) => { setSupervisorKeyInput(e.target.value); setSupervisorKey(e.target.value); }}
-              placeholder="X-Supervisor-Key"
-              aria-label="X-Supervisor-Key"
-              className="font-en rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-700 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-            />
+          <form onSubmit={handleApplySupervisorKey} className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900 overflow-hidden">
+              <input
+                type={showSupervisorKey ? "text" : "password"}
+                dir="ltr"
+                value={supervisorKeyInput}
+                onChange={(e) => setSupervisorKeyInput(e.target.value)}
+                placeholder="X-Supervisor-Key"
+                aria-label="X-Supervisor-Key"
+                className="font-en bg-transparent px-3 py-2 text-xs text-slate-700 outline-none dark:text-slate-200 w-44"
+              />
+              <button
+                type="button"
+                onClick={() => setShowSupervisorKey((prev) => !prev)}
+                aria-label={showSupervisorKey ? "إخفاء المفتاح" : "إظهار المفتاح"}
+                className="px-2 py-2 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
+              >
+                {showSupervisorKey ? "🙈" : "👁️"}
+              </button>
+            </div>
             <button
-            type="button"
-            onClick={reloadAllData}
-            disabled={isLoading}
-            className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
-          >
-            <span>{isLoading ? "جاري التحديث..." : "🔄 تحديث البيانات"}</span>
-          </button>
-          </div>
+              type="submit"
+              className="rounded-xl bg-[#0D9488] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
+            >
+              تطبيق
+            </button>
+            <button
+              type="button"
+              onClick={reloadAllData}
+              disabled={isBusy}
+              className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <span>{isBusy ? "جاري التحديث..." : "🔄 تحديث البيانات"}</span>
+            </button>
+          </form>
         </header>
 
         {/* Live SSE Alert Banner */}
@@ -336,7 +509,7 @@ export default function Dashboard() {
                     <h3 className="text-base sm:text-lg font-black text-red-950 dark:text-white">
                       تنبيه طوارئ فوري جديد (Level 4 Escalation)!
                     </h3>
-                    <span className="font-en rounded bg-red-200 px-2 py-0.5 text-xs font-bold text-red-900">
+                    <span className="rounded bg-red-200 px-2 py-0.5 text-xs font-bold text-red-900">
                       {liveAlert.timestamp}
                     </span>
                   </div>
@@ -361,6 +534,7 @@ export default function Dashboard() {
               </div>
               <button
                 type="button"
+                aria-label="إغلاق تنبيه الطوارئ"
                 onClick={() => setLiveAlert(null)}
                 className="rounded-lg p-1 text-red-700 hover:bg-red-200 text-lg leading-none cursor-pointer dark:text-red-200"
               >
@@ -371,8 +545,15 @@ export default function Dashboard() {
         )}
 
         {errorMessage && (
-          <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs sm:text-sm font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200">
-            ⚠️ {errorMessage}
+          <div
+            role="alert"
+            className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold ${
+              isAuthError
+                ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+                : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200"
+            }`}
+          >
+            {isAuthError ? "🔐" : "⚠️"} {errorMessage}
           </div>
         )}
 
@@ -381,7 +562,7 @@ export default function Dashboard() {
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
             <div className="flex items-center justify-between">
               <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                إجمالي الجلسات (Total Sessions)
+                إجمالي تفاعلات الفرز (Interactions)
               </p>
               <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-sm dark:bg-teal-950">
                 📊
@@ -391,7 +572,7 @@ export default function Dashboard() {
               {metrics.total_count}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              جلسات فرز مسجلة عبر المنظومة
+              إجمالي سجلات التدقيق المسجلة عبر المنظومة
             </p>
           </div>
 
@@ -422,8 +603,10 @@ export default function Dashboard() {
               </span>
             </div>
             <p className="font-en mt-3 text-3xl font-black text-slate-900 dark:text-white">
-              {metrics.avg_latency_ms.toFixed(1)}{" "}
-              <span className="text-sm font-semibold text-slate-500">ms</span>
+              <span dir="ltr" className="inline-block">
+                {Number.isFinite(avgLatencyNumeric) ? avgLatencyNumeric.toFixed(1) : "0.0"}{" "}
+                <span className="text-sm font-semibold text-slate-500">ms</span>
+              </span>
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
               متوسط سرعة الفرز واستخراج التوصيات
@@ -442,7 +625,7 @@ export default function Dashboard() {
                 </h2>
               </div>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                الحالات التي تتطلب توجيهاً فورياً للمستشفى أو الإسعاف — العدد:{" "}
+                الحالات التي تتطلب توجيهاً فورياً للمستشفى أو الإسعاف — المعروض:{" "}
                 {escalationsCount}
               </p>
             </div>
@@ -495,7 +678,16 @@ export default function Dashboard() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {escalations.length === 0 ? (
+                {isLoadingEscalations && escalations.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={6}
+                      className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
+                    >
+                      جاري تحميل بلاغات الطوارئ...
+                    </td>
+                  </tr>
+                ) : escalations.length === 0 ? (
                   <tr>
                     <td
                       colSpan={6}
@@ -510,6 +702,7 @@ export default function Dashboard() {
                     const isPending = status === "pending";
                     const isAck = status === "acknowledged";
                     const isResolved = status === "resolved";
+                    const isUpdatingRow = updatingIds.has(item.id);
 
                     return (
                       <tr
@@ -519,11 +712,11 @@ export default function Dashboard() {
                         <td className="font-en whitespace-nowrap p-3.5 text-slate-700 dark:text-slate-200">
                           <bdi>{item.session_id}</bdi>
                         </td>
-                        <td className="font-en whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
+                        <td className="whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
                           {formatDate(item.created_at || item.timestamp)}
                         </td>
                         <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200">
-                          {item.symptom_category || "طوارئ"}
+                          {translateCategory(item.symptom_category)}
                         </td>
                         <td className="p-3.5">
                           <div className="flex flex-wrap gap-1 max-w-xs">
@@ -566,13 +759,13 @@ export default function Dashboard() {
                             {isPending && (
                               <button
                                 type="button"
-                                disabled={updatingEscalationId === item.id}
+                                disabled={isUpdatingRow}
                                 onClick={() =>
                                   handleStatusChange(item.id, "acknowledged")
                                 }
                                 className="rounded-lg bg-[#0284C7] px-2.5 py-1 text-xs font-semibold text-white hover:bg-sky-700 disabled:opacity-50 cursor-pointer transition-colors"
                               >
-                                {updatingEscalationId === item.id
+                                {isUpdatingRow
                                   ? "جاري التحديث..."
                                   : "تأكيد الاستلام"}
                               </button>
@@ -580,13 +773,13 @@ export default function Dashboard() {
                             {(isPending || isAck) && (
                               <button
                                 type="button"
-                                disabled={updatingEscalationId === item.id}
+                                disabled={isUpdatingRow}
                                 onClick={() =>
                                   handleStatusChange(item.id, "resolved")
                                 }
                                 className="rounded-lg bg-[#16A34A] px-2.5 py-1 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50 cursor-pointer transition-colors"
                               >
-                                {updatingEscalationId === item.id
+                                {isUpdatingRow
                                   ? "جاري التحديث..."
                                   : "إنهاء البلاغ"}
                               </button>
@@ -617,20 +810,16 @@ export default function Dashboard() {
               </h2>
             </div>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              إثبات عدم تسريب أي أرقام هواتف أو أسماء مرضى عبر استبدالها آلياً بعلامات التطهير مثل{" "}
-              <code className="font-en rounded bg-slate-100 px-1 py-0.5 text-[#0D9488] dark:bg-slate-800">
-                [PHONE_NUMBER]
-              </code>{" "}
-              و{" "}
-              <code className="font-en rounded bg-slate-100 px-1 py-0.5 text-[#0D9488] dark:bg-slate-800">
-                [PATIENT_NAME]
+              إثبات عدم تسريب أي أرقام هواتف أو أسماء مرضى عبر استبدالها آلياً بعلامة التطهير{" "}
+              <code className="font-en rounded bg-slate-100 px-1.5 py-0.5 text-[#0D9488] dark:bg-slate-800">
+                [REDACTED]
               </code>
               .
             </p>
           </div>
 
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[850px] text-start text-xs sm:text-sm">
+            <table className="w-full min-w-[920px] text-start text-xs sm:text-sm">
               <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
                 <tr>
                   <th scope="col" className="p-3.5 text-start font-bold">
@@ -646,6 +835,9 @@ export default function Dashboard() {
                     التخصص الموصى به
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
+                    المصادر المرجعية
+                  </th>
+                  <th scope="col" className="p-3.5 text-start font-bold">
                     الزمن (Latency)
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
@@ -654,55 +846,93 @@ export default function Dashboard() {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
-                {auditLogs.length === 0 ? (
+                {isLoadingAudit && auditLogs.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
+                      className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
+                    >
+                      جاري تحميل سجلات التدقيق...
+                    </td>
+                  </tr>
+                ) : auditLogs.length === 0 ? (
+                  <tr>
+                    <td
+                      colSpan={7}
                       className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
                     >
                       لا توجد سجلات تدقيق مسجلة حتى الآن.
                     </td>
                   </tr>
                 ) : (
-                  auditLogs.map((log) => (
-                    <tr
-                      key={log.id}
-                      className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors align-middle"
-                    >
-                      <td className="font-en whitespace-nowrap p-3.5 text-slate-700 dark:text-slate-200">
-                        <bdi>{log.session_id}</bdi>
-                      </td>
-                      <td className="p-3.5 max-w-md">
-                        <p className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 leading-relaxed whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                          {log.scrubbed_input}
-                        </p>
-                      </td>
-                      <td className="whitespace-nowrap p-3.5">
-                        <span
-                          className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                            log.urgency_level === 4
-                              ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200"
-                              : log.urgency_level === 2
-                              ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
-                              : log.urgency_level === 3
-                              ? "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-200"
-                              : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
-                          }`}
-                        >
-                          مستوى {log.urgency_level}
-                        </span>
-                      </td>
-                      <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200">
-                        {log.recommended_specialty || "—"}
-                      </td>
-                      <td className="font-en whitespace-nowrap p-3.5 text-slate-600 dark:text-slate-300">
-                        {log.latency_ms ? `${log.latency_ms.toFixed(1)} ms` : "—"}
-                      </td>
-                      <td className="font-en whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
-                        {formatDate(log.created_at)}
-                      </td>
-                    </tr>
-                  ))
+                  auditLogs.map((log) => {
+                    const hasLatency =
+                      log.latency_ms !== null &&
+                      log.latency_ms !== undefined &&
+                      Number.isFinite(Number(log.latency_ms));
+                    return (
+                      <tr
+                        key={log.id}
+                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors align-middle"
+                      >
+                        <td className="font-en whitespace-nowrap p-3.5 text-slate-700 dark:text-slate-200">
+                          <bdi>{log.session_id}</bdi>
+                        </td>
+                        <td className="p-3.5 max-w-md">
+                          <p className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 leading-relaxed whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
+                            {log.scrubbed_input}
+                          </p>
+                        </td>
+                        <td className="whitespace-nowrap p-3.5">
+                          <span
+                            className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
+                              log.urgency_level === 4
+                                ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200"
+                                : log.urgency_level === 2
+                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
+                                : log.urgency_level === 3
+                                ? "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-200"
+                                : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
+                            }`}
+                          >
+                            مستوى {log.urgency_level}
+                          </span>
+                        </td>
+                        <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200">
+                          {log.recommended_specialty || "—"}
+                        </td>
+                        <td className="p-3.5">
+                          <div className="flex flex-wrap gap-1 max-w-[160px]">
+                            {(log.retrieved_doc_ids || []).length > 0 ? (
+                              log.retrieved_doc_ids.map((docId) => (
+                                <span
+                                  key={docId}
+                                  dir="ltr"
+                                  className="font-en rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0D9488] border border-teal-200 dark:bg-teal-950 dark:border-teal-800 dark:text-teal-300"
+                                >
+                                  {docId}
+                                </span>
+                              ))
+                            ) : (
+                              <span className="text-slate-400 text-xs">—</span>
+                            )}
+                          </div>
+                        </td>
+                        <td className="font-en whitespace-nowrap p-3.5 text-slate-600 dark:text-slate-300">
+                          {hasLatency ? (
+                            <span dir="ltr" className="inline-block">
+                              {Number(log.latency_ms).toFixed(1)} ms
+                            </span>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                        <td className="whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
+                          {formatDate(log.created_at)}
+                        </td>
+                      </tr>
+                    );
+                  })
                 )}
               </tbody>
             </table>
