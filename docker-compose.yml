@@ -77,7 +77,6 @@ services:
       dockerfile: Dockerfile
       args:
         VITE_API_BASE_URL: http://localhost:8000
-        VITE_SUPERVISOR_KEY: ${SUPERVISOR_API_KEY:-shefaguide_supervisor_dev_key}
     container_name: shefaguide-frontend
     ports:
       - "5173:5173"

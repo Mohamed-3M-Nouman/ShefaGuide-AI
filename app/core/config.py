@@ -61,6 +61,10 @@ class Settings(BaseSettings):
         default="gemini-3.8-flash",
         description="Default Gemini model identifier.",
     )
+    GEMINI_TTS_MODEL: str = Field(
+        default="gemini-3.8-flash-lite-tts",
+        description="Default Gemini low-latency TTS model identifier.",
+    )
     SOVEREIGNEG_API_KEY: str = Field(
         default="",
         description="SovereignEG OpenAI-compatible API key for secondary LLM fallback.",
@@ -155,6 +159,7 @@ RATE_LIMIT_REQUESTS = settings.RATE_LIMIT_REQUESTS
 RATE_LIMIT_WINDOW_SECONDS = settings.RATE_LIMIT_WINDOW_SECONDS
 GEMINI_API_KEY = settings.GEMINI_API_KEY
 GEMINI_MODEL = settings.GEMINI_MODEL
+GEMINI_TTS_MODEL = settings.GEMINI_TTS_MODEL
 SOVEREIGNEG_API_KEY = settings.SOVEREIGNEG_API_KEY
 SOVEREIGNEG_BASE_URL = settings.SOVEREIGNEG_BASE_URL
 SOVEREIGNEG_MODEL = settings.SOVEREIGNEG_MODEL

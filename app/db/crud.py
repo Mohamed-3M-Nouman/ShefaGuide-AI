@@ -195,13 +195,27 @@ async def update_escalation_status(
     row = await session.get(EscalationQueue, escalation_id)
     if row is None:
         raise LookupError(f"Escalation {escalation_id} not found")
+
+    current_status = EscalationStatus(str(row.status).strip().lower())
+    # Enforce monotonic transitions: pending -> acknowledged -> resolved (or pending -> resolved)
+    # Reject backward transitions (e.g., resolved -> acknowledged)
+    if current_status is EscalationStatus.RESOLVED and status is not EscalationStatus.RESOLVED:
+        raise ValueError(
+            f"Cannot transition escalation {escalation_id} from 'resolved' back to '{status.value}'."
+        )
+    if current_status is status:
+        # Idempotent no-op: preserve original acknowledged_at / resolved_at timestamps
+        return row
+
     now = datetime.now(UTC)
     row.status = status.value
-    if status is EscalationStatus.ACKNOWLEDGED and row.acknowledged_at is None:
-        row.acknowledged_at = now
+    if status is EscalationStatus.ACKNOWLEDGED:
+        if row.acknowledged_at is None:
+            row.acknowledged_at = now
     elif status is EscalationStatus.RESOLVED:
         row.acknowledged_at = row.acknowledged_at or now
-        row.resolved_at = now
+        if row.resolved_at is None:
+            row.resolved_at = now
     await session.flush()
     return row
 

@@ -12,7 +12,11 @@ import base64
 import inspect
 import io
 import logging
+import os
+import re
+import struct
 import time
+from collections import OrderedDict
 
 import httpx
 
@@ -75,13 +79,12 @@ def ensure_spoken_disclaimer(text: str, include_disclaimer: bool = True) -> str:
 
 
 def _normalize_egyptian_tts_text(text: str) -> str:
-    import re
-
     t = re.sub(r"\(?\b123\b\)?", "واحد اتنين تلاتة", text)
     t = re.sub(r"\(?\b122\b\)?", "واحد اتنين اتنين", t)
     t = re.sub(r"\(?\b180\b\)?", "واحد تمانية صفر", t)
     t = re.sub(r"\(?\b121\b\)?", "واحد اتنين واحد", t)
-    t = re.sub(r"(?m)\s*\d+[\.\-\)]\s*", "", t)
+    # Only strip numbered list prefixes at the start of a line (never decimals like 39.5 or ranges like 3-4)
+    t = re.sub(r"(?m)^\s*\d+[\.\-\)]\s+", "", t)
     d = {
         "0": "صفر",
         "1": "واحد",
@@ -95,8 +98,7 @@ def _normalize_egyptian_tts_text(text: str) -> str:
         "9": "تسعة",
         "10": "عشرة",
     }
-    t = re.sub(r"\b10\b", "عشرة", t)
-    t = re.sub(r"\b[0-9]\b", lambda m: d[m.group(0)], t)
+    t = re.sub(r"(?<![\d.\-])\b(?:10|[0-9])\b(?![\d.\-])", lambda m: d[m.group(0)], t)
     return t.strip()
 
 
@@ -266,25 +268,41 @@ class VoiceAdapter:
                 provider="groq-whisper",
             )
 
-    async def _request_edge_tts_audio(self, spoken_text_ar: str) -> bytes:
-        import base64
-        import os
-        import re
-        import struct
+    _MAX_AUDIO_CACHE_SIZE: int = 128
 
-        import edge_tts
-        import httpx
-        from dotenv import load_dotenv
+    def _cache_get(self, key: str) -> tuple[bytes, str, str] | None:
+        cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(self, "_audio_cache", None)
+        if cache is None or key not in cache:
+            return None
+        cache.move_to_end(key)
+        return cache[key]
 
-        load_dotenv()
-        normalized = _normalize_egyptian_tts_text(spoken_text_ar)
-        cache = getattr(self, "_audio_cache", None)
+    def _cache_put(self, key: str, value: tuple[bytes, str, str]) -> None:
+        cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(self, "_audio_cache", None)
         if cache is None:
-            cache = {}
+            cache = OrderedDict()
             self._audio_cache = cache
-        if normalized in cache:
-            self._last_mime, cached_bytes = cache[normalized]
-            return cached_bytes
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > self._MAX_AUDIO_CACHE_SIZE:
+            cache.popitem(last=False)
+
+    @staticmethod
+    def _is_real_key(val: str | None) -> str:
+        cleaned = (val or "").strip()
+        if not cleaned or cleaned.startswith("your_"):
+            return ""
+        return cleaned
+
+    async def _request_edge_tts_audio(self, spoken_text_ar: str) -> tuple[bytes, str, str] | bytes:
+        import edge_tts
+
+        normalized = _normalize_egyptian_tts_text(spoken_text_ar)
+        cached = self._cache_get(normalized)
+        if cached is not None:
+            return cached
+
+        timeout_s = self._resolve_timeout()
         eg_map = [
             (r"\bايه\b", "إِيه"),
             (r"\bإيه\b", "إِيه"),
@@ -329,10 +347,14 @@ class VoiceAdapter:
         eg_text = normalized
         for pat, rep in eg_map:
             eg_text = re.sub(pat, rep, eg_text)
-        api_key = os.getenv("GEMINI_API_KEY") or os.getenv("GOOGLE_API_KEY")
+
+        api_key = self._is_real_key(settings.GEMINI_API_KEY) or self._is_real_key(
+            os.getenv("GOOGLE_API_KEY")
+        )
+        tts_model = (settings.GEMINI_TTS_MODEL or "gemini-3.8-flash-lite-tts").strip()
         if api_key:
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-tts:generateContent?key={api_key}"
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
                 prompt = (
                     "Speak the following Arabic medical guidance in an authentic, natural Cairene Egyptian Arabic accent (لهجة مصرية قاهرية عامية طبيعية). "
                     "CRITICAL PRONUNCIATION RULES: Do NOT use Modern Standard Arabic (Fusha) case endings or i rab; drop final vowels naturally as Egyptians speak; "
@@ -349,7 +371,7 @@ class VoiceAdapter:
                         },
                     },
                 }
-                async with httpx.AsyncClient(timeout=45.0) as client:
+                async with httpx.AsyncClient(timeout=timeout_s) as client:
                     resp = await client.post(url, json=payload)
                 if resp.status_code == 200:
                     data = resp.json()
@@ -373,32 +395,16 @@ class VoiceAdapter:
                         len(pcm),
                     )
                     wav_bytes = wav_hdr + pcm
-                    self._last_mime = "audio/wav"
-                    cache[normalized] = ("audio/wav", wav_bytes)
-                    return wav_bytes
+                    result = (wav_bytes, "audio/wav", "gemini-tts")
+                    self._cache_put(normalized, result)
+                    return result
             except Exception as exc:
                 logger.warning("Gemini TTS fallback: %s", exc)
-        el_key = os.getenv("ELEVENLABS_API_KEY")
+
+        el_key = self._is_real_key(os.getenv("ELEVENLABS_API_KEY"))
         if el_key:
             try:
-                el_voice = os.getenv("ELEVENLABS_VOICE_ID", "").strip()
-                if not el_voice:
-                    async with httpx.AsyncClient(timeout=15.0) as vc:
-                        vr = await vc.get(
-                            "https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": el_key}
-                        )
-                        if vr.status_code == 200:
-                            eg_v = [
-                                v["voice_id"]
-                                for v in vr.json().get("voices", [])
-                                if "egypt"
-                                in (str(v.get("labels", "")) + str(v.get("name", ""))).lower()
-                                or "arab"
-                                in (str(v.get("labels", "")) + str(v.get("name", ""))).lower()
-                            ]
-                            el_voice = eg_v[0] if eg_v else "pNInz6obpgDQGcFmaJgB"
-                        else:
-                            el_voice = "pNInz6obpgDQGcFmaJgB"
+                el_voice = os.getenv("ELEVENLABS_VOICE_ID", "").strip() or "pNInz6obpgDQGcFmaJgB"
                 el_url = f"https://api.elevenlabs.io/v1/text-to-speech/{el_voice}"
                 el_headers = {
                     "xi-api-key": el_key,
@@ -410,15 +416,15 @@ class VoiceAdapter:
                     "model_id": "eleven_multilingual_v2",
                     "voice_settings": {"stability": 0.35, "similarity_boost": 0.80, "style": 0.45},
                 }
-                async with httpx.AsyncClient(timeout=30.0) as client:
+                async with httpx.AsyncClient(timeout=timeout_s) as client:
                     el_resp = await client.post(el_url, headers=el_headers, json=el_payload)
                 if el_resp.status_code == 200 and el_resp.content:
-                    self._last_mime = "audio/mpeg"
-                    cache[normalized] = ("audio/mpeg", el_resp.content)
-                    return el_resp.content
+                    result = (el_resp.content, "audio/mpeg", "elevenlabs-tts")
+                    self._cache_put(normalized, result)
+                    return result
             except Exception as exc:
                 logger.warning("ElevenLabs TTS fallback: %s", exc)
-        self._last_mime = "audio/mpeg"
+
         voice = self._resolve_tts_voice()
         parts = [c.strip() for c in re.split(r"(?<=[.!؟?\n])\s+", eg_text) if c.strip()] or [
             eg_text
@@ -434,29 +440,38 @@ class VoiceAdapter:
 
         audio_parts = await asyncio.gather(*(_synth_part(pt) for pt in parts))
         mp3_bytes = b"".join(audio_parts)
-        cache[normalized] = ("audio/mpeg", mp3_bytes)
-        return mp3_bytes
+        result = (mp3_bytes, "audio/mpeg", "edge-tts")
+        self._cache_put(normalized, result)
+        return result
 
     async def synthesize_speech(
         self,
         text: str,
         include_disclaimer: bool = True,
     ) -> SynthesisResult:
-        """Synthesize Arabic speech in-memory via Edge TTS with strict timeout and browser/text fallback."""
+        """Synthesize Arabic speech in-memory with strict timeout and browser/text fallback."""
         start_t = time.perf_counter()
         timeout_s = self._resolve_timeout()
-        provider_name = self._resolve_tts_provider()
+        configured_provider = self._resolve_tts_provider()
         spoken_text_ar = ensure_spoken_disclaimer(text, include_disclaimer=include_disclaimer)
+        default_provider = "edge-tts" if "edge" in configured_provider.lower() else configured_provider
 
         try:
             maybe_coro = self._request_edge_tts_audio(spoken_text_ar)
             if inspect.isawaitable(maybe_coro):
-                audio_bytes = await asyncio.wait_for(maybe_coro, timeout=max(timeout_s, 45.0))
+                raw_out = await asyncio.wait_for(maybe_coro, timeout=timeout_s)
             else:
-                audio_bytes = maybe_coro
+                raw_out = maybe_coro
+
+            if isinstance(raw_out, tuple):
+                audio_bytes, mime_type, actual_provider = raw_out
+            else:
+                audio_bytes = raw_out
+                mime_type = "audio/mpeg"
+                actual_provider = default_provider
 
             if not audio_bytes:
-                raise RuntimeError("Empty audio buffer returned by Edge TTS.")
+                raise RuntimeError("Empty audio buffer returned by TTS provider.")
 
             audio_b64 = base64.b64encode(audio_bytes).decode("ascii")
             elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 3)
@@ -464,8 +479,8 @@ class VoiceAdapter:
                 success=True,
                 spoken_text_ar=spoken_text_ar,
                 audio_base64=audio_b64,
-                mime_type=getattr(self, "_last_mime", "audio/mpeg"),
-                provider="edge-tts" if "edge" in provider_name.lower() else provider_name,
+                mime_type=mime_type,
+                provider=actual_provider,
                 fallback_to_text=False,
                 latency_ms=elapsed_ms,
                 error_reason_ar=None,
@@ -477,7 +492,7 @@ class VoiceAdapter:
                 success=False,
                 spoken_text_ar=spoken_text_ar,
                 audio_base64=None,
-                mime_type=getattr(self, "_last_mime", "audio/mpeg"),
+                mime_type="audio/mpeg",
                 provider="browser-fallback",
                 fallback_to_text=True,
                 latency_ms=elapsed_ms,
@@ -490,7 +505,7 @@ class VoiceAdapter:
                 success=False,
                 spoken_text_ar=spoken_text_ar,
                 audio_base64=None,
-                mime_type=getattr(self, "_last_mime", "audio/mpeg"),
+                mime_type="audio/mpeg",
                 provider="browser-fallback",
                 fallback_to_text=True,
                 latency_ms=elapsed_ms,

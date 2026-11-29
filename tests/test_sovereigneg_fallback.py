@@ -20,6 +20,7 @@ from app.agent import (
     specialty_mapping_tool,
     symptom_severity_tool,
 )
+from app.agent.tools import CombinedTriageAssessmentOutput
 from app.core.config import (
     GEMINI_MODEL,
     SOVEREIGNEG_API_KEY,
@@ -132,7 +133,7 @@ def test_tier1_429_quota_error_falls_back_to_sovereigneg(
     monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake-gemini-key")
     monkeypatch.setattr(settings, "SOVEREIGNEG_API_KEY", "fake-sovereigneg-key")
     monkeypatch.setattr(settings, "SOVEREIGNEG_BASE_URL", "https://backend.sovereigneg.com/v1")
-    monkeypatch.setattr(settings, "SOVEREIGNEG_MODEL", "gemini-2.5-flash")
+    monkeypatch.setattr(settings, "SOVEREIGNEG_MODEL", "gemini-3.8-flash")
     monkeypatch.setattr(agent_tools, "_has_live_gemini_key", lambda: True)
     monkeypatch.setattr(agent_tools, "_has_live_sovereigneg_key", lambda: True)
 
@@ -189,18 +190,18 @@ def test_tier1_429_quota_error_falls_back_to_sovereigneg(
     assert spec.recommended_specialty_ar == expected_specialty.recommended_specialty_ar
     assert spec.selected_doc_ids == ["NHS-GI-001"]
 
-    # Verify Tier 1 config (Google Gemini requires >= 10s deadline; no retries)
+    # Verify Tier 1 config (fast 8.0s timeout; no retries)
     assert len(captured_gemini_kwargs) == 1
-    assert captured_gemini_kwargs[0]["timeout"] == 15.0
+    assert captured_gemini_kwargs[0]["timeout"] == 8.0
     assert captured_gemini_kwargs[0]["max_retries"] == 0
 
     # Verify Tier 2 SovereignEG OpenAI-compatible config
     assert len(captured_openai_kwargs) == 1
     assert captured_openai_kwargs[0]["base_url"] == "https://backend.sovereigneg.com/v1"
-    assert captured_openai_kwargs[0]["model"] == "gemini-2.5-flash"
+    assert captured_openai_kwargs[0]["model"] == "gemini-3.8-flash"
     assert captured_openai_kwargs[0]["api_key"] == "fake-sovereigneg-key"
     assert captured_openai_kwargs[0]["temperature"] == 0.3
-    assert captured_openai_kwargs[0]["timeout"] == 20.0
+    assert captured_openai_kwargs[0]["timeout"] == 8.0
     assert captured_openai_kwargs[0]["max_retries"] == 0
 
     # Verify both structured calls hit Tier 2 with function_calling
@@ -225,13 +226,11 @@ def test_tier1_missing_key_skips_to_sovereigneg_end_to_end(
 
     sovereigneg_mock = _MockSovereignEGChatOpenAI(
         responses={
-            SeverityAssessmentOutput: SeverityAssessmentOutput(
+            CombinedTriageAssessmentOutput: CombinedTriageAssessmentOutput(
                 assessed_urgency=UrgencyLevel.ROUTINE_SPECIALIST,
                 symptom_category=SymptomCategory.GASTROINTESTINAL,
                 red_flag_suspected=False,
                 clinical_reasoning_ar="أعراض حموضة مستقرة.",
-            ),
-            SpecialtyMappingOutput: SpecialtyMappingOutput(
                 recommended_specialty_ar="أمراض الجهاز الهضمي",
                 rationale_ar="يُنصح بمتابعة طبيب الجهاز الهضمي لتقييم الأعراض.",
                 clarifying_questions=["منذ متى تشعر بهذه الأعراض؟"],
