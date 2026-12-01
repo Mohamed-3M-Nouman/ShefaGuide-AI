@@ -25,6 +25,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent.session_store import SessionRecord, session_store
+from app.api.auth import bearer_token_from_header, is_admin_token, require_admin
+from app.api.auth import router as auth_router
 from app.core.config import settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
 from app.core.sse import escalation_broadcaster
@@ -65,10 +67,18 @@ SSE_STREAM_HEADERS: dict[str, str] = {
 def require_supervisor_key(
     x_supervisor_key: str | None = Header(default=None, alias="X-Supervisor-Key"),
     supervisor_key: str | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+    access_token: str | None = Query(default=None),
 ) -> None:
-    """Enforce FR-11 X-Supervisor-Key auth when SUPERVISOR_API_KEY is configured."""
+    """Enforce FR-11 X-Supervisor-Key auth when SUPERVISOR_API_KEY is configured.
+
+    An admin JWT is accepted as well, as `Authorization: Bearer <token>` or, for SSE
+    (EventSource cannot send headers), the `access_token` query parameter.
+    """
     expected = (settings.SUPERVISOR_API_KEY or "").strip()
     if not expected:
+        return
+    if is_admin_token(bearer_token_from_header(authorization) or access_token):
         return
     provided = (x_supervisor_key or supervisor_key or "").strip()
     if not provided or not secrets.compare_digest(provided, expected):
@@ -380,6 +390,51 @@ async def persist_audit_log(
         return None
 
 
+class ErrorLogItem(BaseModel):
+    """One row of `GET /api/v1/admin/errors` (team data contract)."""
+
+    id: int
+    timestamp: str
+    endpoint: str | None = None
+    error_type: str
+    message: str
+    session_id: str | None = None
+    source: str = "server"
+
+
+def _format_utc_z(dt: Any) -> str:
+    """ISO 8601 in UTC with a trailing `Z` (e.g. 2026-12-01T21:00:00Z)."""
+    from datetime import UTC
+
+    if getattr(dt, "tzinfo", None) is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _is_auth_path(path: str) -> bool:
+    return path.rstrip("/").startswith(f"{settings.API_V1_PREFIX}/auth")
+
+
+async def _record_gateway_error(request: Request, exc: BaseException) -> None:
+    """Best-effort write to `error_logs` (#13); never raises and never blocks the fallback."""
+    try:
+        from app.db.crud import record_error
+
+        session_id = None
+        if _is_triage_path(request.url.path) or _is_voice_triage_path(request.url.path):
+            session_id = _extract_session_id_safely(request)
+        await record_error(
+            getattr(request.app.state, "db_engine", None),
+            error_type=type(exc).__name__,
+            message=str(exc) or type(exc).__name__,
+            endpoint=request.url.path,
+            session_id=session_id,
+            source="server",
+        )
+    except Exception:  # noqa: BLE001
+        pass
+
+
 class HealthResponse(BaseModel):
     """Health check response contract matching Walking-Skeleton specification."""
 
@@ -520,6 +575,9 @@ def create_app() -> FastAPI:
                 engine = create_engine(settings.DATABASE_URL)
                 await init_db(engine)
                 app.state.db_engine = engine
+                from app.api.auth import seed_admin_from_env
+
+                await seed_admin_from_env(engine)
                 logger.info("Zero-PHI audit database initialized successfully.")
             except Exception as exc:
                 logger.warning("Audit DB init deferred / unreachable: %s", exc)
@@ -606,6 +664,17 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_200_OK,
                 content=fb_tts.model_dump(mode="json"),
             )
+        if _is_auth_path(path):
+            # Never echo submitted values (passwords, emails) back in auth validation errors.
+            safe_errors = [
+                {
+                    "loc": list(err.get("loc", [])),
+                    "msg": err.get("msg", ""),
+                    "type": err.get("type", ""),
+                }
+                for err in exc.errors()
+            ]
+            return JSONResponse(status_code=HTTP_422_STATUS, content={"detail": safe_errors})
         return JSONResponse(
             status_code=HTTP_422_STATUS,
             content={"detail": exc.errors()},
@@ -615,6 +684,8 @@ def create_app() -> FastAPI:
     async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         """Handle HTTP errors on triage and voice routes safely."""
         path = request.url.path
+        if exc.status_code >= 500 and exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            await _record_gateway_error(request, exc)
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
             if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
@@ -664,9 +735,8 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """Global catch-all exception handler enforcing SLO-07 safe fallback."""
-        logger.error(
-            "Unhandled gateway exception on %s: %s", request.url.path, scrub_pii(str(exc))
-        )
+        logger.error("Unhandled gateway exception on %s: %s", request.url.path, scrub_pii(str(exc)))
+        await _record_gateway_error(request, exc)
         path = request.url.path
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
@@ -1303,6 +1373,44 @@ def create_app() -> FastAPI:
             logger.warning("Traceability payload build degraded to session_store only: %s", exc)
             payload = _build_traceability_payload(session_id, record, [])
         return JSONResponse(status_code=status.HTTP_200_OK, content=payload)
+
+    @api_v1_router.get(
+        "/admin/errors",
+        response_model=list[ErrorLogItem],
+        summary="Server and model errors (admin JWT only)",
+        tags=["Admin"],
+    )
+    async def get_admin_errors(
+        limit: int = Query(default=100, ge=1, le=500),
+        source: str | None = Query(default=None, max_length=32),
+        _admin: Any = Depends(require_admin),
+    ) -> list[ErrorLogItem]:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            return []
+        from app.db.crud import create_session_factory, list_error_logs
+
+        try:
+            async with create_session_factory(engine)() as session:
+                rows = await list_error_logs(session, limit=limit, source=source)
+        except SQLAlchemyError as exc:
+            logger.warning("Fail-safe: error fetching error logs: %s", type(exc).__name__)
+            return []
+        return [
+            ErrorLogItem(
+                id=row.id,
+                timestamp=_format_utc_z(row.timestamp),
+                endpoint=row.endpoint,
+                error_type=row.error_type,
+                message=row.message,
+                session_id=row.session_id,
+                source=row.source,
+            )
+            for row in rows
+        ]
+
+    # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
+    api_v1_router.include_router(auth_router)
 
     # Mount API v1 router
     app.include_router(api_v1_router)

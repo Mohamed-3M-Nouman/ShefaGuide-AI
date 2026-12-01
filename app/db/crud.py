@@ -1,4 +1,4 @@
-"""Async CRUD for the zero-PHI audit log and escalation queue.
+"""Async CRUD for the zero-PHI audit log, escalation queue, user accounts and admin error log.
 
 Every write path runs patient-derived text through `scrub_pii()` before the row is built and
 verifies with `contains_pii()` that nothing identifiable remains (fail-fast). The
@@ -13,6 +13,7 @@ Functions take an `AsyncSession` and only `flush()`. The caller owns the transac
 
 from __future__ import annotations
 
+import logging
 import os
 import uuid
 from collections.abc import Sequence
@@ -28,9 +29,21 @@ from sqlalchemy.ext.asyncio import (
     create_async_engine,
 )
 
-from app.db.models import AuditLog, Base, EscalationQueue, EscalationStatus, scrub_value
+from app.db.models import (
+    AuditLog,
+    Base,
+    ErrorLog,
+    EscalationQueue,
+    EscalationStatus,
+    PatientProfile,
+    User,
+    UserRole,
+    scrub_value,
+)
 from app.safety.pii_scrubber import contains_pii, scrub_pii
 from app.schemas.triage import SymptomCategory, UrgencyLevel
+
+logger = logging.getLogger("shefaguide.db")
 
 DEFAULT_DATABASE_URL: str = "postgresql+asyncpg://shefaguide:shefaguide@localhost:5432/shefaguide"
 
@@ -56,7 +69,7 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
 
 
 async def init_db(engine: AsyncEngine) -> None:
-    """Create the `audit_logs` and `escalation_queue` tables if they do not exist."""
+    """Create all tables (audit, escalation, users, patient profiles, error log) if missing."""
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
 
@@ -310,3 +323,154 @@ async def list_audit_logs_for_session(
         .limit(limit)
     )
     return list((await session.scalars(query)).all())
+
+
+# --------------------------------------------------------------------------- users (#1, #2)
+
+
+def normalize_email(email: str) -> str:
+    return email.strip().lower()
+
+
+async def get_user_by_email(session: AsyncSession, email: str) -> User | None:
+    return await session.scalar(select(User).where(User.email == normalize_email(email)))
+
+
+async def get_user_by_id(session: AsyncSession, user_id: int) -> User | None:
+    return await session.get(User, user_id)
+
+
+async def create_user(
+    session: AsyncSession,
+    *,
+    name: str,
+    email: str,
+    password_hash: str,
+    role: UserRole = UserRole.PATIENT,
+    age: int | None = None,
+    gender: str | None = None,
+    chronic_conditions: Sequence[str] = (),
+    allergies: Sequence[str] = (),
+) -> User:
+    """Create an account plus its patient profile. The caller hashes the password.
+
+    Raises `sqlalchemy.exc.IntegrityError` on a duplicate email (checked by the unique index).
+    """
+    user = User(
+        name=name.strip(),
+        email=normalize_email(email),
+        password_hash=password_hash,
+        role=UserRole(role).value,
+        profile=PatientProfile(
+            age=age,
+            gender=gender,
+            chronic_conditions=[c.strip() for c in chronic_conditions if c and c.strip()],
+            allergies=[a.strip() for a in allergies if a and a.strip()],
+        ),
+    )
+    session.add(user)
+    await session.flush()
+    return user
+
+
+async def ensure_admin_user(
+    session: AsyncSession, *, name: str, email: str, password_hash: str
+) -> tuple[User, bool]:
+    """Create the bootstrap admin if no account uses `email`. Returns (user, created).
+
+    An existing account with that email is promoted to admin; its password is left unchanged.
+    """
+    existing = await get_user_by_email(session, email)
+    if existing is not None:
+        if existing.role != UserRole.ADMIN.value:
+            existing.role = UserRole.ADMIN.value
+            await session.flush()
+        return existing, False
+    user = await create_user(
+        session, name=name, email=email, password_hash=password_hash, role=UserRole.ADMIN
+    )
+    return user, True
+
+
+# --------------------------------------------------------------------------- error log (#13)
+
+_MAX_ERROR_MESSAGE_CHARS: int = 2000
+
+
+def _scrub_error_text(value: str | None, max_chars: int = _MAX_ERROR_MESSAGE_CHARS) -> str | None:
+    """Scrub and truncate error text. Never raises: if PII survives, the text is dropped."""
+    if value is None:
+        return None
+    scrubbed = scrub_pii(str(value))[:max_chars]
+    if contains_pii(scrubbed):
+        return "[REDACTED]"
+    return scrubbed
+
+
+async def create_error_log(
+    session: AsyncSession,
+    *,
+    error_type: str,
+    message: str,
+    endpoint: str | None = None,
+    session_id: str | None = None,
+    source: str = "server",
+) -> ErrorLog:
+    """Persist one server/model error. All text is PII-scrubbed (zero-PHI)."""
+    row = ErrorLog(
+        endpoint=_scrub_error_text(endpoint, 256),
+        error_type=(_scrub_error_text(error_type, 128) or "UnknownError"),
+        message=_scrub_error_text(message) or "",
+        session_id=_scrub_error_text(session_id, 64),
+        source=(source or "server")[:32],
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def record_error(
+    engine: AsyncEngine | None,
+    *,
+    error_type: str,
+    message: str,
+    endpoint: str | None = None,
+    session_id: str | None = None,
+    source: str = "server",
+) -> bool:
+    """Best-effort error logging for any module (gateway, agent, LLM clients, voice).
+
+    Opens its own transaction, never raises, and returns False when the database is
+    unavailable. Typical use from a model client:
+
+        await record_error(app.state.db_engine, error_type=type(exc).__name__,
+                           message=str(exc), endpoint="/api/v1/triage", source="model")
+    """
+    if engine is None:
+        return False
+    try:
+        factory = create_session_factory(engine)
+        async with factory() as session, session.begin():
+            await create_error_log(
+                session,
+                error_type=error_type,
+                message=message,
+                endpoint=endpoint,
+                session_id=session_id,
+                source=source,
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - error logging must never break a request
+        logger.warning("Error log write skipped: %s", type(exc).__name__)
+        return False
+
+
+async def list_error_logs(
+    session: AsyncSession, limit: int = 100, source: str | None = None
+) -> list[ErrorLog]:
+    """Most recent errors first, for the admin dashboard."""
+    limit = max(1, min(int(limit), 500))
+    query = select(ErrorLog).order_by(ErrorLog.timestamp.desc(), ErrorLog.id.desc())
+    if source:
+        query = query.where(ErrorLog.source == source)
+    return list((await session.scalars(query.limit(limit))).all())
