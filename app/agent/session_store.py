@@ -14,6 +14,7 @@ from collections import OrderedDict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from threading import RLock
+from typing import Any
 
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
 
@@ -30,6 +31,7 @@ class SessionRecord:
 
     session_id: str
     scrubbed_history: list[str] = field(default_factory=list)
+    conversation_turns: list[dict[str, Any]] = field(default_factory=list)
     clarification_count: int = 0
     cumulative_negated_red_flags: list[str] = field(default_factory=list)
     last_urgency: int | None = None
@@ -65,10 +67,50 @@ def _copy_record(record: SessionRecord) -> SessionRecord:
     return replace(
         record,
         scrubbed_history=list(record.scrubbed_history),
+        conversation_turns=[
+            {
+                "user": str(t.get("user", "")),
+                "assistant_rationale": str(t.get("assistant_rationale", "")),
+                "asked_questions": list(t.get("asked_questions", [])),
+            }
+            for t in record.conversation_turns
+        ],
         cumulative_negated_red_flags=list(record.cumulative_negated_red_flags),
         last_retrieved_doc_ids=list(record.last_retrieved_doc_ids),
         last_red_flags_detected=list(record.last_red_flags_detected),
     )
+
+
+def format_conversation_context(record: SessionRecord | None) -> str:
+    """Format scrubbed multi-turn Q&A history for LLM/deterministic context awareness."""
+    if record is None or not record.conversation_turns:
+        return ""
+    lines: list[str] = []
+    for idx, turn in enumerate(record.conversation_turns[-6:], start=1):
+        u = str(turn.get("user", "")).strip()
+        if u:
+            lines.append(f"جولة {idx} - المريض: {u}")
+        qs = [str(q).strip() for q in turn.get("asked_questions", []) if str(q).strip()]
+        if qs:
+            lines.append(f"جولة {idx} - أسئلة المساعد: {' | '.join(qs)}")
+        elif turn.get("assistant_rationale"):
+            rat = str(turn.get("assistant_rationale", "")).strip()
+            if rat:
+                lines.append(f"جولة {idx} - رد المساعد: {rat[:180]}")
+    return "\n".join(lines)
+
+
+def get_previously_asked_questions(record: SessionRecord | None) -> list[str]:
+    """Return deduplicated list of clarifying questions already asked in this session."""
+    if record is None:
+        return []
+    asked: list[str] = []
+    for turn in record.conversation_turns:
+        for q in turn.get("asked_questions", []):
+            q_str = str(q).strip()
+            if q_str and q_str not in asked:
+                asked.append(q_str)
+    return asked
 
 
 class EphemeralSessionStore:
@@ -120,6 +162,8 @@ class EphemeralSessionStore:
         clarification_count: int | None = None,
         recommended_specialty: str | None = None,
         symptom_category: str | None = None,
+        assistant_rationale: str | None = None,
+        asked_questions: Iterable[str] | None = None,
     ) -> SessionRecord:
         """Append a scrubbed turn (creating the session on first use) and return a copy of the record.
 
@@ -127,6 +171,15 @@ class EphemeralSessionStore:
         (or adopts `clarification_count` when a higher explicit value is supplied).
         """
         safe_turn = _guard_scrubbed(scrubbed_turn)
+        safe_rationale = _guard_scrubbed(assistant_rationale or "") if assistant_rationale else ""
+        safe_questions = [
+            _guard_scrubbed(str(q)) for q in (asked_questions or ()) if str(q).strip()
+        ]
+        turn_entry: dict[str, Any] = {
+            "user": safe_turn,
+            "assistant_rationale": safe_rationale,
+            "asked_questions": safe_questions,
+        }
         with self._lock:
             now = self._clock()
             self._purge_expired(now)
@@ -135,13 +188,19 @@ class EphemeralSessionStore:
                 record = SessionRecord(
                     session_id=session_id,
                     scrubbed_history=[safe_turn],
+                    conversation_turns=[turn_entry],
                     clarification_count=max(0, clarification_count or 0),
                 )
             else:
                 record.scrubbed_history.append(safe_turn)
                 if len(record.scrubbed_history) > MAX_HISTORY_TURNS:
                     record.scrubbed_history = record.scrubbed_history[-MAX_HISTORY_TURNS:]
-                record.clarification_count = max(record.clarification_count + 1, clarification_count or 0)
+                record.conversation_turns.append(turn_entry)
+                if len(record.conversation_turns) > MAX_HISTORY_TURNS:
+                    record.conversation_turns = record.conversation_turns[-MAX_HISTORY_TURNS:]
+                record.clarification_count = max(
+                    record.clarification_count + 1, clarification_count or 0
+                )
 
             record.cumulative_negated_red_flags = _merge_unique(
                 record.cumulative_negated_red_flags, negated_red_flags
@@ -158,7 +217,7 @@ class EphemeralSessionStore:
                 record.recommended_specialty = _guard_scrubbed(recommended_specialty)
             if symptom_category is not None:
                 record.symptom_category = symptom_category
-            record.last_latency_ms = float(latency_ms)
+            record.last_latency_ms = round(float(latency_ms), 2)
             record.updated_at = now
 
             self._sessions[session_id] = record
@@ -201,5 +260,7 @@ __all__ = [
     "MAX_CLARIFICATION_TURNS",
     "EphemeralSessionStore",
     "SessionRecord",
+    "format_conversation_context",
+    "get_previously_asked_questions",
     "session_store",
 ]

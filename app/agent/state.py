@@ -20,7 +20,10 @@ class TriageState(TypedDict, total=False):
     input_mode: Literal["text", "voice"]
     scrubbed_input: str
     current_turn_scrubbed: str
+    is_greeting_turn: bool
     conversation_history: list[str]
+    conversation_context: str
+    previously_asked_questions: list[str]
     clarification_count: int
     max_clarification_reached: bool
     execution_latency_ms: float
@@ -44,6 +47,7 @@ class TriageState(TypedDict, total=False):
     route_taken: Literal[
         "fast_path_emergency",
         "safe_rejection",
+        "greeting_fast_path",
         "clinical_assessment",
         "safe_fallback",
         "max_clarification_fallback",

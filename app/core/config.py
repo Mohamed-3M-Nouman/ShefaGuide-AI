@@ -18,18 +18,8 @@ _PLACEHOLDER_KEY_PREFIXES: tuple[str, ...] = (
 DEFAULT_RATE_LIMIT_EXEMPT_PATHS: list[str] = [
     "/health",
     "/api/v1/health",
-    "/auth",
-    "/api/v1/auth",
-    "/login",
-    "/logout",
-    "/register",
-    "/token",
-    "/escalations",
-    "/api/v1/escalations",
-    "/audit-logs",
-    "/api/v1/audit-logs",
-    "/traceability",
-    "/api/v1/traceability",
+    "/escalations/stream",
+    "/api/v1/escalations/stream",
     "/docs",
     "/openapi.json",
     "/redoc",
@@ -119,30 +109,46 @@ class Settings(BaseSettings):
     )
     RATE_LIMIT_EXEMPT_PATHS: list[str] = Field(
         default_factory=lambda: list(DEFAULT_RATE_LIMIT_EXEMPT_PATHS),
-        description="URL path prefixes exempt from rate limiting (auth, health, dashboard refresh).",
+        description="URL path prefixes exempt from rate limiting (health, SSE stream, docs).",
     )
     RATE_LIMIT_DASHBOARD_REQUESTS: int = Field(
         default=120,
         description="Higher request quota per window for dashboard/monitoring endpoints.",
     )
     RATE_LIMIT_AUTH_REQUESTS: int = Field(
-        default=60,
+        default=30,
         description="Request quota per window for authentication endpoints if rate-limited.",
     )
 
-    # LLM & Agent Settings
+    # LLM & Agent Settings (Primary: Google Gemini, Secondary Fallback: SovereignEG)
     GEMINI_API_KEY: str = Field(
         default="",
         description="Google Gemini API key for non-emergency triage agent.",
     )
     GEMINI_MODEL: str = Field(
-        default="gemini-2.5-flash",
+        default="gemini-3.8-flash",
         description="Default Gemini model identifier.",
+    )
+    GEMINI_TTS_MODEL: str = Field(
+        default="gemini-3.8-flash-lite-tts",
+        description="Default Gemini low-latency TTS model identifier.",
+    )
+    SOVEREIGNEG_API_KEY: str = Field(
+        default="",
+        description="SovereignEG OpenAI-compatible API key for secondary LLM fallback.",
+    )
+    SOVEREIGNEG_BASE_URL: str = Field(
+        default="https://backend.sovereigneg.com/v1",
+        description="SovereignEG OpenAI-compatible API base URL.",
+    )
+    SOVEREIGNEG_MODEL: str = Field(
+        default="gemini-3.8-flash",
+        description="Default SovereignEG fallback model identifier.",
     )
 
     # LangSmith Observability & LangGraph Tracing Settings
     LANGCHAIN_TRACING_V2: bool = Field(
-        default=True,
+        default=False,
         description="Enable LangSmith v2 tracing for LangGraph & Gemini when API key is set.",
     )
     LANGCHAIN_API_KEY: str = Field(
@@ -150,7 +156,7 @@ class Settings(BaseSettings):
         description="LangSmith API key used by LangGraph/LangChain runtime tracing.",
     )
     LANGCHAIN_PROJECT: str = Field(
-        default="ShefaGuide-AI",
+        default="shefaguide-ai",
         description="LangSmith project name for ShefaGuide AI traces.",
     )
     LANGCHAIN_ENDPOINT: str = Field(
@@ -167,6 +173,21 @@ class Settings(BaseSettings):
         default="shefaguide_medical_chunks",
         description="Qdrant collection name for clinical guideline chunks.",
     )
+
+    SUPERVISOR_API_KEY: str = Field(
+        default="", description="Shared secret token for X-Supervisor-Key header."
+    )
+
+    # Authentication (JWT) & bootstrap admin account
+    JWT_SECRET_KEY: str = Field(
+        default="",
+        description="HS256 signing secret for access tokens. Required in production; when blank a "
+        "random per-process secret is used and supervisor routes stay on legacy key auth.",
+    )
+    JWT_EXPIRE_MINUTES: int = Field(default=1440, description="Access token lifetime (minutes).")
+    ADMIN_EMAIL: str = Field(default="", description="Bootstrap admin email (created on startup).")
+    ADMIN_PASSWORD: str = Field(default="", description="Bootstrap admin password (8-72 bytes).")
+    ADMIN_NAME: str = Field(default="Admin", description="Bootstrap admin display name.")
 
     # Audit Database (PostgreSQL) Settings
     DATABASE_URL: str = Field(
@@ -223,6 +244,10 @@ class Settings(BaseSettings):
         default="edge-or-browser-fallback",
         description="Text-to-Speech synthesis provider or fallback strategy.",
     )
+    TTS_VOICE: str = Field(
+        default="ar-EG-SalmaNeural",
+        description="Default Arabic neural voice identifier for Edge TTS.",
+    )
     TTS_API_KEY: str = Field(
         default="",
         description="Optional TTS API key (falls back to GROQ_API_KEY for Groq TTS).",
@@ -234,10 +259,6 @@ class Settings(BaseSettings):
     TTS_MODEL: str = Field(
         default="playai-tts-arabic",
         description="TTS model identifier for API-based speech synthesis.",
-    )
-    TTS_VOICE: str = Field(
-        default="ar-EG-SalmaNeural",
-        description="Arabic voice name for TTS synthesis.",
     )
     TTS_RESPONSE_FORMAT: str = Field(
         default="wav",
@@ -262,7 +283,11 @@ class Settings(BaseSettings):
     )
 
 
-def configure_langsmith(app_settings: Settings | None = None, *, force: bool = False) -> bool:
+def configure_langsmith_tracing(
+    app_settings: Settings | None = None,
+    *,
+    force: bool = False,
+) -> bool:
     """Sync LangSmith/LangChain tracing variables into os.environ for LangGraph monitoring.
 
     Tracing is activated only when `LANGCHAIN_TRACING_V2` is enabled AND a non-placeholder
@@ -273,7 +298,7 @@ def configure_langsmith(app_settings: Settings | None = None, *, force: bool = F
     tracing_enabled = bool(cfg.LANGCHAIN_TRACING_V2) and _is_configured_secret(api_key)
 
     if tracing_enabled:
-        project = (cfg.LANGCHAIN_PROJECT or "ShefaGuide-AI").strip() or "ShefaGuide-AI"
+        project = (cfg.LANGCHAIN_PROJECT or "shefaguide-ai").strip() or "shefaguide-ai"
         endpoint = (cfg.LANGCHAIN_ENDPOINT or "https://api.smith.langchain.com").strip()
         env_updates = {
             "LANGCHAIN_TRACING_V2": "true",
@@ -290,16 +315,17 @@ def configure_langsmith(app_settings: Settings | None = None, *, force: bool = F
                 os.environ[key] = val
         return True
 
-    if force:
+    if force or "LANGCHAIN_TRACING_V2" not in os.environ:
         os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    if force or "LANGSMITH_TRACING" not in os.environ:
         os.environ["LANGSMITH_TRACING"] = "false"
-    elif "LANGCHAIN_TRACING_V2" not in os.environ:
-        os.environ["LANGCHAIN_TRACING_V2"] = "false"
     return False
 
 
+configure_langsmith = configure_langsmith_tracing
+
 settings = Settings()
-LANGSMITH_ENABLED: bool = configure_langsmith(settings)
+LANGSMITH_ENABLED: bool = configure_langsmith_tracing(settings)
 
 # Direct module-level exports for convenience
 APP_NAME = settings.APP_NAME
@@ -315,12 +341,17 @@ RATE_LIMIT_DASHBOARD_REQUESTS = settings.RATE_LIMIT_DASHBOARD_REQUESTS
 RATE_LIMIT_AUTH_REQUESTS = settings.RATE_LIMIT_AUTH_REQUESTS
 GEMINI_API_KEY = settings.GEMINI_API_KEY
 GEMINI_MODEL = settings.GEMINI_MODEL
+GEMINI_TTS_MODEL = settings.GEMINI_TTS_MODEL
+SOVEREIGNEG_API_KEY = settings.SOVEREIGNEG_API_KEY
+SOVEREIGNEG_BASE_URL = settings.SOVEREIGNEG_BASE_URL
+SOVEREIGNEG_MODEL = settings.SOVEREIGNEG_MODEL
 LANGCHAIN_TRACING_V2 = settings.LANGCHAIN_TRACING_V2
 LANGCHAIN_API_KEY = settings.LANGCHAIN_API_KEY
 LANGCHAIN_PROJECT = settings.LANGCHAIN_PROJECT
 LANGCHAIN_ENDPOINT = settings.LANGCHAIN_ENDPOINT
 QDRANT_URL = settings.QDRANT_URL
 QDRANT_COLLECTION = settings.QDRANT_COLLECTION
+SUPERVISOR_API_KEY = settings.SUPERVISOR_API_KEY
 DATABASE_URL = settings.DATABASE_URL
 STT_PROVIDER = settings.STT_PROVIDER
 GROQ_API_KEY = settings.GROQ_API_KEY
@@ -334,9 +365,9 @@ VOICE_TTS_TIMEOUT_SECONDS = settings.VOICE_TTS_TIMEOUT_SECONDS
 VOICE_MAX_AUDIO_BYTES = settings.VOICE_MAX_AUDIO_BYTES
 VOICE_ALLOWED_FORMATS = settings.VOICE_ALLOWED_FORMATS
 TTS_PROVIDER = settings.TTS_PROVIDER
+TTS_VOICE = settings.TTS_VOICE
 TTS_API_KEY = settings.TTS_API_KEY
 TTS_API_URL = settings.TTS_API_URL
 TTS_MODEL = settings.TTS_MODEL
-TTS_VOICE = settings.TTS_VOICE
 TTS_RESPONSE_FORMAT = settings.TTS_RESPONSE_FORMAT
 TTS_CHUNK_MAX_CHARS = settings.TTS_CHUNK_MAX_CHARS

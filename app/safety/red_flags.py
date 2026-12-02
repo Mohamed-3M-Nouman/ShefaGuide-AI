@@ -10,20 +10,25 @@ from typing import Any
 
 from app.schemas.triage import SymptomCategory, UrgencyLevel
 
-# Arabic normalization table for resilient matching across hamzas, alef variants, and teh marbuta
+# Arabic normalization table for resilient matching across hamzas, alef variants, teh marbuta, and digits
 _ALEF_VARIANTS = re.compile(r"[إأآٱ]")
 _TATWEEL = re.compile(r"\u0640")
 _DIACRITICS = re.compile(r"[\u064B-\u065F\u0670]")
+_ARABIC_DIGITS_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
 
-_SLANG_PATH: Path = Path(__file__).resolve().parent.parent.parent / "data" / "egyptian_medical_slang.json"
+_SLANG_PATH: Path = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "egyptian_medical_slang.json"
+)
 
 
 def normalize_arabic(text: str) -> str:
     """Normalize Arabic text for deterministic rule matching."""
-    cleaned = _DIACRITICS.sub("", text)
+    cleaned = text.translate(_ARABIC_DIGITS_TRANS)
+    cleaned = _DIACRITICS.sub("", cleaned)
     cleaned = _TATWEEL.sub("", cleaned)
     cleaned = _ALEF_VARIANTS.sub("ا", cleaned)
     cleaned = cleaned.replace("ى", "ي").replace("ة", "ه")
+    cleaned = cleaned.replace("ئ", "ي").replace("ؤ", "و")
     cleaned = re.sub(r"\s+", " ", cleaned).strip()
     return cleaned
 
@@ -92,7 +97,10 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         category=SymptomCategory.CARDIOPULMONARY,
         canonical_name_ar="ضغط شديد على الصدر (طابوقة على الصدر)",
         pattern=_compile_norm(
-            r"(طابوقه\s+(?:كابسه\s+)?علي\s+(?:نص\s+)?(?:صدري|صدره|صدرها)|بلاطه\s+(?:كاتمه\s+)?علي\s+صدري|حجر\s+(?:كابس\s+)?علي\s+(?:صدري|نفسي)|ضغط\s+شديد\s+في\s+الصدر)"
+            r"(طابوقه\s+(?:كابسه\s+)?علي\s+(?:نص\s+)?(?:صدري|صدره|صدرها)|بلاطه\s+(?:كاتمه\s+)?علي\s+صدري|حجر\s+(?:كابس\s+)?علي\s+(?:صدري|نفسي)|"
+            r"(?:ضغط|الم|وجع)\s+شديد\s+(?:جدا\s+)?في\s+(?:الصدر|صدري)|"
+            r"(?:صدري|وجعي\s+في\s+صدري)\s+(?:بيوجعني|اشتد).*?(?:بعرق|بتعرق|فجاه|مسمع|الفك|الايد\s+الشمال|مش\s+قادر\s+اتحمله)|"
+            r"(?:وجع|الم)\s+(?:جامد|شديد|فجاه)\s+في\s+صدري.*?(?:مسمع|دراع|كتف|فك|عرق|مش\s+قادر))"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (قسم القلب والعناية المركزة)",
         linked_doc_ids=("NHS-CARDIO-001", "WHO-CARDIO-005"),
@@ -102,17 +110,25 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         category=SymptomCategory.CARDIOPULMONARY,
         canonical_name_ar="ضيق تنفس حاد (كرشة نفس شديدة / اختناق)",
         pattern=_compile_norm(
-            r"(كرشه\s+نفس\s+شديده|ضيق\s+تنفس\s+شديد|مش\s+قادر\s+(?:اخد|ياخد|يلقط|القط)\s+(?:نفسي|نفسه|النفس)|(?:نفسي|نفسه|نفسها)\s+مقطوع(?:\s+فجاه)?\s+و(?:بيفرفر|بفرفر|مش\s+قادر)|(?:بفرفر|بيفرفر|بتفرفر)\s+(?:من\s+النفس|ومش\s+(?:قادر|عارف))|مش\s+قادر\s+(?:انطق|ينطق|اكمل|يكمل)\s+جمله\s+علي\s+بعضها|اختناق\s+حاد|شفايفي\s+مزرقه|شفايفه\s+وصوابعه\s+ازرقوا)"
+            r"(كرشه\s+نفس\s+شديده|ضيق\s+تنفس\s+شديد|مش\s+قادر\s+(?:اخد|ياخد|يلقط|القط)\s+(?:نفسي|نفسه|النفس|نفس\s+خالص)|"
+            r"مش\s+قادر\s+اتنفس\s+صح|ريحي\s+راح\s+فجاه.*?(?:مش\s+قادر|اتنفس)|"
+            r"(?:نفسي|نفسه|نفسها)\s+مقطوع(?:\s+فجاه)?\s+و(?:بيفرفر|بفرفر|مش\s+قادر)|"
+            r"(?:بفرفر|بيفرفر|بتفرفر)\s+(?:من\s+النفس|ومش\s+(?:قادر|عارف))|"
+            r"مش\s+قادر\s+(?:انطق|ينطق|اكمل|يكمل)\s+جمله\s+علي\s+بعضها|اختناق\s+حاد|شفايفي\s+مزرقه|شفايفه\s+وصوابعه\s+ازرقوا|"
+            r"رجلي\s+(?:الشمال|اليمين)\s+منتفخه.*?ضيق\s+في\s+نفسي)"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (قسم الطوارئ والرعاية المركزة والصدر)",
-        linked_doc_ids=("NHS-CARDIO-002",),
+        linked_doc_ids=("NHS-CARDIO-002", "NHS-CARDIO-006"),
     ),
     RedFlagRule(
         rule_id="RF-CARDIO-03",
         category=SymptomCategory.CARDIOPULMONARY,
         canonical_name_ar="ألم بالصدر يمتد للذراع الأيسر أو الفك",
         pattern=_compile_norm(
-            r"(الم\s+في\s+الصدر\s+مسمع\s+في\s+(?:دراعي|دراعه)\s+الشمال|(?:وجع\s+في\s+صدري|الوجع)\s+مسمع\s+في\s+(?:دراعي|دراعه)(?:\s+الشمال)?|الم\s+بالصدر\s+يمتد\s+للذراع\s+الايسر|صدري\s+بيوجعني\s+ومسمع\s+في\s+كتفي\s+الشمال)"
+            r"(الم\s+في\s+الصدر\s+مسمع\s+في\s+(?:دراعي|دراعه)\s+الشمال|"
+            r"(?:وجع\s+في\s+صدري|الوجع|وجع\s+جامد\s+في\s+صدري)\s+مسمع\s+في\s+(?:دراعي|دراعه)(?:\s+الشمال)?|"
+            r"الم\s+بالصدر\s+يمتد\s+للذراع\s+الايسر|صدري\s+بيوجعني\s+ومسمع\s+في\s+كتفي\s+الشمال|"
+            r"(?:وجع|الم)\s+(?:شديد\s+)?في\s+صدري.*?(?:دراع|ايد|كتف|فك)\s*(?:الشمال|الايسر)?)"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (قسم القلب والأوعية الدموية)",
         linked_doc_ids=("NHS-CARDIO-001", "WHO-CARDIO-005"),
@@ -122,7 +138,7 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         category=SymptomCategory.CARDIOPULMONARY,
         canonical_name_ar="سعال مصحوب بدم أو بلغم مدمم",
         pattern=_compile_norm(
-            r"((?:بكح|بيكح|بتكح|كحيت)\s+دم(?:\s+احمر)?|البلغم\s+نازل\s+فيه\s+دم\s+احمر|(?:جبت|جاب)\s+دم\s+مع\s+الكحه)"
+            r"((?:بكح|بيكح|بتكح|كحيت)\s+دم(?:\s+احمر)?|البلغم\s+نازل\s+فيه\s+دم\s+احمر|(?:جبت|جاب)\s+دم\s+مع\s+الكحه|بصق\s+دم)"
         ),
         recommended_specialty_ar="طوارئ الصدر والجهاز التنفسي فوراً",
         linked_doc_ids=("NHS-CARDIO-004", "NHS-CARDIO-002"),
@@ -130,12 +146,16 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         rule_id="RF-CARDIO-05",
         category=SymptomCategory.CARDIOPULMONARY,
-        canonical_name_ar="خفقان القلب المصحوب بدوار شديد أو إغماء",
+        canonical_name_ar="خفقان القلب المصحوب بدوار شديد أو إغماء أو توقف مفاجئ",
         pattern=_compile_norm(
-            r"((?:قلبي|قلبه)\s+بيدق\s+(?:جامد|بسرعه\s+رهيبه).*?(?:هيغمي\s+عليا|واغمي\s+عليه|وقعت\s+من\s+طولي)|رفرفه\s+في\s+صدري\s+ووقعت\s+من\s+طولي)"
+            r"((?:قلبي|قلبه)\s+بيدق\s+(?:جامد|بسرعه\s+رهيبه|بشكل\s+غريب\s+سريع).*?(?:هيغمي\s+عليا|واغمي\s+عليه|وقعت\s+من\s+طولي|دوخه\s+شديده|عايز\s+اوقع)|"
+            r"رفرفه\s+في\s+صدري\s+ووقعت\s+من\s+طولي|"
+            r"قلبي\s+بيوقف.*?(?:صحيان|اتحرك|بتعرق)|"
+            r"بضربه\s+في\s+صدري\s+وقلبي\s+بيوقف|"
+            r"فقدت\s+وعي(?:ي)?\s+شويه.*?قلبي\s+بيدق)"
         ),
         recommended_specialty_ar="طوارئ القلب وكهرباء القلب فوراً",
-        linked_doc_ids=("NHS-CARDIO-003",),
+        linked_doc_ids=("NHS-CARDIO-003", "WHO-CARDIO-005"),
     ),
     # Neurological / Stroke / Syncope / Ophthalmic red flags
     RedFlagRule(
@@ -143,40 +163,55 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         category=SymptomCategory.NEUROLOGICAL_ENT_OPHTH,
         canonical_name_ar="تنميل أو ضعف نصفي مفاجئ أو اعوجاج الفم وثقل اللسان",
         pattern=_compile_norm(
-            r"(تنميل\s+في\s+نص\s+(?:جسمي|جسمه)|تنميل\s+في\s+نصف\s+الجسم|نص\s+(?:جسمي|جسمه)(?:\s+الشمال|\s+اليمين)?\s+(?:وقف|ساب)|(?:بقي|بقه|بقها|وشي|وشه)\s+(?:بقي\s+)?(?:معوج|اتعوج)|(?:لساني|لسانه)\s+تقل(?:\s+في\s+الكلام)?|ثقل\s+في\s+اللسان\s+فجاه|مش\s+قادر\s+(?:انطق|ينطق|يرفع\s+دراعه\s+ورجله)|شلل\s+نصفي)"
+            r"(تنميل\s+في\s+نص\s+(?:جسمي|جسمه)|تنميل\s+في\s+نصف\s+الجسم|"
+            r"نص\s+(?:جسمي|جسمه)(?:\s+الشمال|\s+اليمين)?\s+(?:وقف|ساب)|"
+            r"(?:بقي|بقه|بقها|وشي|وشه|نص\s+وشي)\s+(?:بقي\s+)?(?:معوج|اتعوج|وقع|انشل)|"
+            r"تشنج\s+في\s+وشي\s+من\s+الجانب|"
+            r"(?:وشي\s+انشل\s+فجاه|ايدي\s+(?:الشمال|اليمين)\s+اتشلت\s+فجاه|رجلي\s+(?:الشمال|اليمين).*?شلل.*?فجاه)|"
+            r"(?:لساني|لسانه)\s+تقل(?:\s+في\s+الكلام)?|ثقل\s+في\s+اللسان\s+فجاه|"
+            r"(?:مشيتي\s+اختلت|خر\s+لساني|كلامي\s+اتعجمش\s+فجاه)|"
+            r"مش\s+قادر\s+(?:انطق|ينطق|اتكلم\s+صح|يرفع\s+دراعه\s+ورجله)|(?<!عنده\s)شلل\s+نصفي)"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (وحدة السكتة الدماغية والمخ والأعصاب)",
-        linked_doc_ids=("NHS-NEURO-001", "MAYO-NEURO-002"),
+        linked_doc_ids=("NHS-NEURO-006", "NHS-NEURO-001", "MAYO-NEURO-002"),
     ),
     RedFlagRule(
         rule_id="RF-NEURO-02",
         category=SymptomCategory.NEUROLOGICAL_ENT_OPHTH,
-        canonical_name_ar="فقدان الوعي أو التشنجات الحادة",
+        canonical_name_ar="فقدان الوعي أو التشنجات الحادة أو إصابة الرأس مع فقدان الوعي",
         pattern=_compile_norm(
-            r"(بلع\s+لسانه|فقد\s+الوعي|مغمي\s+عليه\s+ومش\s+بيفوق|تشنجات\s+مستمره|صرع\s+شغال)"
+            r"(بلع\s+لسانه|فقد\s+الوعي|فقدت\s+الوعي\s+فجاه|فقدت\s+وعيي|مغمي\s+عليه\s+ومش\s+بيفوق|"
+            r"تشنجات\s+مستمره|نوبه\s+تشنج|بيتشنج|بيجيلي\s+تشنجات|صرع\s+شغال|"
+            r"ضربت\s+راسي\s+وفقدت\s+وعيي)"
         ),
         recommended_specialty_ar="طوارئ المخ والأعصاب والإنعاش",
-        linked_doc_ids=("NHS-NEURO-001",),
+        linked_doc_ids=("NHS-NEURO-001", "MAYO-NEURO-007"),
     ),
     RedFlagRule(
         rule_id="RF-NEURO-03",
         category=SymptomCategory.NEUROLOGICAL_ENT_OPHTH,
-        canonical_name_ar="صداع رعدي مفاجئ وشديد للغاية",
+        canonical_name_ar="صداع رعدي مفاجئ وشديد للغاية أو دوار مع قيء متكرر لا يتوقف",
         pattern=_compile_norm(
-            r"(صداع\s+فجاه(?:\s+في\s+ثانيه)?\s+زي\s+ما\s+يكون\s+حد\s+ضربني\s+بشاكوش|(?:راسي|راسه)\s+هتنفجر\s+من\s+صداع\s+طلع\s+في\s+ثانيه|ابشع\s+(?:صداع|وجع)\s+(?:جالي|شوفته)\s+في\s+حياتي)"
+            r"(صداع\s+فجاه(?:\s+في\s+ثانيه)?\s+زي\s+ما\s+يكون\s+حد\s+ضربني\s+بشاكوش|"
+            r"(?:راسي|راسه)\s+هتنفجر\s+من\s+صداع\s+طلع\s+في\s+ثانيه|"
+            r"(?:ابشع|اشد)\s+(?:صداع|وجع)\s+(?:جالي|شوفته|في\s+حياتي)|"
+            r"زي\s+ضربه\s+في\s+راسي|"
+            r"كل\s+حاجه\s+بتدور.*?قيء\s+متكرر\s+من\s+غير\s+توقف)"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (قسم المخ والأعصاب وجراحة المخ والأعصاب)",
-        linked_doc_ids=("NHS-NEURO-001",),
+        linked_doc_ids=("NHS-NEURO-001", "MAYO-NEURO-002"),
     ),
     RedFlagRule(
         rule_id="RF-NEURO-04",
         category=SymptomCategory.NEUROLOGICAL_ENT_OPHTH,
         canonical_name_ar="فقدان مفاجئ للبصر أو ظهور ستارة مظلمة بالعين",
         pattern=_compile_norm(
-            r"(النور\s+قطع\s+في\s+(?:عيني|عينه)(?:\s+اليمين|\s+الشمال)?\s+فجاه|(?:عيني|عينه)\s+ضلمت\s+فجاه|ستاره\s+سوده\s+نازله\s+(?:علي\s+عيني|مغطيه\s+النظر))"
+            r"(النور\s+قطع\s+في\s+(?:عيني|عينه)(?:\s+اليمين|\s+الشمال)?\s+فجاه|(?:عيني|عينه)\s+ضلمت\s+فجاه|"
+            r"ستاره\s+سوده\s+نازله\s+(?:علي\s+عيني|مغطيه\s+النظر)|"
+            r"(?:فقدت|فجدت)\s+بصري\s+.*?(?:فجاه|مش\s+شايف\s+بيها\s+خالص))"
         ),
         recommended_specialty_ar="طوارئ طب وجراحة العيون فوراً",
-        linked_doc_ids=("NHS-NEURO-003",),
+        linked_doc_ids=("NHS-NEURO-003", "NHS-NEURO-019"),
     ),
     RedFlagRule(
         rule_id="RF-NEURO-05",
@@ -194,7 +229,9 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         category=SymptomCategory.GASTROINTESTINAL,
         canonical_name_ar="قيء دموي أو براز أسود قاتم أو نزيف جهاز هضمي حاد",
         pattern=_compile_norm(
-            r"(ترجيع\s+دم|(?:برجع|بيرجع|بستفرغ|استفرغت|استفرغ)\s+دم(?:\s+احمر)?|شبه\s+تفل\s+القهوه|قيء\s+(?:دموي|مدمم)|استفراغ\s+دم|براز(?:\s+لونه)?\s+اسود\s+زي\s+الزفت|نزيف\s+شرجي\s+غزير)"
+            r"(ترجيع\s+دم|(?:برجع|بيرجع|رجعت|بستفرغ|استفرغت|استفرغ)\s+دم(?:\s+(?:احمر|كتير))?|شبه\s+تفل\s+القهوه|"
+            r"قيء\s+(?:دموي|مدمم)|استفراغ\s+دم|براز(?:\s+لونه)?\s+اسود\s+زي\s+الزفت|نزيف\s+شرجي\s+غزير|"
+            r"دم\s+احمر\s+كتير\s+في\s+البراز|اسهال\s+دموي.*?ما\s+بيتوقفش)"
         ),
         recommended_specialty_ar="طوارئ المستشفى فوراً (مناظير الجهاز الهضمي والكبد والعناية المركزة)",
         linked_doc_ids=("NHS-GI-003", "NHS-GI-002"),
@@ -202,22 +239,28 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         rule_id="RF-GI-02",
         category=SymptomCategory.GASTROINTESTINAL,
-        canonical_name_ar="ألم حاد وشديد بالبطن مع تحجر جدار البطن",
+        canonical_name_ar="ألم حاد وشديد بالبطن مع تحجر جدار البطن أو اشتباه التهاب زائدة/بنكرياس",
         pattern=_compile_norm(
-            r"((?:بطني|بطنه)\s+محجره\s+زي\s+الخشبه|وجع\s+رهيب\s+زي\s+السكاكين\s+طلع\s+فجاه|مغص\s+وسكاكين\s+بتقطع\s+في\s+بطني\s+فجاه)"
+            r"((?:بطني|بطنه)\s+محجره\s+زي\s+الخشبه|وجع\s+رهيب\s+زي\s+السكاكين\s+طلع\s+فجاه|مغص\s+وسكاكين\s+بتقطع\s+في\s+بطني\s+فجاه|"
+            r"الم\s+في\s+بطني\s+من\s+الايمن\s+السفلي\s+شديد|"
+            r"بطني\s+انتفخ\s+فجاه\s+وبيوجعني\s+بشده|"
+            r"وجعي\s+في\s+(?:الكبد|البنكرياس)\s+(?:شديد\s+جدا\s+)?فجاه.*?(?:حمى|حمي|ضهري|ما\s+بيتوقفش))"
         ),
         recommended_specialty_ar="طوارئ الجراحة العامة والجهاز الهضمي فوراً",
-        linked_doc_ids=("NHS-GI-002",),
+        linked_doc_ids=("NHS-GI-002", "NHS-GI-009", "NHS-GI-006"),
     ),
     RedFlagRule(
         rule_id="RF-GI-03",
         category=SymptomCategory.GASTROINTESTINAL,
-        canonical_name_ar="انقطاع تام للبراز والغازات مع انتفاخ شديد بالبطن وقيء مراري أخضر",
+        canonical_name_ar="انقطاع تام للبراز والغازات مع انتفاخ شديد بالبطن أو غصة مجرى التنفس",
         pattern=_compile_norm(
-            r"((?:بطني|بطنه)\s+منفوخه\s+ومقفوله\s+خالص.*?(?:لا\s+(?:حمام|بعمل\s+حمام)\s+ولا\s+(?:حتي\s+)?ريح|(?:بستفرغ|ترجيع)\s+(?:ميه\s+خضرا|اخضر))|امساك\s+تام\s+ومفيش\s+حتي\s+غازات\s+بتعدي\s+وبستفرغ\s+ميه\s+خضرا)"
+            r"((?:بطني|بطنه)\s+منفوخه\s+ومقفوله\s+خالص.*?(?:لا\s+(?:حمام|بعمل\s+حمام)\s+ولا\s+(?:حتي\s+)?ريح|(?:بستفرغ|ترجيع)\s+(?:ميه\s+خضرا|اخضر))|"
+            r"امساك\s+تام\s+ومفيش\s+حتي\s+غازات\s+بتعدي\s+وبستفرغ\s+ميه\s+خضرا|"
+            r"ما\s+طلعش\s+غاز\s+ولا\s+براز\s+من\s+يومين|"
+            r"انحشر\s+في\s+حلقي\s+وما\s+قدرتش\s+اتنفس)"
         ),
         recommended_specialty_ar="طوارئ الجراحة العامة والمستشفى فوراً",
-        linked_doc_ids=("NHS-GI-002", "NHS-GI-004", "NHS-GI-005"),
+        linked_doc_ids=("NHS-GI-016", "NHS-GI-002", "NHS-GI-005"),
     ),
     RedFlagRule(
         rule_id="RF-GI-04",
@@ -233,19 +276,24 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         rule_id="RF-MSK-01",
         category=SymptomCategory.MUSCULOSKELETAL,
-        canonical_name_ar="ألم أسفل الظهر مع تنميل الساقين ومنطقة المقعدة وفقدان التحكم بالبول",
+        canonical_name_ar="ألم أسفل الظهر مع تنميل الساقين ومنطقة المقعدة أو إصابة عمود فقري/رقبة حادة",
         pattern=_compile_norm(
-            r"(تنميل\s+في\s+الرجلين\s+الاتنين.*?(?:البول\s+(?:بيفلت|فلت)|مش\s+حاسس\s+بمنطقه\s+المقعده)|مش\s+حاسس\s+بمنطقه\s+المقعده\s+خالص|تنميل\s+بين\s+الفخدين\s+مع\s+وجع\s+الضهر\s+والبنطلون\s+بيتبل)"
+            r"(تنميل\s+في\s+الرجلين\s+الاتنين.*?(?:البول\s+(?:بيفلت|فلت)|مش\s+حاسس\s+بمنطقه\s+المقعده)|"
+            r"مش\s+حاسس\s+بمنطقه\s+المقعده\s+خالص|تنميل\s+بين\s+الفخدين\s+مع\s+وجع\s+الضهر\s+والبنطلون\s+بيتبل|"
+            r"ضهري\s+انشل\s+فجاه|"
+            r"حادثه\s+عربيه.*?رقبتي.*?ما\s+اقدرش\s+احرك|"
+            r"وقعت\s+من\s+ارتفاع\s+وضهري\s+بيوجعني\s+شديد\s+وانا\s+مش\s+قادر\s+اتحرك)"
         ),
         recommended_specialty_ar="طوارئ جراحة المخ والأعصاب والعمود الفقري فوراً",
-        linked_doc_ids=("NHS-MSK-001", "NHS-MSK-002"),
+        linked_doc_ids=("NHS-MSK-001", "NHS-MSK-002", "NHS-MSK-003"),
     ),
     RedFlagRule(
         rule_id="RF-MSK-02",
         category=SymptomCategory.MUSCULOSKELETAL,
-        canonical_name_ar="سقوط القدم الحاد أو ضعف حركي متفاقم بالساقين",
+        canonical_name_ar="سقوط القدم الحاد أو ضعف حركي/شلل مفاجئ بالساقين",
         pattern=_compile_norm(
-            r"(مشط\s+(?:رجلي|رجله)\s+سقط(?:\s+فجاه)?|كهربا\s+نازله\s+في\s+الرجلين\s+الاتنين\s+ومش\s+قادر\s+اقف)"
+            r"(مشط\s+(?:رجلي|رجله)\s+سقط(?:\s+فجاه)?|كهربا\s+نازله\s+في\s+الرجلين\s+الاتنين\s+ومش\s+قادر\s+اقف|"
+            r"شلل\s+في\s+رجلي\s+(?:الشمال|اليمين)\s+فجاه)"
         ),
         recommended_specialty_ar="طوارئ جراحة المخ والأعصاب والعظام فوراً",
         linked_doc_ids=("NHS-MSK-002", "NHS-MSK-001"),
@@ -253,50 +301,65 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         rule_id="RF-MSK-03",
         category=SymptomCategory.MUSCULOSKELETAL,
-        canonical_name_ar="اعوجاج وتشوه بالطرف بعد إصابة مع برودة أو ازرقاق وتنميل الأصابع",
+        canonical_name_ar="كسر مضاعف أو خلع أو تشوه حاد بالطرف أو الحوض بعد إصابة",
         pattern=_compile_norm(
-            r"(سمعت\s+طرقعه\s+في\s+(?:رجلي|رجله)\s+.*?(?:العضمه\s+معووجه|مش\s+قادر\s+ادوس)|(?:دراعي|رجلي)\s+اتلوي\s+وشكله\s+متغير\s+وصوابعي\s+منمله)"
+            r"(سمعت\s+طرقعه\s+في\s+(?:رجلي|رجله)\s+.*?(?:العضمه\s+معووجه|مش\s+قادر\s+ادوس)|"
+            r"(?:دراعي|رجلي)\s+اتلوي\s+وشكله\s+متغير\s+وصوابعي\s+منمله|"
+            r"(?:عظمه|العظمه)\s+بارزه.*?دم\s+كتير|"
+            r"(?:انكسرت|كسرت).*?(?:موقفها\s+غلط|عظمه\s+بارزه)|"
+            r"كتفي\s+خرج\s+من\s+مكانه\s+وشكله\s+غلط|"
+            r"ضربت\s+حوضي\s+وبيوجعني\s+جدا\s+ومش\s+قادر\s+اوقف)"
         ),
         recommended_specialty_ar="طوارئ جراحة العظام والكسور فوراً",
-        linked_doc_ids=("NHS-MSK-005", "MAYO-MSK-004"),
+        linked_doc_ids=("NHS-MSK-005", "MAYO-MSK-028"),
     ),
     RedFlagRule(
         rule_id="RF-MSK-04",
         category=SymptomCategory.MUSCULOSKELETAL,
-        canonical_name_ar="تورم واحمرار وسخونة شديدة بالمفصل مع حمى وعدم القدرة على تحريكه",
+        canonical_name_ar="تورم حاد ومفاجئ بالمفصل بعد إصابة أو مع سخونة وعدم القدرة على تحريكه",
         pattern=_compile_norm(
-            r"((?:مفصل\s+)?(?:ركبتي|ركبته|المفصل)\s+(?:ورم\s+فجاه\s+زي\s+البالونه|وارمه\s+زي\s+البالونه|وارم\s+ومحمر\s+ومش\s+قادر\s+احركه\s+ملي\s+واحد))"
+            r"((?:مفصل\s+)?(?:ركبتي|ركبته|المفصل)\s+(?:ورم\s+فجاه\s+زي\s+البالونه|وارمه\s+زي\s+البالونه|وارم\s+ومحمر\s+ومش\s+قادر\s+احركه\s+ملي\s+واحد|انتفخت\s+فجاه\s+بعد\s+ضربه.*?مش\s+قادر\s+اوقف))"
         ),
         recommended_specialty_ar="طوارئ جراحة العظام والروماتيزم فوراً",
-        linked_doc_ids=("MAYO-MSK-004",),
+        linked_doc_ids=("MAYO-MSK-004", "NHS-MSK-005"),
     ),
     # Systemic / Anaphylaxis / Sepsis / Meningitis / SJS red flags
     RedFlagRule(
         rule_id="RF-SYS-01",
         category=SymptomCategory.SYSTEMIC_FEVER_DERM,
-        canonical_name_ar="تورم مفاجئ بالشفاه واللسان والحلق مع ضيق تنفس حاد",
+        canonical_name_ar="تورم مفاجئ بالشفاه واللسان والحلق أو طفح مع ضيق تنفس حاد (تفاعل تحسسي حاد)",
         pattern=_compile_norm(
-            r"((?:شفايفي\s+ولساني|لساني)\s+(?:ورموا|ورم)(?:\s+فجاه)?\s+و(?:زوري\s+قفل|مش\s+قادر\s+ابلع)|زوري\s+قفل\s+فجاه|وشي\s+وزوري\s+اتنفخوا\s+ومش\s+عارف\s+ابلع|حساسيه\s+شديده\s+مع\s+ضيق\s+نفس)"
+            r"((?:شفايفي\s+ولساني|لساني|وجهي\s+وشفايفي)\s+(?:ورموا|ورم|انتفخوا)(?:\s+فجاه)?.*?(?:زوري\s+قفل|مش\s+قادر\s+ابلع|ضيق\s+في\s+الحلق)|"
+            r"زوري\s+قفل\s+فجاه|وشي\s+وزوري\s+اتنفخوا\s+ومش\s+عارف\s+ابلع|حساسيه\s+شديده\s+مع\s+ضيق\s+نفس|"
+            r"طفح\s+احمر\s+شديد\s+فجاه\s+وحلقي\s+بيضيق)"
         ),
         recommended_specialty_ar="طوارئ المستشفى والحساسية والعناية المركزة فوراً",
-        linked_doc_ids=("NHS-SYS-002", "NHS-SYS-004"),
+        linked_doc_ids=("NHS-SYS-002", "NHS-SYS-020"),
     ),
     RedFlagRule(
         rule_id="RF-SYS-02",
         category=SymptomCategory.SYSTEMIC_FEVER_DERM,
-        canonical_name_ar="حمى شديدة مع تشوش بالوعي ونهجان وتبقع الجلد وانقطاع البول",
+        canonical_name_ar="حمى شديدة مع تشوش بالوعي أو تشنج حراري أو هبوط حاد وانقطاع البول",
         pattern=_compile_norm(
-            r"((?:سخونيه\s+عاليه\s+جدا|سخونيه\s+مولعه|حراره\s+عاليه\s+جدا).*?(?:يخرف|بخرف|جلده\s+مبقع\s+ازرق|مفيش\s+بول\s+خالص)|جسمه\s+متلج\s+ومبقع\s+ازرق\s+ودايخ)"
+            r"((?:سخونيه\s+عاليه\s+جدا|سخونيه\s+مولعه|حراره\s+عاليه\s+جدا|حرارتي\s+عاليه\s+جدا).*?(?:يخرف|بخرف|جلده\s+مبقع\s+ازرق|مفيش\s+بول\s+خالص|قشعريره)|"
+            r"وسقطت\s+وحرارتي\s+عاليه|"
+            r"جسمه\s+متلج\s+ومبقع\s+ازرق\s+ودايخ|"
+            r"(?:حرارته|حرارتي|حراره)\s*(?:39\.?5|40|40\.5|41|عاليه\s+جدا).*?(?:بيتشنج|تشنجات|سقطت|ارتباك|مش\s+قادر\s+اتكلم)|"
+            r"رعشه\s+شديده\s+وحرارتي\s+عاليه\s+وبحس\s+بارتباك)"
         ),
         recommended_specialty_ar="طوارئ المستشفى والعناية المركزة والحميات فوراً",
-        linked_doc_ids=("NHS-SYS-001",),
+        linked_doc_ids=("NHS-SYS-001", "NHS-SYS-021"),
     ),
     RedFlagRule(
         rule_id="RF-SYS-03",
         category=SymptomCategory.SYSTEMIC_FEVER_DERM,
-        canonical_name_ar="حمى شديدة مع تيبس الرقبة وحساسية للضوء وطفح جلدي لا يختفي بالضغط",
+        canonical_name_ar="حمى شديدة مع تيبس الرقبة أو طفح نزفي تحت الجلد لا يختفي بالضغط",
         pattern=_compile_norm(
-            r"((?:رقبتي|رقبته)\s+مخشبه\s+مش\s+قادر\s+(?:احنيها|يحنيها)|(?:نقط|بقع)\s+حمرا\s+وبنفسجي\s+تحت\s+الجلد\s+مش\s+بتروح\s+لما\s+ادوس\s+عليها\s+بكوبايه)"
+            r"((?:رقبتي|رقبته)\s+مخشبه\s+مش\s+قادر\s+(?:احنيها|يحنيها)|"
+            r"تصلب\s+في\s+رقبتي\s+وما\s+اقدرش\s+اطاطا\s+راسي|"
+            r"(?:نقط|بقع)\s+حمرا\s+وبنفسجي\s+تحت\s+الجلد\s+مش\s+بتروح\s+لما\s+ادوس\s+عليها\s+بكوبايه|"
+            r"نزيف\s+من\s+تحت\s+جلدي\s+نقط\s+كتيره\s+وحرارتي\s+عاليه|"
+            r"طفح\s+احمر\s+داكن\s+في\s+جلدي\s+مع\s+حمي\s+عاليه)"
         ),
         recommended_specialty_ar="طوارئ المستشفى والحميات والمخ والأعصاب فوراً",
         linked_doc_ids=("WHO-SYS-003", "NHS-SYS-001"),
@@ -304,21 +367,63 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
     RedFlagRule(
         rule_id="RF-SYS-04",
         category=SymptomCategory.SYSTEMIC_FEVER_DERM,
-        canonical_name_ar="طفح جلدي متقشر مع فقاعات بالجلد وتقرحات بالفم والعينين وحمى",
+        canonical_name_ar="طفح جلدي متقشر شديد مع فقاعات أو تقرحات وحمى",
         pattern=_compile_norm(
-            r"(طفح\s+جلدي\s+و?ب?فقاقيع\s+بتقشر\s+(?:وتسلخ\s+)?الجلد|جلدي\s+بيتسلخ\s+كانه\s+محروق\s+مع\s+سخونيه)"
+            r"(طفح\s+جلدي\s+و?ب?فقاقيع\s+بتقشر\s+(?:وتسلخ\s+)?الجلد|جلدي\s+بيتسلخ\s+كانه\s+محروق\s+مع\s+سخونيه|"
+            r"جلدي\s+بيتقشر\s+بشكل\s+شديد\s+ومعايا\s+حمي)"
         ),
         recommended_specialty_ar="طوارئ المستشفى والجلدية والعناية المركزة فوراً",
-        linked_doc_ids=("NHS-SYS-004",),
+        linked_doc_ids=("NHS-SYS-004", "NHS-SYS-017"),
     ),
 )
 
 RED_FLAG_RULES: tuple[RedFlagRule, ...] = CORE_RED_FLAG_RULES + _load_slang_red_flag_rules()
 
-# Negation markers that immediately precede a red flag phrase (e.g., "مفيش ترجيع دم", "لا يوجد ألم في الصدر")
-_NEGATION_PREFIX = _compile_norm(
-    r"(?:مفيش|مافيش|معنديش|ماعنديش|لا\s+يوجد|لا\s+اشعر\s+بـ?|لا\s+اعاني\s+من|بدون|من\s+غير)(?:\s+لا\s+\S+\s+ولا)?\s+$"
+# Shared negation engine for both deterministic red-flag rules and dialect normalizer.
+# Handles:
+# - Egyptian colloquial & MSA negators: مفيش, مافيش, معنديش, مش, عمري ما, لا يوجد, لا أشعر بـ, بدون, من غير
+# - Attached preposition `بـ` before the symptom ("لا أشعر بضغط شديد في الصدر", "مش حاسس بطابوقة")
+# - Fillers ("أي", "خالص", "أبدا", "نهائيا") and punctuation ("،", ",")
+# - Multi-symptom `ولا` lists ("مفيش صداع ولا ترجيع دم", "مفيش ألم في الصدر ولا ترجيع دم")
+NEGATION_WINDOW_CHARS: int = 56
+_NEGATION_BASE = (
+    r"(?:مفيش|مافيش|معنديش|ماعنديش|مبحسش|ما\s+بحسش|"
+    r"عمري\s+ما(?:\s+(?:جالي|حسيت|عانيت))?|"
+    r"مش(?:\s+(?:حاسس|حاسه|بشتكي|بعاني|بكح|برجع|قادر|عندي))?|"
+    r"لا\s+يوجد|لا\s+(?:اشعر|احس)|لا\s+اعاني|بدون|من\s+غير)"
 )
+_NEGATION_PREFIX = _compile_norm(
+    rf"(?:^|\s)(?:و)?{_NEGATION_BASE}"
+    rf"(?:\s+(?:بـ?|من|في|عن|عندي|لي|ليا|اي|خالص|ابدا|نهائيا|[,،]))*"
+    rf"(?:\s+(?:لا\s+)?(?:\S+\s+){{1,4}}ولا)?"
+    rf"(?:\s+(?:اي|خالص|ابدا|بـ?))?[,،\s]*$"
+)
+
+
+def is_negated_match(normalized_text: str, start_idx: int) -> bool:
+    """Return True if a normalized match at `start_idx` is immediately preceded by an Arabic negation."""
+    window = normalized_text[max(0, start_idx - NEGATION_WINDOW_CHARS) : start_idx]
+    if not window:
+        return False
+    # Handle attached preposition `ب` directly before the matched term only when a negator precedes it.
+    if window.endswith("ب") and re.search(
+        _compile_norm(r"(?:لا\s+(?:اشعر|احس)|مش\s+(?:حاسس|حاسه)|عمري\s+ما\s+حسيت)\s+ب$"),
+        window,
+    ):
+        return True
+    # Also guard `"ب"` attached after `"حاسس ب"` when preceded by a negation trigger.
+    padded = window if window.startswith(" ") else f" {window}"
+    if _NEGATION_PREFIX.search(padded):
+        return True
+    # Check `"مفيش X ولا ..."` where punctuation or extra words precede `ولا`
+    if re.search(
+        _compile_norm(
+            rf"(?:^|\s)(?:و)?{_NEGATION_BASE}(?:\s+\S+){{1,5}}\s+ولا[,،\s]*$"
+        ),
+        padded,
+    ):
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -361,8 +466,7 @@ def evaluate_red_flags(text: str) -> RedFlagEvaluation:
     for rule in RED_FLAG_RULES:
         for match in rule.pattern.finditer(norm_text):
             start_idx, end_idx = match.start(), match.end()
-            preceding_window = norm_text[max(0, start_idx - 40) : start_idx]
-            if _NEGATION_PREFIX.search(preceding_window):
+            if is_negated_match(norm_text, start_idx):
                 overlaps_existing = any(
                     not (end_idx <= s or start_idx >= e) for s, e in negated_spans
                 )

@@ -3,3 +3,8 @@
 .pytest_cache/
 __pycache__/
 .cache/
+.env
+.agents/
+*.pyc
+node_modules/
+dist/

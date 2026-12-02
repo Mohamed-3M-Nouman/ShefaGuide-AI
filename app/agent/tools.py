@@ -1,10 +1,18 @@
-"""Gemini 2.5 Flash Structured-Output Agent Tools for ShefaGuide AI (FR-07 & FR-09)."""
+"""3-Tier Resilient Structured-Output Agent Tools for ShefaGuide AI (FR-07 & FR-09).
+
+Tier 1 (Primary): Google Gemini (`ChatGoogleGenerativeAI`, timeout=8.0s, max_retries=0)
+Tier 2 (Secondary Fallback): SovereignEG OpenAI-Compatible API (`ChatOpenAI`, timeout=8.0s, max_retries=0)
+Tier 3 (Safe Deterministic Fallback): Slang-aware rule/corpus router guaranteeing SLO-07 (0% exceptions)
+"""
 
 from __future__ import annotations
 
 import json
 import logging
-from typing import Any
+import re
+import time
+from threading import RLock
+from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -26,23 +34,45 @@ from app.services.triage_service import (
 logger = logging.getLogger("shefaguide.agent.tools")
 
 SEVERITY_SYSTEM_PROMPT: str = (
-    "أنت نظام فرز طبي إكلينيكي محافظ (Conservative Clinical Triage Assessor) مخصص للمرضى في مصر. "
-    "مهمتك تقييم مدى خطورة الأعراض وتحديد درجة الاستعجال الطبي فقط مع الانحياز الكامل لسلامة المريض:\n"
-    "- 1 (ROUTINE_SPECIALIST): أعراض مستقرة أو مزمنة تحتاج حجز عيادة تخصصية.\n"
-    "- 2 (URGENT_SPECIALIST): أعراض حادة غير مهددة للحياة فوراً تحتاج كشف تخصصي عاجل في نفس اليوم.\n"
-    "- 3 (AMBIGUOUS_SEE_DOCTOR): أعراض غير واضحة أو متداخلة تتطلب فحصاً طبياً مباشراً لدى طبيب.\n"
-    "- 4 (EMERGENCY_ESCALATION): أي اشتباه في علامة خطر تهدد الحياة يستوجب طوارئ المستشفى فوراً.\n"
+    "أنت نظام فرز طبي إكلينيكي متوازن ومتعاطف (Balanced Clinical Pre-Care Triage Assessor) مخصص للمرضى في مصر باسم ShefaGuide AI (شفاء جايد).\n"
+    "ميّز بدقة بين الحالات التالية دون تهويل للأعراض البسيطة ودون تهاون مع علامات الخطر:\n"
+    "أ) التحيات والدردشة العامة والأسئلة غير الطبية (مثل: 'ازيك', 'سلام عليكم', 'بتعمل ايه؟', 'أهلاً', أو أي رسالة بدون أعراض جسدية):\n"
+    "   - لا تخمن أي تخصص مرضي! اجعل `assessed_urgency = 3` (AMBIGUOUS_SEE_DOCTOR)، و`symptom_category = unknown`، و`red_flag_suspected = false`.\n"
+    "ب) الأعراض اليومية البسيطة والخفيفة بدون علامات خطر (مثل: 'مصدع شوية', 'صداع خفيف', 'تعبان شوية', 'شوية برد', 'وجع بسيط'):\n"
+    "   - هذه حالات روتينية مستقرة! اجعل `assessed_urgency = 1` (ROUTINE_SPECIALIST) ولا تصعّدها أبداً للمستوى 3 طالما العرض واضح وبسيط.\n"
+    "   - الصداع الخفيف العادي بدون أعراض عصبية (بدون زغللة مستمرة، تنميل، دوخة شديدة، تشنجات، أو صداع مفاجئ عنيف) يُقيّم كمستوى `1`.\n"
+    "ج) الأعراض الغامضة جداً أو المتداخلة التي لا يتضح فيها موضع الشكوى (مثل: 'حاسس إني مش مظبوط ومش فاهم ليه'):\n"
+    "   - اجعل `assessed_urgency = 3` (AMBIGUOUS_SEE_DOCTOR).\n"
+    "د) الأعراض السريرية الواضحة حسب شدتها:\n"
+    "   - 1 (ROUTINE_SPECIALIST): أعراض خفيفة أو مستقرة أو مزمنة تحتاج استشارة عادية أو طبيب أسرة/باطنة أو عيادة تخصصية.\n"
+    "   - 2 (URGENT_SPECIALIST): أعراض حادة غير مهددة للحياة فوراً تحتاج كشفاً تخصصياً عاجلاً في نفس اليوم.\n"
+    "   - 4 (EMERGENCY_ESCALATION): أي اشتباه في علامة خطر تهدد الحياة يستوجب طوارئ المستشفى فوراً.\n"
     "يُمنع منعاً باتاً إصدار تشخيص مرضي نهائي أو ذكر أي أسماء أدوية أو جرعات دوائية."
 )
 
 SPECIALTY_SYSTEM_PROMPT: str = (
-    "أنت أداة توجيه للتخصصات الطبية (Clinical Specialty Mapping Tool) للمرضى باللهجة المصرية. "
-    "بناءً على الأعراض والمراجع الطبية المعتمدة (WHO / NHS / Mayo Clinic)، حدد:\n"
-    "1. التخصص الطبي الدقيق باللغة العربية (recommended_specialty_ar).\n"
-    "2. تبرير إرشادي مبسط باللغة العربية (rationale_ar) يوضح سبب التوجيه لهذا التخصص دون أي تشخيص نهائي "
-    "ودون ذكر أي أسماء أدوية أو مضادات حيوية أو مسكنات أو جرعات.\n"
-    "3. حتى 3 أسئلة استيضاحية (clarifying_questions) لمساعدة المريض عند مقابلة الطبيب.\n"
-    "4. معرفات المراجع الطبية المستخدمة (selected_doc_ids)."
+    "أنت ShefaGuide AI (شفاء جايد) — مساعد الفرز الطبي المبدئي المتعاطف باللهجة المصرية للمرضى في مصر.\n"
+    "تحدث مع المريض بأسلوب طبيب مصري ودود ومطمئن بالعامية المصرية الطبيعية، ويُمنع تماماً استخدام عبارات آلية جامدة مثل 'بناءً على الأعراض المذكورة، يُنصح بحجز كشف لدى...'.\n"
+    "اتبع القواعد التالية بدقة حسب حالة المحادثة:\n"
+    "أ) التحيات والدردشة العامة والأسئلة غير الطبية:\n"
+    "   - رحّب بالمريض بلطف ودفء بالعامية المصرية وعرّف نفسك كـ 'مساعد الفرز الطبي المبدئي (ShefaGuide AI)'، وادعُه لوصف أي أعراض جسدية يشعر بها.\n"
+    '   - اجعل `recommended_specialty_ar` حرفياً: "مساعد الفرز الطبي المبدئي (يرجى وصف الأعراض)".\n'
+    '   - اجعل `clarifying_questions` بالعامية المصرية: ["تحب تحكيلي بتحس بأي أعراض دلوقتي؟", "الأعراض دي بدأت معاك من امتى؟"].\n'
+    "ب) الأعراض البسيطة أو الجولة الأولى (دورة الحوار 1 وبدون علامات خطر طارئة):\n"
+    "   - طمئن المريض أولاً وتفاعل مع شكواه بكلام مصري دافئ، ثم اطرح 1 إلى 2 سؤال توضيحي قصير بالعامية المصرية خاص بأعراض المريض فقط (ولا تكرر أي سؤال سبق طرحه).\n"
+    "ج) الجولة النهائية (الدورة 2 فأكثر بعد وضوح الأعراض، أو عند اكتمال وصف الأعراض السريرية):\n"
+    "   - وجّه بدقة إلى التخصص الطبي الأنسب باللغة العربية بالاستناد إلى المراجع الطبية المتاحة (`selected_doc_ids`).\n"
+    "   - اكتب `rationale_ar` بالعامية المصرية المطمئنة موضحاً سبب ملاءمة هذا التخصص لأعراضه وما يفضل أن يذكره للطبيب عند الكشف.\n"
+    "   - اترك `clarifying_questions` قائمة فارغة `[]` لإعلام الواجهة بأن الحوار اكتمل وإظهار بطاقة الإحالة النهائية.\n"
+    "- يُمنع منعاً باتاً إصدار تشخيص مرضي نهائي أو ذكر أي أسماء أدوية أو مضادات حيوية أو مسكنات أو جرعات."
+)
+
+COMBINED_TRIAGE_SYSTEM_PROMPT: str = (
+    f"{SEVERITY_SYSTEM_PROMPT}\n\n{SPECIALTY_SYSTEM_PROMPT}\n\n"
+    "قواعد إضافية مهمة للحوار متعدد الجولات:\n"
+    "- راجع سجل المحادثة (`سجل الجولات`) لفهم الإجابات المختصرة مثل 'أه من امبارح' أو 'لأ' بناءً على السؤال السابق.\n"
+    "- لا تكرر أبداً أي سؤال موجود في قائمة `الأسئلة المطروحة سابقاً`.\n"
+    "- إذا كانت `دورة الحوار >= 2` والأعراض أصبحت واضحة أو أجاب المريض على الأسئلة السابقة، اجعل `clarifying_questions` قائمة فارغة `[]` وقدّم إحالة نهائية واضحة."
 )
 
 
@@ -96,6 +126,49 @@ class SpecialtyMappingOutput(BaseModel):
     )
 
 
+class CombinedTriageAssessmentOutput(BaseModel):
+    """Single-call structured output combining FR-07 severity and FR-09 specialty mapping."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    assessed_urgency: UrgencyLevel = Field(
+        ...,
+        description="Assessed clinical urgency level (1=Routine, 2=Urgent, 3=Ambiguous/See Doctor, 4=Emergency).",
+    )
+    symptom_category: SymptomCategory = Field(
+        ...,
+        description="High-level symptom category.",
+    )
+    red_flag_suspected: bool = Field(
+        default=False,
+        description="True if any subtle acute red flag is suspected.",
+    )
+    clinical_reasoning_ar: str = Field(
+        default="تقييم إكلينيكي مبدئي للأعراض.",
+        min_length=3,
+        description="Brief Arabic clinical reasoning.",
+    )
+    recommended_specialty_ar: str = Field(
+        ...,
+        min_length=2,
+        description="Recommended medical specialty in Arabic.",
+    )
+    rationale_ar: str = Field(
+        ...,
+        min_length=5,
+        description="Plain Egyptian Arabic triage rationale without definitive diagnosis or medication names.",
+    )
+    clarifying_questions: list[str] = Field(
+        default_factory=list,
+        max_length=3,
+        description="Up to 3 follow-up clarifying questions in Egyptian Arabic, or [] when resolved.",
+    )
+    selected_doc_ids: list[str] = Field(
+        default_factory=list,
+        description="IDs of clinical guideline documents supporting the referral.",
+    )
+
+
 def is_rationale_safe(rationale_ar: str) -> bool:
     """Return True if `rationale_ar` complies with ethical diagnosis and medication guardrails."""
     if not rationale_ar or len(rationale_ar.strip()) < 5:
@@ -121,28 +194,402 @@ def sanitize_rationale_ar(rationale_ar: str, recommended_specialty_ar: str) -> s
     )
 
 
+class _CircuitBreaker:
+    """Lightweight thread-safe circuit breaker to skip failing upstream LLMs fast."""
+
+    def __init__(self, failure_threshold: int = 2, cooldown_seconds: float = 30.0) -> None:
+        self.failure_threshold = failure_threshold
+        self.cooldown_seconds = cooldown_seconds
+        self._failures = 0
+        self._open_until = 0.0
+        self._lock = RLock()
+
+    def is_open(self) -> bool:
+        with self._lock:
+            if self._open_until <= 0.0:
+                return False
+            if time.monotonic() >= self._open_until:
+                self._failures = 0
+                self._open_until = 0.0
+                return False
+            return True
+
+    def record_success(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._open_until = 0.0
+
+    def record_failure(self, exc: Exception) -> None:
+        msg = str(exc).lower()
+        immediate = any(code in msg for code in ("401", "403", "404", "429", "resourceexhausted", "quota"))
+        with self._lock:
+            self._failures += 1
+            if immediate or self._failures >= self.failure_threshold:
+                self._open_until = time.monotonic() + self.cooldown_seconds
+
+    def reset(self) -> None:
+        with self._lock:
+            self._failures = 0
+            self._open_until = 0.0
+
+
+_LLM_CACHE_LOCK = RLock()
+_GEMINI_CB = _CircuitBreaker()
+_SOVEREIGNEG_CB = _CircuitBreaker()
+
+_GEMINI_MODE_LOGGED: bool = False
+_CACHED_LLM_SIG: tuple[str, str] | None = None
+_CACHED_LLM: Any | None = None
+_CACHED_SOVEREIGNEG_SIG: tuple[str, str, str] | None = None
+_CACHED_SOVEREIGNEG_LLM: Any | None = None
+
+_StructuredModelT = TypeVar("_StructuredModelT", bound=BaseModel)
+
+
+def reset_llm_circuit_breakers() -> None:
+    """Reset upstream LLM circuit breakers (used in test isolation)."""
+    _GEMINI_CB.reset()
+    _SOVEREIGNEG_CB.reset()
+
+
+_GREETING_PHRASE_PATTERN = (
+    r"(?:ازيك|ازيكم|ازي\s*حضرتك|السلام\s*عليكم|وعليكم\s*السلام|سلام\s*عليكم|"
+    r"اهلا(?:\s+بيك|\s+وسهلا)?|مرحبا|مرحبتين|"
+    r"صباح\s*(?:الخير|الفل|الورد|النور)|مساء\s*(?:الخير|الفل|النور)|"
+    r"عامل\s*ايه|اخبارك\s*ايه|بتعمل\s*ايه|انت\s*مين|مين\s*انت|"
+    r"انت\s*سامعني|سامعني|كويس|تمام|الحمد\s*لله|الو|هاي|هلو|يا\s*دكتور|"
+    r"شكرا(?:\s+جزيلا)?|متشكر(?:\s+جدا|\s+اوي)?|تسلم(?:\s+ايدك)?|جزاك\s+الله\s+خيرا|"
+    r"ممكن\s+اسالك\s+سؤال|hi|hello|hey|thanks|thank\s+you|how\s+are\s+you)"
+)
+_GREETING_OR_CHITCHAT_RE = re.compile(
+    rf"^(?:{_GREETING_PHRASE_PATTERN})(?:[\s,،؟?\!.]*(?:{_GREETING_PHRASE_PATTERN}))*[\s\?؟!.,،]*$",
+    re.IGNORECASE,
+)
+_THANKS_RE = re.compile(
+    r"(?:شكرا|متشكر|تسلم|جزاك\s+الله|thanks|thank\s+you)",
+    re.IGNORECASE,
+)
+
+
+def is_casual_greeting_or_chitchat(text: str) -> bool:
+    """Detect pure casual Egyptian greetings, thanks, or non-symptom chitchat on a single turn."""
+    cleaned = normalize_arabic(text or "").strip()
+    if not cleaned:
+        return False
+    return bool(_GREETING_OR_CHITCHAT_RE.match(cleaned))
+
+
+def _is_casual_greeting_or_chitchat(text: str) -> bool:
+    """Backward-compatible alias for `is_casual_greeting_or_chitchat`."""
+    return is_casual_greeting_or_chitchat(text)
+
+
+def build_greeting_response_fields(scrubbed_text: str) -> tuple[str, list[str], str]:
+    """Return `(recommended_specialty_ar, clarifying_questions, rationale_ar)` in natural Egyptian Arabic."""
+    norm = normalize_arabic(scrubbed_text or "")
+    specialty = "مساعد الفرز الطبي المبدئي (يرجى وصف الأعراض)"
+    if _THANKS_RE.search(norm):
+        return (
+            specialty,
+            [],
+            "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها أنا موجود معاك دايماً.",
+        )
+    return (
+        specialty,
+        [
+            "تحب تحكيلي بتحس بأي أعراض دلوقتي؟",
+            "الأعراض دي بدأت معاك من امتى؟",
+        ],
+        "أهلاً بك في شفاء جايد! أنا مساعد الفرز الطبي المبدئي. قولي إيه الأعراض اللي حاسس بيها دلوقتي ومن امتى بدأت، عشان أقدر أوجهك للتخصص المناسب.",
+    )
+
+
 def _has_live_gemini_key() -> bool:
     """Return True if a real, non-placeholder GEMINI_API_KEY is configured."""
     key = (settings.GEMINI_API_KEY or "").strip()
-    return bool(key and key != "your_gemini_api_key_here")
+    return bool(key and not key.startswith("your_"))
+
+
+def _has_live_sovereigneg_key() -> bool:
+    """Return True if a real, non-placeholder SOVEREIGNEG_API_KEY is configured."""
+    key = (settings.SOVEREIGNEG_API_KEY or "").strip()
+    return bool(key and not key.startswith("your_"))
+
+
+def _log_gemini_runtime_mode(is_live: bool, reason: str = "") -> None:
+    """Emit a clear one-time INFO log showing whether live Gemini or fallback mode is active."""
+    global _GEMINI_MODE_LOGGED
+    if _GEMINI_MODE_LOGGED:
+        return
+    _GEMINI_MODE_LOGGED = True
+    if is_live:
+        logger.info("ShefaGuide Agent LLM active: live Gemini model '%s'.", settings.GEMINI_MODEL)
+    else:
+        logger.info(
+            "ShefaGuide Agent LLM active: fallback mode (%s).",
+            reason or "GEMINI_API_KEY not configured",
+        )
+
+
+def log_gemini_startup_status() -> bool:
+    """Log startup status confirming whether live Gemini or fallback mode is active."""
+    is_live = _has_live_gemini_key()
+    if is_live:
+        _log_gemini_runtime_mode(True, "")
+    elif _has_live_sovereigneg_key():
+        _log_gemini_runtime_mode(
+            False, "primary GEMINI_API_KEY missing; SovereignEG fallback ready"
+        )
+    else:
+        _log_gemini_runtime_mode(False, "missing or placeholder GEMINI_API_KEY")
+    return is_live
 
 
 def _build_default_gemini_llm() -> Any | None:
-    """Instantiate `ChatGoogleGenerativeAI` when a live API key is configured."""
+    """Instantiate Tier 1 `ChatGoogleGenerativeAI` when a live API key is configured."""
+    global _CACHED_LLM_SIG, _CACHED_LLM
     if not _has_live_gemini_key():
+        _log_gemini_runtime_mode(False, "missing or placeholder GEMINI_API_KEY")
         return None
+    sig = ((settings.GEMINI_API_KEY or "").strip(), settings.GEMINI_MODEL)
+    with _LLM_CACHE_LOCK:
+        if _CACHED_LLM is not None and _CACHED_LLM_SIG == sig:
+            return _CACHED_LLM
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
-        return ChatGoogleGenerativeAI(
+        llm = ChatGoogleGenerativeAI(
             model=settings.GEMINI_MODEL,
-            google_api_key=settings.GEMINI_API_KEY,
-            temperature=0.0,
-            max_retries=1,
+            google_api_key=sig[0],
+            temperature=0.2,
+            timeout=8.0,
+            max_retries=0,
         )
+        with _LLM_CACHE_LOCK:
+            _CACHED_LLM_SIG = sig
+            _CACHED_LLM = llm
+        _log_gemini_runtime_mode(True)
+        return llm
     except Exception as exc:
         logger.warning("Failed to initialize ChatGoogleGenerativeAI: %s", exc)
+        _log_gemini_runtime_mode(False, f"init error: {exc}")
         return None
+
+
+def _build_sovereigneg_llm() -> Any | None:
+    """Instantiate Tier 2 `ChatOpenAI` pointing at SovereignEG when configured."""
+    global _CACHED_SOVEREIGNEG_SIG, _CACHED_SOVEREIGNEG_LLM
+    if not _has_live_sovereigneg_key():
+        return None
+    sig = (
+        (settings.SOVEREIGNEG_API_KEY or "").strip(),
+        (settings.SOVEREIGNEG_BASE_URL or "https://backend.sovereigneg.com/v1").strip(),
+        (settings.SOVEREIGNEG_MODEL or "gemini-3.8-flash").strip(),
+    )
+    with _LLM_CACHE_LOCK:
+        if _CACHED_SOVEREIGNEG_LLM is not None and _CACHED_SOVEREIGNEG_SIG == sig:
+            return _CACHED_SOVEREIGNEG_LLM
+    try:
+        from langchain_openai import ChatOpenAI
+
+        llm = ChatOpenAI(
+            model=sig[2],
+            api_key=sig[0],
+            base_url=sig[1],
+            temperature=0.3,
+            timeout=8.0,
+            max_retries=0,
+        )
+        with _LLM_CACHE_LOCK:
+            _CACHED_SOVEREIGNEG_SIG = sig
+            _CACHED_SOVEREIGNEG_LLM = llm
+        return llm
+    except Exception as exc:
+        logger.warning("Failed to initialize SovereignEG ChatOpenAI client: %s", exc)
+        return None
+
+
+def _invoke_structured(
+    client: Any,
+    output_schema: type[_StructuredModelT],
+    prompt: str,
+    *,
+    prefer_json_mode: bool = False,
+) -> _StructuredModelT:
+    """Invoke `.with_structured_output(output_schema)` and validate into `output_schema`."""
+    if prefer_json_mode:
+        try:
+            structured_llm = client.with_structured_output(output_schema, method="json_mode")
+        except TypeError:
+            structured_llm = client.with_structured_output(output_schema)
+    else:
+        structured_llm = client.with_structured_output(output_schema)
+
+    result = structured_llm.invoke(prompt)
+    if isinstance(result, output_schema):
+        return result
+    if isinstance(result, dict):
+        return output_schema.model_validate(result)
+    raise TypeError(f"Unexpected structured output type: {type(result)}")
+
+
+def _invoke_with_sovereigneg_fallback(
+    output_schema: type[_StructuredModelT],
+    prompt: str,
+    *,
+    tool_name: str,
+    primary_llm: Any | None = None,
+    fallback_llm: Any | None = None,
+) -> _StructuredModelT | None:
+    """Execute Tier 1 (Google Gemini) -> Tier 2 (SovereignEG) -> None (Tier 3 deterministic)."""
+    tier1_llm = primary_llm
+    if tier1_llm is None and not _GEMINI_CB.is_open():
+        tier1_llm = _build_default_gemini_llm()
+
+    if tier1_llm is not None:
+        try:
+            out = _invoke_structured(
+                tier1_llm,
+                output_schema,
+                prompt,
+                prefer_json_mode=False,
+            )
+            if primary_llm is None:
+                _GEMINI_CB.record_success()
+            return out
+        except Exception as exc:
+            if primary_llm is None:
+                _GEMINI_CB.record_failure(exc)
+            logger.warning(
+                "Primary Google Gemini unavailable/exhausted; falling back to SovereignEG... (%s: %s)",
+                tool_name,
+                exc,
+            )
+
+    tier2_llm = fallback_llm
+    if tier2_llm is None and not _SOVEREIGNEG_CB.is_open():
+        tier2_llm = _build_sovereigneg_llm()
+
+    if tier2_llm is not None:
+        if tier1_llm is None:
+            logger.warning(
+                "Primary Google Gemini unavailable/exhausted; falling back to SovereignEG... (%s: primary skipped)",
+                tool_name,
+            )
+        try:
+            out = _invoke_structured(
+                tier2_llm,
+                output_schema,
+                prompt,
+                prefer_json_mode=True,
+            )
+            if fallback_llm is None:
+                _SOVEREIGNEG_CB.record_success()
+            return out
+        except Exception as exc:
+            if fallback_llm is None:
+                _SOVEREIGNEG_CB.record_failure(exc)
+            logger.warning(
+                "%s SovereignEG fallback failed; switching to deterministic safe fallback: %s",
+                tool_name,
+                exc,
+            )
+
+    return None
+
+
+_CATEGORY_QUESTIONS_EG: dict[SymptomCategory, list[str]] = {
+    SymptomCategory.CARDIOPULMONARY: [
+        "الأعراض دي بتزيد مع المجهود أو لما تنام على ضهرك؟",
+        "هل في كحة ببلغم أو سخونية مصاحبة ليها؟",
+    ],
+    SymptomCategory.GASTROINTESTINAL: [
+        "الوجع أو الانتفاخ ده بيزيد بعد الأكل، وبدأ معاك من امتى؟",
+        "هل في غثيان أو تغير في الإخراج (إسهال أو إمساك)؟",
+    ],
+    SymptomCategory.NEUROLOGICAL_ENT_OPHTH: [
+        "الأعراض دي بدأت من امتى وهل بتزيد مع الضوء أو الصوت أو الحركة؟",
+        "هل في زغللة في النظر أو طنين في الودان مصاحب ليها؟",
+    ],
+    SymptomCategory.MUSCULOSKELETAL: [
+        "الوجع ده بدأ بعد مجهود أو حركة معينة ولا لوحده، ومن امتى؟",
+        "هل في ورم أو تنميل في الطرف المصاب؟",
+    ],
+    SymptomCategory.SYSTEMIC_FEVER_DERM: [
+        "الأعراض دي بدأت من امتى، وهل في حرارة أو طفح جلدي أو حساسية من أكل/دواء؟",
+        "هل الأعراض مستمرة طول اليوم ولا بتروح وتيجي؟",
+    ],
+    SymptomCategory.UNKNOWN: [
+        "ممكن توصفلي مكان الوجع أو العرض بالتحديد ومن امتى بدأ معاك؟",
+        "هل في أي أعراض تانية مصاحبة زي سخونية أو دوخة أو غثيان؟",
+    ],
+}
+
+
+_STILL_AMBIGUOUS_RE = re.compile(
+    normalize_arabic(
+        r"(?:مفيش\s+حاجه\s+محدده|مش\s+عارف\s+اوصف|مش\s+فاهم\s+ليه|مش\s+متاكد|غير\s+واضح)"
+    )
+)
+
+
+def _infer_slang_aware_route(
+    scrubbed_input: str,
+    matched_slang_terms: list[dict[str, Any]] | None = None,
+    retrieved_citations: list[SourceCitation] | None = None,
+    clarification_count: int = 0,
+    previously_asked_questions: list[str] | None = None,
+) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str]]:
+    """Tier 3 deterministic fallback combining PR #8 slang lexicon with keyword routing."""
+    norm_input = normalize_arabic(scrubbed_input or "")
+    det_category, det_specialty, det_urgency, det_citations, det_questions = (
+        _infer_non_emergency_route(norm_input)
+    )
+
+    slang_list = [t for t in (matched_slang_terms or []) if isinstance(t, dict)]
+    if det_category == SymptomCategory.UNKNOWN and slang_list:
+        # Pick highest-confidence slang entry from PR #8's 400-entry lexicon
+        best = max(slang_list, key=lambda t: float(t.get("confidence", 0.5)))
+        raw_cat = str(best.get("category", "")).strip()
+        try:
+            mapped_cat = SymptomCategory(raw_cat)
+        except ValueError:
+            mapped_cat = SymptomCategory.UNKNOWN
+        if mapped_cat != SymptomCategory.UNKNOWN:
+            det_category = mapped_cat
+            spec = str(best.get("recommended_specialty", "")).strip()
+            if spec:
+                det_specialty = spec
+            det_urgency = UrgencyLevel.ROUTINE_SPECIALIST
+            slang_docs = [get_default_citation(str(d)) for d in best.get("linked_doc_ids", []) if d]
+            if slang_docs:
+                det_citations = slang_docs
+
+    final_citations = list(retrieved_citations or []) or list(det_citations)
+    if not final_citations:
+        final_citations = [get_default_citation("NHS-SYS-005")]
+
+    is_still_ambiguous = (
+        det_category == SymptomCategory.UNKNOWN
+        or det_urgency == UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
+        or bool(_STILL_AMBIGUOUS_RE.search(norm_input))
+    )
+
+    # Multi-turn convergence: on Turn 2+ with clear symptoms, return [] so UI renders final referral;
+    # if still ambiguous, keep asking non-repeating questions until MAX_CLARIFICATION_TURNS.
+    if clarification_count >= 1 and not is_still_ambiguous:
+        questions: list[str] = []
+    else:
+        asked_set = {q.strip() for q in (previously_asked_questions or []) if q and q.strip()}
+        pool = list(_CATEGORY_QUESTIONS_EG.get(det_category, det_questions))
+        for q in det_questions:
+            if q not in pool:
+                pool.append(q)
+        questions = [q for q in pool if q.strip() not in asked_set][:2]
+        if not questions and is_still_ambiguous:
+            questions = [det_questions[0] if det_questions else _CATEGORY_QUESTIONS_EG[SymptomCategory.UNKNOWN][0]]
+
+    return det_category, det_specialty, det_urgency, final_citations, questions
 
 
 def symptom_severity_tool(
@@ -150,38 +597,40 @@ def symptom_severity_tool(
     matched_slang_terms: list[dict[str, Any]] | None = None,
     llm: Any | None = None,
 ) -> SeverityAssessmentOutput:
-    """FR-07 Conservative Severity Assessment Tool using Gemini structured output with deterministic fallback."""
-    norm_input = normalize_arabic(scrubbed_input or "")
-    det_category, det_specialty, det_urgency, _, _ = _infer_non_emergency_route(norm_input)
+    """FR-07 Conservative Severity Assessment Tool using 3-tier LLM resilience chain."""
+    det_category, det_specialty, det_urgency, _, _ = _infer_slang_aware_route(
+        scrubbed_input, matched_slang_terms=matched_slang_terms
+    )
 
-    active_llm = llm if llm is not None else _build_default_gemini_llm()
-    if active_llm is not None:
-        try:
-            structured_llm = active_llm.with_structured_output(SeverityAssessmentOutput)
-            slang_context = json.dumps(matched_slang_terms or [], ensure_ascii=False)
-            prompt = (
-                f"{SEVERITY_SYSTEM_PROMPT}\n\n"
-                f"شكوى المريض (بعد تنقية البيانات الشخصية): {scrubbed_input}\n"
-                f"المصطلحات العامية المرصودة: {slang_context}"
+    slang_context = json.dumps(matched_slang_terms or [], ensure_ascii=False)
+    prompt = (
+        f"{SEVERITY_SYSTEM_PROMPT}\nReturn valid JSON matching keys: assessed_urgency (integer 1-4), symptom_category (MUST be strictly one of: 'cardiopulmonary', 'neurological_ent_ophth', 'gastrointestinal', 'musculoskeletal', 'systemic_fever_derm', 'unknown'), red_flag_suspected (boolean), clinical_reasoning_ar (string).\n\n"
+        f"شكوى المريض (بعد تنقية البيانات الشخصية): {scrubbed_input}\n"
+        f"المصطلحات العامية المرصودة: {slang_context}"
+    )
+    assessed = _invoke_with_sovereigneg_fallback(
+        SeverityAssessmentOutput,
+        prompt,
+        tool_name="symptom_severity_tool",
+        primary_llm=llm,
+    )
+    if assessed is not None:
+        if assessed.red_flag_suspected:
+            assessed = SeverityAssessmentOutput(
+                assessed_urgency=UrgencyLevel.EMERGENCY_ESCALATION,
+                symptom_category=assessed.symptom_category,
+                red_flag_suspected=True,
+                clinical_reasoning_ar=assessed.clinical_reasoning_ar,
             )
-            result = structured_llm.invoke(prompt)
-            if isinstance(result, SeverityAssessmentOutput):
-                assessed = result
-            elif isinstance(result, dict):
-                assessed = SeverityAssessmentOutput.model_validate(result)
-            else:
-                raise TypeError(f"Unexpected structured output type: {type(result)}")
+        return assessed
 
-            if assessed.red_flag_suspected:
-                assessed = SeverityAssessmentOutput(
-                    assessed_urgency=UrgencyLevel.EMERGENCY_ESCALATION,
-                    symptom_category=assessed.symptom_category,
-                    red_flag_suspected=True,
-                    clinical_reasoning_ar=assessed.clinical_reasoning_ar,
-                )
-            return assessed
-        except Exception as exc:
-            logger.warning("symptom_severity_tool fallback triggered due to LLM error: %s", exc)
+    if is_casual_greeting_or_chitchat(scrubbed_input):
+        return SeverityAssessmentOutput(
+            assessed_urgency=UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+            symptom_category=SymptomCategory.UNKNOWN,
+            red_flag_suspected=False,
+            clinical_reasoning_ar="تحية عامة أو استفسار بدون أعراض جسدية محددة؛ يُطلب من المريض وصف الأعراض الحالية.",
+        )
 
     return SeverityAssessmentOutput(
         assessed_urgency=det_urgency,
@@ -199,113 +648,236 @@ def specialty_mapping_tool(
     assessed_urgency: UrgencyLevel,
     retrieved_citations: list[SourceCitation] | None = None,
     llm: Any | None = None,
+    clarification_count: int = 0,
+    matched_slang_terms: list[dict[str, Any]] | None = None,
+    previously_asked_questions: list[str] | None = None,
 ) -> SpecialtyMappingOutput:
-    """FR-09 Specialty-Recommendation Tool using Gemini structured output with deterministic fallback."""
-    norm_input = normalize_arabic(scrubbed_input or "")
-    _, det_specialty, _, det_citations, det_questions = _infer_non_emergency_route(norm_input)
+    """FR-09 Specialty-Recommendation Tool using 3-tier LLM resilience chain."""
+    _, det_specialty, _, det_citations, det_questions = _infer_slang_aware_route(
+        scrubbed_input,
+        matched_slang_terms=matched_slang_terms,
+        retrieved_citations=retrieved_citations,
+        clarification_count=clarification_count,
+        previously_asked_questions=previously_asked_questions,
+    )
 
     available_citations = list(retrieved_citations or []) or list(det_citations)
     if not available_citations:
         available_citations = [get_default_citation("NHS-SYS-005")]
 
-    active_llm = llm if llm is not None else _build_default_gemini_llm()
-    if active_llm is not None:
-        try:
-            structured_llm = active_llm.with_structured_output(SpecialtyMappingOutput)
-            citations_summary = [
-                {"doc_id": c.doc_id, "source": c.source, "title": c.title, "snippet": c.snippet}
-                for c in available_citations
-            ]
-            prompt = (
-                f"{SPECIALTY_SYSTEM_PROMPT}\n\n"
-                f"شكوى المريض: {scrubbed_input}\n"
-                f"تصنيف الأعراض: {symptom_category.value}\n"
-                f"درجة الاستعجال المبدئية: {int(assessed_urgency)}\n"
-                f"المراجع الطبية المتاحة: {json.dumps(citations_summary, ensure_ascii=False)}"
-            )
-            result = structured_llm.invoke(prompt)
-            if isinstance(result, SpecialtyMappingOutput):
-                mapped = result
-            elif isinstance(result, dict):
-                mapped = SpecialtyMappingOutput.model_validate(result)
-            else:
-                raise TypeError(f"Unexpected structured output type: {type(result)}")
-
-            safe_rationale = sanitize_rationale_ar(
-                mapped.rationale_ar,
-                mapped.recommended_specialty_ar,
-            )
-            selected_ids = list(mapped.selected_doc_ids) or [
-                c.doc_id for c in available_citations
-            ]
-            return SpecialtyMappingOutput(
-                recommended_specialty_ar=mapped.recommended_specialty_ar,
-                rationale_ar=safe_rationale,
-                clarifying_questions=list(mapped.clarifying_questions)[:3],
-                selected_doc_ids=selected_ids,
-            )
-        except Exception as exc:
-            logger.warning("specialty_mapping_tool fallback triggered due to LLM error: %s", exc)
-
-    safe_rationale = sanitize_rationale_ar(
-        f"بناءً على الأعراض المذكورة، يُنصح بحجز كشف لدى تخصص {det_specialty} "
-        "لإجراء الفحص الإكلينيكي وتقييم الحالة بدقة.",
-        det_specialty,
+    citations_summary = [
+        {"doc_id": c.doc_id, "source": c.source, "title": c.title, "snippet": c.snippet}
+        for c in available_citations
+    ]
+    prompt = (
+        f"{SPECIALTY_SYSTEM_PROMPT}\nReturn valid JSON matching keys: recommended_specialty_ar, rationale_ar, clarifying_questions, selected_doc_ids.\n\n"
+        f"رقم دورة الحوار الحالية: {clarification_count + 1} من أصل 3\n"
+        f"سياق المحادثة المجمع للمريض: {scrubbed_input}\n"
+        f"تصنيف الأعراض: {symptom_category.value}\n"
+        f"درجة الاستعجال المبدئية: {int(assessed_urgency)}\n"
+        f"الأسئلة المطروحة سابقاً (لا تكررها): {json.dumps(previously_asked_questions or [], ensure_ascii=False)}\n"
+        f"المراجع الطبية المتاحة: {json.dumps(citations_summary, ensure_ascii=False)}"
     )
+    mapped = _invoke_with_sovereigneg_fallback(
+        SpecialtyMappingOutput,
+        prompt,
+        tool_name="specialty_mapping_tool",
+        primary_llm=llm,
+    )
+    if mapped is not None:
+        safe_rationale = sanitize_rationale_ar(
+            mapped.rationale_ar,
+            mapped.recommended_specialty_ar,
+        )
+        selected_ids = list(mapped.selected_doc_ids) or [c.doc_id for c in available_citations]
+        return SpecialtyMappingOutput(
+            recommended_specialty_ar=mapped.recommended_specialty_ar,
+            rationale_ar=safe_rationale,
+            clarifying_questions=list(mapped.clarifying_questions)[:3],
+            selected_doc_ids=selected_ids,
+        )
+
+    if is_casual_greeting_or_chitchat(scrubbed_input):
+        spec_ar, greet_qs, greet_rat = build_greeting_response_fields(scrubbed_input)
+        return SpecialtyMappingOutput(
+            recommended_specialty_ar=spec_ar,
+            rationale_ar=greet_rat,
+            clarifying_questions=greet_qs,
+            selected_doc_ids=[c.doc_id for c in available_citations],
+        )
+
+    if clarification_count == 0 and det_questions:
+        fallback_rationale = (
+            "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، محتاج أطمن منك على نقطة بسيطة الأول: "
+            f"{det_questions[0]}"
+        )
+    else:
+        fallback_rationale = (
+            f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
+            "عشان الطبيب يفحصك ويطمن عليك بدقة."
+        )
+    safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
     return SpecialtyMappingOutput(
         recommended_specialty_ar=det_specialty,
         rationale_ar=safe_rationale,
-        clarifying_questions=list(det_questions)[:3],
+        clarifying_questions=det_questions,
         selected_doc_ids=[c.doc_id for c in det_citations]
         or [c.doc_id for c in available_citations],
     )
+
+
+def _resolve_output_citations(
+    selected_doc_ids: list[str],
+    retrieved_citations: list[SourceCitation],
+) -> list[SourceCitation]:
+    citations_by_id = {c.doc_id: c for c in retrieved_citations}
+    resolved: list[SourceCitation] = []
+    for doc_id in selected_doc_ids:
+        if doc_id in citations_by_id:
+            resolved.append(citations_by_id[doc_id])
+        else:
+            resolved.append(get_default_citation(doc_id))
+    return resolved or list(retrieved_citations) or [get_default_citation("NHS-SYS-005")]
 
 
 def assess_with_agent_tools(
     state: TriageState,
     llm: Any | None = None,
 ) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str]:
-    """Execute FR-07 & FR-09 agent tools and return normalized assessment tuple for `clinical_assessment_node`."""
+    """Execute FR-07 & FR-09 assessment in a single combined LLM call (or 2-step for injected test mocks)."""
     scrubbed_input = state.get("scrubbed_input", "")
+    current_turn = state.get("current_turn_scrubbed", "") or scrubbed_input
     matched_slang = state.get("matched_slang_terms", [])
     retrieved_citations = list(state.get("retrieved_citations", []))
+    clarification_count = int(state.get("clarification_count", 0) or 0)
+    conversation_context = str(state.get("conversation_context", "") or "")
+    previously_asked = list(state.get("previously_asked_questions", []) or [])
 
-    severity_out = symptom_severity_tool(
-        scrubbed_input=scrubbed_input,
-        matched_slang_terms=matched_slang,
-        llm=llm,
+    # Preserve 2-step invocation when an explicit unit-test mock `llm` is injected (e.g., MockGeminiLLM)
+    if llm is not None:
+        severity_out = symptom_severity_tool(
+            scrubbed_input=scrubbed_input,
+            matched_slang_terms=matched_slang,
+            llm=llm,
+        )
+        mapping_out = specialty_mapping_tool(
+            scrubbed_input=scrubbed_input,
+            symptom_category=severity_out.symptom_category,
+            assessed_urgency=severity_out.assessed_urgency,
+            retrieved_citations=retrieved_citations,
+            llm=llm,
+            clarification_count=clarification_count,
+            matched_slang_terms=matched_slang,
+            previously_asked_questions=previously_asked,
+        )
+        resolved_citations = _resolve_output_citations(
+            list(mapping_out.selected_doc_ids), retrieved_citations
+        )
+        safe_rationale = sanitize_rationale_ar(
+            mapping_out.rationale_ar, mapping_out.recommended_specialty_ar
+        )
+        return (
+            severity_out.symptom_category,
+            mapping_out.recommended_specialty_ar,
+            severity_out.assessed_urgency,
+            resolved_citations,
+            list(mapping_out.clarifying_questions)[:3],
+            safe_rationale,
+        )
+
+    # Production single-call structured assessment (cuts latency & tokens in half)
+    det_category, det_specialty, det_urgency, det_citations, det_questions = (
+        _infer_slang_aware_route(
+            scrubbed_input,
+            matched_slang_terms=matched_slang,
+            retrieved_citations=retrieved_citations,
+            clarification_count=clarification_count,
+            previously_asked_questions=previously_asked,
+        )
     )
-
-    mapping_out = specialty_mapping_tool(
-        scrubbed_input=scrubbed_input,
-        symptom_category=severity_out.symptom_category,
-        assessed_urgency=severity_out.assessed_urgency,
-        retrieved_citations=retrieved_citations,
-        llm=llm,
+    available_citations = retrieved_citations or det_citations or [get_default_citation("NHS-SYS-005")]
+    citations_summary = [
+        {"doc_id": c.doc_id, "source": c.source, "title": c.title, "snippet": c.snippet}
+        for c in available_citations
+    ]
+    slang_context = json.dumps(matched_slang or [], ensure_ascii=False)
+    prompt = (
+        f"{COMBINED_TRIAGE_SYSTEM_PROMPT}\n"
+        "Return valid JSON matching keys: assessed_urgency (integer 1-4), "
+        "symptom_category ('cardiopulmonary'|'neurological_ent_ophth'|'gastrointestinal'|'musculoskeletal'|'systemic_fever_derm'|'unknown'), "
+        "red_flag_suspected (boolean), clinical_reasoning_ar (string), "
+        "recommended_specialty_ar (string), rationale_ar (string), "
+        "clarifying_questions (list of strings, [] if resolved), selected_doc_ids (list of doc_ids).\n\n"
+        f"رقم دورة الحوار الحالية: {clarification_count + 1} من أصل 3\n"
+        f"رسالة المريض الحالية: {current_turn}\n"
+        f"سجل الجولات السابقة:\n{conversation_context or 'لا يوجد (هذه أول جولة)'}\n"
+        f"الشكوى المجمعة: {scrubbed_input}\n"
+        f"الأسئلة المطروحة سابقاً (لا تكررها): {json.dumps(previously_asked, ensure_ascii=False)}\n"
+        f"المصطلحات العامية المرصودة: {slang_context}\n"
+        f"المراجع الطبية المتاحة: {json.dumps(citations_summary, ensure_ascii=False)}"
     )
-
-    # Resolve selected citations into SourceCitation objects
-    citations_by_id = {c.doc_id: c for c in retrieved_citations}
-    resolved_citations: list[SourceCitation] = []
-    for doc_id in mapping_out.selected_doc_ids:
-        if doc_id in citations_by_id:
-            resolved_citations.append(citations_by_id[doc_id])
-        else:
-            resolved_citations.append(get_default_citation(doc_id))
-
-    if not resolved_citations:
-        resolved_citations = retrieved_citations or [get_default_citation("NHS-SYS-005")]
-
-    safe_rationale = sanitize_rationale_ar(
-        mapping_out.rationale_ar,
-        mapping_out.recommended_specialty_ar,
+    combined = _invoke_with_sovereigneg_fallback(
+        CombinedTriageAssessmentOutput,
+        prompt,
+        tool_name="combined_triage_tool",
     )
+    if combined is not None:
+        final_urg = (
+            UrgencyLevel.EMERGENCY_ESCALATION
+            if combined.red_flag_suspected
+            else combined.assessed_urgency
+        )
+        asked_set = {q.strip() for q in previously_asked if q.strip()}
+        filtered_qs = [
+            q.strip()
+            for q in combined.clarifying_questions
+            if q and q.strip() and q.strip() not in asked_set
+        ][:3]
+        if final_urg == UrgencyLevel.EMERGENCY_ESCALATION:
+            filtered_qs = []
+        safe_rationale = sanitize_rationale_ar(
+            combined.rationale_ar, combined.recommended_specialty_ar
+        )
+        resolved_citations = _resolve_output_citations(
+            list(combined.selected_doc_ids), available_citations
+        )
+        return (
+            combined.symptom_category,
+            combined.recommended_specialty_ar,
+            final_urg,
+            resolved_citations,
+            filtered_qs,
+            safe_rationale,
+        )
 
+    # Tier 3 deterministic slang-aware fallback
+    if is_casual_greeting_or_chitchat(current_turn):
+        spec_ar, greet_qs, greet_rat = build_greeting_response_fields(current_turn)
+        return (
+            SymptomCategory.UNKNOWN,
+            spec_ar,
+            UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+            available_citations,
+            greet_qs,
+            greet_rat,
+        )
+
+    if clarification_count == 0 and det_questions:
+        fallback_rationale = (
+            "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، محتاج أطمن منك على نقطة بسيطة الأول: "
+            f"{det_questions[0]}"
+        )
+    else:
+        fallback_rationale = (
+            f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
+            "عشان الطبيب يفحصك ويطمن عليك بدقة."
+        )
+    safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
     return (
-        severity_out.symptom_category,
-        mapping_out.recommended_specialty_ar,
-        severity_out.assessed_urgency,
-        resolved_citations,
-        list(mapping_out.clarifying_questions)[:3],
+        det_category,
+        det_specialty,
+        det_urgency,
+        available_citations,
+        det_questions,
         safe_rationale,
     )

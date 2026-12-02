@@ -9,12 +9,14 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
+import secrets
 import time
 from contextlib import asynccontextmanager
 from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, FastAPI, Query, Request, status
+from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, Query, Request, status
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
@@ -23,6 +25,13 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent.session_store import SessionRecord, session_store
+from app.api.auth import (
+    bearer_token_from_header,
+    is_active_admin_token,
+    jwt_auth_configured,
+    require_admin,
+)
+from app.api.auth import router as auth_router
 from app.core.config import settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
 from app.core.sse import escalation_broadcaster
@@ -60,11 +69,58 @@ SSE_STREAM_HEADERS: dict[str, str] = {
 }
 
 
+def _is_sse_stream_path(path: str) -> bool:
+    return path.rstrip("/").endswith("/escalations/stream")
+
+
+async def require_supervisor_key(
+    request: Request,
+    x_supervisor_key: str | None = Header(default=None, alias="X-Supervisor-Key"),
+    supervisor_key: str | None = Query(default=None),
+    authorization: str | None = Header(default=None),
+    access_token: str | None = Query(default=None),
+) -> None:
+    """Supervisor dashboard auth (FR-11): an active admin JWT or the X-Supervisor-Key.
+
+    * Admin JWT: `Authorization: Bearer <token>`. Only the SSE stream also takes it as the
+      `access_token` query parameter, because EventSource cannot send headers. The account
+      must still be an active admin in the database.
+    * X-Supervisor-Key: compared in constant time when SUPERVISOR_API_KEY is set.
+    * With SUPERVISOR_API_KEY blank, the routes require an admin JWT whenever JWT_SECRET_KEY is
+      configured. Only when neither is configured (local dev) do they stay open, as before.
+    """
+    token = bearer_token_from_header(authorization)
+    if token is None and access_token and _is_sse_stream_path(request.url.path):
+        token = access_token
+    if token and await is_active_admin_token(token, getattr(request.app.state, "db_engine", None)):
+        return
+    expected = (settings.SUPERVISOR_API_KEY or "").strip()
+    if not expected:
+        if not jwt_auth_configured():
+            return
+        raise StarletteHTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    provided = (x_supervisor_key or supervisor_key or "").strip()
+    if not provided or not secrets.compare_digest(provided, expected):
+        raise StarletteHTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing X-Supervisor-Key header",
+            headers={"WWW-Authenticate": 'ApiKey realm="Supervisor Dashboard"'},
+        )
+
+
 def _format_datetime(dt: Any) -> str | None:
-    """Safely format datetime instances to ISO 8601 strings across all database drivers."""
+    """Safely format datetime instances to UTC-aware ISO 8601 strings across all database drivers."""
     if dt is None:
         return None
     if hasattr(dt, "isoformat"):
+        if getattr(dt, "tzinfo", None) is None and hasattr(dt, "replace"):
+            from datetime import UTC
+
+            dt = dt.replace(tzinfo=UTC)
         return dt.isoformat()
     return str(dt)
 
@@ -111,9 +167,11 @@ def _iter_trace_strings(value: Any) -> Any:
 
 
 def _normalize_audit_session_id(session_id: str) -> str:
-    """Mirror the session_id sanitization applied by `persist_audit_log` for DB lookups."""
-    safe_sid = str(session_id or "session_fallback").strip()
-    safe_sid = re.sub(r"[^A-Za-z0-9_\-]", "_", safe_sid) or "session_fallback"
+    """Mirror the Zero-PHI session_id sanitization applied by `persist_audit_log` for DB lookups."""
+    raw = str(session_id or "session_fallback").strip()
+    if contains_pii(raw):
+        return "session_redacted"
+    safe_sid = re.sub(r"[^A-Za-z0-9_\-]", "_", raw) or "session_fallback"
     return safe_sid[:64]
 
 
@@ -179,7 +237,7 @@ def _build_traceability_payload(
             "recommended_specialty": r.recommended_specialty,
             "retrieved_doc_ids": _safe_str_list(r.retrieved_doc_ids),
             "escalation_triggered": bool(r.escalation_triggered),
-            "latency_ms": r.latency_ms,
+            "latency_ms": round(float(r.latency_ms), 2) if r.latency_ms is not None else None,
         }
         for r in audit_rows
     ]
@@ -199,7 +257,7 @@ def _build_traceability_payload(
             list(record.cumulative_negated_red_flags) if record is not None else []
         ),
         "retrieved_doc_ids": doc_ids,
-        "execution_latency_ms": latency if latency is not None else 0.0,
+        "execution_latency_ms": round(float(latency), 2) if latency is not None else 0.0,
         "audit_log_records": audit_records,
     }
 
@@ -209,10 +267,34 @@ def _build_traceability_payload(
     return payload
 
 
+def _resolve_detected_red_flags(
+    session_id: str,
+    user_input: str,
+    detected_red_flags: list[str] | None = None,
+) -> list[str]:
+    """Resolve non-empty Zero-PHI red-flag labels from graph state, session store, or rules."""
+    if detected_red_flags:
+        return [scrub_pii(str(f)) for f in detected_red_flags if str(f).strip()]
+    record = session_store.get_session(session_id)
+    if record is not None and record.last_red_flags_detected:
+        return [scrub_pii(str(f)) for f in record.last_red_flags_detected if str(f).strip()]
+    try:
+        from app.safety.red_flags import evaluate_red_flags
+
+        rf_eval = evaluate_red_flags(scrub_pii(user_input or ""))
+        if rf_eval.matched_phrases_ar:
+            return list(rf_eval.matched_phrases_ar)
+    except Exception as exc:
+        logger.warning("Red-flag extraction fallback triggered: %s", scrub_pii(str(exc)))
+    return ["Emergency escalation triggered"]
+
+
 def _publish_sse_escalation_if_needed(
     session_id: str,
     user_input: str,
     response: Any,
+    escalation_id: str | None = None,
+    detected_red_flags: list[str] | None = None,
 ) -> None:
     """Immediately broadcast a Zero-PHI SSE alert when a Level 4 emergency escalation occurs."""
     try:
@@ -226,36 +308,32 @@ def _publish_sse_escalation_if_needed(
         if not escalated and urg_int != int(UrgencyLevel.EMERGENCY_ESCALATION):
             return
 
-        from app.safety.pii_scrubber import scrub_pii
-        from app.safety.red_flags import evaluate_red_flags
-
         scrubbed_input = scrub_pii(user_input or "")
-        detected_flags: list[str] = []
-        try:
-            rf_eval = evaluate_red_flags(scrubbed_input)
-            if rf_eval.matched_phrases_ar:
-                detected_flags = list(rf_eval.matched_phrases_ar)
-        except Exception:
-            pass
-        if not detected_flags:
-            detected_flags = ["Emergency escalation triggered"]
+        detected_flags = _resolve_detected_red_flags(
+            session_id=session_id,
+            user_input=user_input,
+            detected_red_flags=detected_red_flags,
+        )
 
         cat = getattr(response, "symptom_category", SymptomCategory.UNKNOWN)
         rec_spec = getattr(response, "recommended_specialty", None)
 
-        escalation_broadcaster.publish_escalation(
-            {
-                "session_id": session_id,
-                "symptom_category": cat.value if hasattr(cat, "value") else str(cat),
-                "recommended_specialty": rec_spec,
-                "detected_red_flags": detected_flags,
-                "urgency_level": int(UrgencyLevel.EMERGENCY_ESCALATION),
-                "status": "pending",
-                "scrubbed_summary": scrubbed_input[:280] if scrubbed_input else None,
-            }
-        )
+        payload_dict: dict[str, Any] = {
+            "session_id": session_id,
+            "symptom_category": cat.value if hasattr(cat, "value") else str(cat),
+            "recommended_specialty": rec_spec,
+            "detected_red_flags": detected_flags,
+            "urgency_level": int(UrgencyLevel.EMERGENCY_ESCALATION),
+            "status": "pending",
+            "scrubbed_summary": scrubbed_input[:280] if scrubbed_input else None,
+        }
+        if escalation_id:
+            payload_dict["id"] = escalation_id
+            payload_dict["event_id"] = escalation_id
+
+        escalation_broadcaster.publish_escalation(payload_dict)
     except Exception as exc:
-        logger.warning("Zero-PHI SSE escalation broadcast skipped: %s", exc)
+        logger.warning("Zero-PHI SSE escalation broadcast skipped: %s", scrub_pii(str(exc)))
 
 
 async def persist_audit_log(
@@ -263,8 +341,10 @@ async def persist_audit_log(
     user_input: str,
     response: Any,
     latency_ms: float | None = None,
-) -> None:
-    """Asynchronously persist audit log and human escalation without slowing down triage response."""
+    detected_red_flags: list[str] | None = None,
+    db_engine: Any | None = None,
+) -> str | None:
+    """Asynchronously persist audit log and human escalation, returning EscalationQueue ID if created."""
     try:
         from app.db.crud import (
             AuditLogCreate,
@@ -272,22 +352,16 @@ async def persist_audit_log(
             log_interaction,
         )
 
-        engine = getattr(app.state, "db_engine", None)
+        engine = db_engine if db_engine is not None else getattr(app.state, "db_engine", None)
         if engine is None:
-            return
+            return None
 
         session_factory = create_session_factory(engine)
         doc_ids = []
         if hasattr(response, "citations") and response.citations:
             doc_ids = [c.doc_id for c in response.citations]
 
-        safe_sid = str(session_id or "session_fallback").strip()
-        if not re.match(r"^[A-Za-z0-9_\-]+$", safe_sid):
-            safe_sid = re.sub(r"[^A-Za-z0-9_\-]", "_", safe_sid)
-        if not safe_sid:
-            safe_sid = "session_fallback"
-        elif len(safe_sid) > 64:
-            safe_sid = safe_sid[:64]
+        safe_sid = _normalize_audit_session_id(session_id)
 
         cat = getattr(response, "symptom_category", SymptomCategory.UNKNOWN)
         if isinstance(cat, str):
@@ -306,10 +380,11 @@ async def persist_audit_log(
         rec_spec = getattr(response, "recommended_specialty", None)
         rationale = getattr(response, "rationale_ar", None)
         escalated = bool(getattr(response, "escalation_triggered", False))
+        scrubbed_user_input = scrub_pii(user_input or "") or "no_input"
 
         audit_data = AuditLogCreate(
             session_id=safe_sid,
-            user_input=user_input or "no_input",
+            user_input=scrubbed_user_input,
             symptom_category=cat,
             urgency_level=urg,
             recommended_specialty=rec_spec,
@@ -317,28 +392,86 @@ async def persist_audit_log(
             retrieved_doc_ids=doc_ids,
             tool_calls=[],
             escalation_triggered=escalated,
-            latency_ms=latency_ms,
+            latency_ms=round(float(latency_ms), 2) if latency_ms is not None else None,
         )
 
-        detected_flags = []
+        detected_flags: list[str] = []
         if escalated or urg == UrgencyLevel.EMERGENCY_ESCALATION:
-            try:
-                from app.safety.pii_scrubber import scrub_pii
-                from app.safety.red_flags import evaluate_red_flags
-
-                rf_eval = evaluate_red_flags(scrubbed_text := scrub_pii(user_input or ""))
-                if rf_eval.matched_phrases_ar:
-                    detected_flags = list(rf_eval.matched_phrases_ar)
-                else:
-                    detected_flags = ["Emergency escalation triggered"]
-                _ = scrubbed_text
-            except Exception:
-                detected_flags = ["Emergency escalation triggered"]
+            detected_flags = _resolve_detected_red_flags(
+                session_id=session_id,
+                user_input=user_input,
+                detected_red_flags=detected_red_flags,
+            )
 
         async with session_factory() as session, session.begin():
-            await log_interaction(session, audit_data, detected_red_flags=detected_flags)
+            _, escalation_row = await log_interaction(
+                session, audit_data, detected_red_flags=detected_flags
+            )
+            return str(escalation_row.id) if escalation_row is not None else None
     except Exception as exc:
-        logger.warning("Audit DB interaction logging skipped: %s", exc)
+        logger.warning("Audit DB interaction logging skipped: %s", scrub_pii(str(exc)))
+        return None
+
+
+class ErrorLogItem(BaseModel):
+    """One row of `GET /api/v1/admin/errors` (team data contract)."""
+
+    id: int
+    timestamp: str
+    endpoint: str | None = None
+    error_type: str
+    message: str
+    session_id: str | None = None
+    source: str = "server"
+
+
+def _format_utc_z(dt: Any) -> str:
+    """ISO 8601 in UTC with a trailing `Z` (e.g. 2026-12-01T21:00:00Z)."""
+    from datetime import UTC
+
+    if getattr(dt, "tzinfo", None) is None:
+        dt = dt.replace(tzinfo=UTC)
+    return dt.astimezone(UTC).isoformat().replace("+00:00", "Z")
+
+
+def _is_auth_path(path: str) -> bool:
+    return path.rstrip("/").startswith(f"{settings.API_V1_PREFIX}/auth")
+
+
+async def _record_model_error(
+    engine: Any, exc: BaseException, endpoint: str, session_id: str | None
+) -> None:
+    """Record a triage/agent pipeline failure that was answered with a safe fallback (#13)."""
+    from app.db.crud import record_error
+
+    await record_error(
+        engine,
+        error_type=type(exc).__name__,
+        message=str(exc) or type(exc).__name__,
+        endpoint=endpoint,
+        session_id=session_id,
+        source="model",
+    )
+
+
+async def _record_gateway_error(request: Request, exc: BaseException) -> None:
+    """Best-effort write to `error_logs` (#13); never raises and never blocks the fallback."""
+    try:
+        from app.db.crud import record_error
+
+        session_id = None
+        if _is_triage_path(request.url.path) or _is_voice_triage_path(request.url.path):
+            session_id = _extract_session_id_safely(request)
+        await record_error(
+            getattr(request.app.state, "db_engine", None),
+            error_type=type(exc).__name__,
+            message=str(exc) or type(exc).__name__,
+            endpoint=request.url.path,
+            session_id=session_id,
+            source="server",
+        )
+    except Exception:  # noqa: BLE001
+        pass
 
 
 class HealthResponse(BaseModel):
@@ -444,8 +577,38 @@ def create_app() -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from app.agent.tools import log_gemini_startup_status
         from app.db.crud import create_engine, init_db
 
+        log_gemini_startup_status()
+        if not (settings.SUPERVISOR_API_KEY or "").strip() and jwt_auth_configured():
+            logger.info("SUPERVISOR_API_KEY is blank; supervisor routes require an admin JWT.")
+        elif not (settings.SUPERVISOR_API_KEY or "").strip():
+            logger.warning(
+                "SECURITY WARNING: SUPERVISOR_API_KEY is unset or blank; supervisor dashboard "
+                "endpoints are running fail-open without authentication."
+            )
+        if os.getenv("SKIP_QDRANT_AUTO_INGEST", "").lower() not in ("1", "true", "yes"):
+            try:
+                from app.rag.ingest import ingest_corpus
+                from app.rag.vector_store import RAGSettings, create_qdrant_client
+
+                rag_cfg = RAGSettings()
+                q_client = create_qdrant_client(rag_cfg)
+                try:
+                    needs_ingest = not q_client.collection_exists(rag_cfg.collection_name)
+                    if not needs_ingest:
+                        info = q_client.get_collection(rag_cfg.collection_name)
+                        needs_ingest = (info.points_count or 0) == 0
+                    if needs_ingest:
+                        indexed = ingest_corpus(q_client, rag_cfg)
+                        logger.info(
+                            "Auto-ingested %d medical guideline passages into Qdrant.", indexed
+                        )
+                finally:
+                    q_client.close()
+            except Exception as exc:
+                logger.warning("Qdrant auto-ingest skipped on startup: %s", exc)
         injected = getattr(app.state, "db_engine", None) is not None
         if not injected:
             engine = None
@@ -453,6 +616,9 @@ def create_app() -> FastAPI:
                 engine = create_engine(settings.DATABASE_URL)
                 await init_db(engine)
                 app.state.db_engine = engine
+                from app.api.auth import seed_admin_from_env
+
+                await seed_admin_from_env(engine)
                 logger.info("Zero-PHI audit database initialized successfully.")
             except Exception as exc:
                 logger.warning("Audit DB init deferred / unreachable: %s", exc)
@@ -539,17 +705,28 @@ def create_app() -> FastAPI:
                 status_code=status.HTTP_200_OK,
                 content=fb_tts.model_dump(mode="json"),
             )
+        if _is_auth_path(path):
+            # Never echo submitted values (passwords, emails) back in auth validation errors.
+            safe_errors = [
+                {
+                    "loc": list(err.get("loc", [])),
+                    "msg": err.get("msg", ""),
+                    "type": err.get("type", ""),
+                }
+                for err in exc.errors()
+            ]
+            return JSONResponse(status_code=HTTP_422_STATUS, content={"detail": safe_errors})
         return JSONResponse(
             status_code=HTTP_422_STATUS,
             content={"detail": exc.errors()},
         )
 
     @app.exception_handler(StarletteHTTPException)
-    async def http_exception_handler(
-        request: Request, exc: StarletteHTTPException
-    ) -> JSONResponse:
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> JSONResponse:
         """Handle HTTP errors on triage and voice routes safely."""
         path = request.url.path
+        if exc.status_code >= 500 and exc.status_code != status.HTTP_503_SERVICE_UNAVAILABLE:
+            await _record_gateway_error(request, exc)
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
             if exc.status_code == status.HTTP_429_TOO_MANY_REQUESTS:
@@ -593,12 +770,18 @@ def create_app() -> FastAPI:
         return JSONResponse(
             status_code=exc.status_code,
             content={"detail": exc.detail},
+            headers=exc.headers,
         )
 
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """Global catch-all exception handler enforcing SLO-07 safe fallback."""
-        logger.error("Unhandled gateway exception on %s: %s", request.url.path, exc, exc_info=True)
+        logger.error(
+            "Unhandled gateway exception on %s: %s",
+            scrub_pii(request.url.path),
+            scrub_pii(str(exc)),
+        )
+        await _record_gateway_error(request, exc)
         path = request.url.path
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
@@ -707,26 +890,32 @@ def create_app() -> FastAPI:
         ):
             sync_mode = True
 
-        async def _schedule_audit(resp_obj: Any, lat_ms: float | None = None) -> None:
+        async def _persist_then_publish(
+            raw_text: str, resp_obj: Any, lat_ms: float | None = None
+        ) -> None:
+            escalation_id = await persist_audit_log(
+                session_id=payload.session_id,
+                user_input=raw_text,
+                response=resp_obj,
+                latency_ms=lat_ms,
+                db_engine=getattr(app.state, "db_engine", None),
+            )
             _publish_sse_escalation_if_needed(
                 session_id=payload.session_id,
-                user_input=payload.user_input,
+                user_input=raw_text,
                 response=resp_obj,
+                escalation_id=escalation_id,
             )
+
+        async def _schedule_audit(resp_obj: Any, lat_ms: float | None = None) -> None:
             if sync_mode:
-                await persist_audit_log(
-                    session_id=payload.session_id,
-                    user_input=payload.user_input,
-                    response=resp_obj,
-                    latency_ms=lat_ms,
-                )
+                await _persist_then_publish(payload.user_input, resp_obj, lat_ms)
             else:
                 background_tasks.add_task(
-                    persist_audit_log,
-                    session_id=payload.session_id,
-                    user_input=payload.user_input,
-                    response=resp_obj,
-                    latency_ms=lat_ms,
+                    _persist_then_publish,
+                    payload.user_input,
+                    resp_obj,
+                    lat_ms,
                 )
 
         if not allowed:
@@ -746,11 +935,23 @@ def create_app() -> FastAPI:
         try:
             start_t = time.perf_counter()
             response = await triage_service.process_triage(payload)
-            elapsed_ms = (time.perf_counter() - start_t) * 1000.0
+            elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
             await _schedule_audit(response, elapsed_ms)
             return response
         except Exception as exc:
-            logger.error("Internal triage exception: %s", exc, exc_info=True)
+            logger.error("Internal triage exception: %s", scrub_pii(str(exc)))
+            if sync_mode:
+                await _record_model_error(
+                    getattr(app.state, "db_engine", None), exc, request.url.path, payload.session_id
+                )
+            else:
+                background_tasks.add_task(
+                    _record_model_error,
+                    getattr(app.state, "db_engine", None),
+                    exc,
+                    request.url.path,
+                    payload.session_id,
+                )
             fallback = triage_service.create_fallback_triage_response(
                 session_id=payload.session_id,
                 rationale_ar=(
@@ -868,28 +1069,34 @@ def create_app() -> FastAPI:
         ):
             sync_mode = True
 
-        async def _schedule_voice_audit(
+        async def _persist_then_publish_voice(
             raw_input_text: str, resp_obj: Any, lat_ms: float | None = None
         ) -> None:
+            escalation_id = await persist_audit_log(
+                session_id=payload.session_id,
+                user_input=raw_input_text,
+                response=resp_obj,
+                latency_ms=lat_ms,
+                db_engine=getattr(app.state, "db_engine", None),
+            )
             _publish_sse_escalation_if_needed(
                 session_id=payload.session_id,
                 user_input=raw_input_text,
                 response=resp_obj,
+                escalation_id=escalation_id,
             )
+
+        async def _schedule_voice_audit(
+            raw_input_text: str, resp_obj: Any, lat_ms: float | None = None
+        ) -> None:
             if sync_mode:
-                await persist_audit_log(
-                    session_id=payload.session_id,
-                    user_input=raw_input_text,
-                    response=resp_obj,
-                    latency_ms=lat_ms,
-                )
+                await _persist_then_publish_voice(raw_input_text, resp_obj, lat_ms)
             else:
                 background_tasks.add_task(
-                    persist_audit_log,
-                    session_id=payload.session_id,
-                    user_input=raw_input_text,
-                    response=resp_obj,
-                    latency_ms=lat_ms,
+                    _persist_then_publish_voice,
+                    raw_input_text,
+                    resp_obj,
+                    lat_ms,
                 )
 
         if not allowed:
@@ -928,10 +1135,25 @@ def create_app() -> FastAPI:
                     input_mode="voice",
                 )
                 triage_response = await triage_service.process_triage(triage_req)
-                elapsed_ms = (time.perf_counter() - start_t) * 1000.0
+                elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
                 await _schedule_voice_audit(transcribed_text, triage_response, elapsed_ms)
             except Exception as exc:
-                logger.error("Voice triage pipeline exception: %s", exc, exc_info=True)
+                logger.error("Voice triage pipeline exception: %s", scrub_pii(str(exc)))
+                if sync_mode:
+                    await _record_model_error(
+                        getattr(app.state, "db_engine", None),
+                        exc,
+                        request.url.path,
+                        payload.session_id,
+                    )
+                else:
+                    background_tasks.add_task(
+                        _record_model_error,
+                        getattr(app.state, "db_engine", None),
+                        exc,
+                        request.url.path,
+                        payload.session_id,
+                    )
                 triage_response = create_fallback_triage_response(
                     session_id=payload.session_id,
                     rationale_ar=(
@@ -939,7 +1161,7 @@ def create_app() -> FastAPI:
                         "يرجى كتابة الأعراض نصياً أو التوجه للفحص الطبي المباشر لدى طبيب مختص."
                     ),
                 )
-                elapsed_ms = (time.perf_counter() - start_t) * 1000.0
+                elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
                 await _schedule_voice_audit(transcribed_text, triage_response, elapsed_ms)
         else:
             # Step C: STT failed/timed out and no fallback_text is available -> Level 3 safe fallback
@@ -950,7 +1172,7 @@ def create_app() -> FastAPI:
                     "يرجى كتابة الأعراض التي تشعر بها نصياً أو التوجه مباشرة لاستشارة طبيب مختص."
                 ),
             )
-            elapsed_ms = (time.perf_counter() - start_t) * 1000.0
+            elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
             await _schedule_voice_audit("voice_stt_fallback", triage_response, elapsed_ms)
 
         # Step D: Synthesize Arabic speech for rationale_ar with mandatory disclaimer (2.5s timeout)
@@ -969,19 +1191,24 @@ def create_app() -> FastAPI:
         "/escalations/stream",
         summary="Real-Time Zero-PHI Server-Sent Events (SSE) Emergency Escalation Stream",
         tags=["Supervisor Dashboard"],
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def stream_escalations(
+        request: Request,
         replay_recent: bool = Query(default=True),
         max_events: int | None = Query(default=None, ge=1, le=100),
         once: bool = Query(default=False),
-        heartbeat_interval: float = Query(default=2.0, ge=0.1, le=30.0),
+        heartbeat_interval: float = Query(default=15.0, ge=0.1, le=60.0),
     ) -> StreamingResponse:
+        last_event_id = request.headers.get("last-event-id")
         return StreamingResponse(
             escalation_broadcaster.stream_events(
                 replay_recent=replay_recent,
                 max_events=max_events,
                 once=once,
                 heartbeat_interval=heartbeat_interval,
+                last_event_id=last_event_id,
+                is_disconnected=request.is_disconnected,
             ),
             media_type="text/event-stream",
             headers=dict(SSE_STREAM_HEADERS),
@@ -992,6 +1219,7 @@ def create_app() -> FastAPI:
         response_model=EscalationListResponse,
         summary="List Zero-PHI Escalations for Supervisor Dashboard",
         tags=["Supervisor Dashboard"],
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def get_escalations(
         status: str | None = Query(default=None),
@@ -1035,6 +1263,7 @@ def create_app() -> FastAPI:
         response_model=EscalationItem,
         summary="Acknowledge or Resolve Escalation Alert",
         tags=["Supervisor Dashboard"],
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def patch_escalation(
         escalation_id: str,
@@ -1075,7 +1304,7 @@ def create_app() -> FastAPI:
                         detail="Invalid status transition",
                     )
 
-                return EscalationItem(
+                item = EscalationItem(
                     id=str(updated.id),
                     audit_log_id=str(updated.audit_log_id),
                     session_id=updated.session_id,
@@ -1087,10 +1316,26 @@ def create_app() -> FastAPI:
                     acknowledged_at=_format_datetime(updated.acknowledged_at),
                     resolved_at=_format_datetime(updated.resolved_at),
                 )
+                escalation_broadcaster.publish_escalation_update(
+                    {
+                        "id": item.id,
+                        "session_id": item.session_id,
+                        "status": item.status,
+                        "acknowledged_at": item.acknowledged_at,
+                        "resolved_at": item.resolved_at,
+                        "symptom_category": item.symptom_category,
+                    }
+                )
+                return item
         except LookupError:
             raise StarletteHTTPException(
                 status_code=status.HTTP_404_NOT_FOUND,
                 detail=f"Escalation {escalation_id} not found",
+            )
+        except ValueError as val_err:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(val_err),
             )
         except StarletteHTTPException:
             raise
@@ -1098,18 +1343,17 @@ def create_app() -> FastAPI:
             logger.error(
                 "DB operational error updating escalation %s: %s",
                 escalation_id,
-                db_err,
-                exc_info=True,
+                scrub_pii(str(db_err)),
             )
             raise StarletteHTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail="Audit database is currently unavailable",
             )
         except Exception as exc:
-            logger.error("Error updating escalation %s: %s", escalation_id, exc, exc_info=True)
+            logger.error("Error updating escalation %s: %s", escalation_id, scrub_pii(str(exc)))
             raise StarletteHTTPException(
                 status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-                detail=f"Failed to update escalation: {exc}",
+                detail="Failed to update escalation status.",
             )
 
     @api_v1_router.get(
@@ -1117,6 +1361,7 @@ def create_app() -> FastAPI:
         response_model=AuditLogsResponse,
         summary="List Zero-PHI Anonymized Interaction Audit Logs",
         tags=["Supervisor Dashboard"],
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def get_audit_logs(
         limit: int = Query(default=50, ge=1, le=500),
@@ -1144,7 +1389,9 @@ def create_app() -> FastAPI:
                         recommended_specialty=r.recommended_specialty,
                         retrieved_doc_ids=_safe_str_list(r.retrieved_doc_ids),
                         escalation_triggered=r.escalation_triggered,
-                        latency_ms=r.latency_ms,
+                        latency_ms=round(float(r.latency_ms), 2)
+                        if r.latency_ms is not None
+                        else None,
                     )
                     for r in records
                 ]
@@ -1162,6 +1409,7 @@ def create_app() -> FastAPI:
         "/traceability/{session_id}",
         summary="NFR-04 Zero-PHI Clinical Decision Traceability (LangGraph route -> doc_ids)",
         tags=["Supervisor Dashboard"],
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def get_traceability(session_id: str) -> JSONResponse:
         record = session_store.get_session(session_id)
@@ -1198,12 +1446,51 @@ def create_app() -> FastAPI:
             payload = _build_traceability_payload(session_id, record, [])
         return JSONResponse(status_code=status.HTTP_200_OK, content=payload)
 
+    @api_v1_router.get(
+        "/admin/errors",
+        response_model=list[ErrorLogItem],
+        summary="Server and model errors (admin JWT only)",
+        tags=["Admin"],
+    )
+    async def get_admin_errors(
+        limit: int = Query(default=100, ge=1, le=500),
+        source: str | None = Query(default=None, max_length=32),
+        _admin: Any = Depends(require_admin),
+    ) -> list[ErrorLogItem]:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            return []
+        from app.db.crud import create_session_factory, list_error_logs
+
+        try:
+            async with create_session_factory(engine)() as session:
+                rows = await list_error_logs(session, limit=limit, source=source)
+        except SQLAlchemyError as exc:
+            logger.warning("Fail-safe: error fetching error logs: %s", type(exc).__name__)
+            return []
+        return [
+            ErrorLogItem(
+                id=row.id,
+                timestamp=_format_utc_z(row.timestamp),
+                endpoint=row.endpoint,
+                error_type=row.error_type,
+                message=row.message,
+                session_id=row.session_id,
+                source=row.source,
+            )
+            for row in rows
+        ]
+
+    # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
+    api_v1_router.include_router(auth_router)
+
     # Mount API v1 router
     app.include_router(api_v1_router)
 
     @app.get(
         "/traceability/{session_id}",
         include_in_schema=False,
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def traceability_alias(session_id: str) -> JSONResponse:
         return await get_traceability(session_id=session_id)
@@ -1264,14 +1551,17 @@ def create_app() -> FastAPI:
     @app.get(
         "/escalations/stream",
         include_in_schema=False,
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def stream_escalations_alias(
+        request: Request,
         replay_recent: bool = Query(default=True),
         max_events: int | None = Query(default=None, ge=1, le=100),
         once: bool = Query(default=False),
-        heartbeat_interval: float = Query(default=2.0, ge=0.1, le=30.0),
+        heartbeat_interval: float = Query(default=15.0, ge=0.1, le=60.0),
     ) -> StreamingResponse:
         return await stream_escalations(
+            request=request,
             replay_recent=replay_recent,
             max_events=max_events,
             once=once,
@@ -1282,6 +1572,7 @@ def create_app() -> FastAPI:
         "/escalations",
         response_model=EscalationListResponse,
         include_in_schema=False,
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def escalations_alias(
         status: str | None = Query(default=None),
@@ -1293,6 +1584,7 @@ def create_app() -> FastAPI:
         "/escalations/{escalation_id}",
         response_model=EscalationItem,
         include_in_schema=False,
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def patch_escalation_alias(
         escalation_id: str,
@@ -1304,6 +1596,7 @@ def create_app() -> FastAPI:
         "/audit-logs",
         response_model=AuditLogsResponse,
         include_in_schema=False,
+        dependencies=[Depends(require_supervisor_key)],
     )
     async def audit_logs_alias(
         limit: int = Query(default=50, ge=1, le=500),

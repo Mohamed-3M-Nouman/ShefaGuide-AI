@@ -33,7 +33,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.safety.red_flags import normalize_arabic
+from app.safety.red_flags import is_negated_match, normalize_arabic
 from app.schemas.triage import SymptomCategory
 
 DEFAULT_LEXICON_PATH: Path = (
@@ -77,23 +77,13 @@ _STOPWORDS: frozenset[str] = _norm_set(
 # any body part and create false cues such as "رجلي الشمال" or "أربع أيام".
 _GENERIC_WORDS: frozenset[str] = _norm_set(
     """
-    شمال الشمال يمين اليمين جنب الجنب اتنين الاتنين تلات تلاتة أربع اربع خمس يوم يومين ايام
+    شمال الشمال يمين اليمين ايمن الأيمن ايسر الأيسر اتنين الاتنين تلات تلاتة أربع اربع خمس يوم يومين ايام
     أيام اسبوع أسبوع اسبوعين أسبوعين شهر شهرين ساعة ساعتين فيه فيها تحت فوق جوه بره ورا قدام
-    فجأة فجاه بسرعة كله كلها مرة بتروح وتيجي بيروح وبيجي بيجي بتيجي معا
+    فجأة فجاه بسرعة كله كلها مرة بتروح وتيجي بيروح وبيجي بيجي بتيجي معا جنب الجنب
     """
 )
 # Intensity words ("شديدة", "رهيب") are deliberately NOT generic: they separate red-flag entries
 # such as "كرشة نفس شديدة" from their routine counterparts.
-
-# A negator immediately before the symptom, optionally in the forms "مفيش X ولا <symptom>"
-# or "لا X ولا <symptom>". Mirrors the anchored negation logic of `app.safety.red_flags`.
-_NEGATION_PREFIX: re.Pattern[str] = re.compile(
-    normalize_arabic(
-        r"(?:مفيش|مافيش|معنديش|ماعنديش|لا\s+يوجد|لا\s+اشعر\s+بـ?|لا\s+اعاني\s+من|بدون|من\s+غير)"
-        r"(?:\s+لا)?(?:(?:\s+\S+){1,3}\s+ولا)?\s+$"
-    )
-)
-_NEGATION_WINDOW_CHARS: int = 40
 
 
 class MatchType(str, Enum):
@@ -221,9 +211,7 @@ def _stem(token: str) -> str:
     return token
 
 
-_STEMMED_NON_CUES: frozenset[str] = frozenset(
-    _stem(word) for word in _STOPWORDS | _GENERIC_WORDS
-)
+_STEMMED_NON_CUES: frozenset[str] = frozenset(_stem(word) for word in _STOPWORDS | _GENERIC_WORDS)
 
 
 @dataclass(frozen=True)
@@ -264,6 +252,8 @@ class _LexiconEntry:
     exact_pattern: re.Pattern[str]
     phrase_bigrams: tuple[frozenset[tuple[str, str]], ...]
     leading_bigrams: frozenset[tuple[str, str]]
+    alternation: str = ""
+    max_phrase_len: int = 0
 
 
 @dataclass(frozen=True)
@@ -293,6 +283,7 @@ class DialectNormalizer:
         self.lexicon_path = Path(lexicon_path)
         self.min_partial_score = min_partial_score
         self._entries: tuple[_LexiconEntry, ...] = self._load_entries(self.lexicon_path)
+        self._master_pattern, self._group_to_entry_idx = self._build_master_pattern(self._entries)
         self._cue_index: dict[tuple[str, str], tuple[_Cue, ...]] = self._build_cue_index(
             self._entries
         )
@@ -320,9 +311,7 @@ class DialectNormalizer:
             exact_pattern = re.compile(
                 rf"(?<![{_ARABIC_LETTERS}\d])[وبف]?(?:{alternation})", re.IGNORECASE
             )
-            phrase_stems = [
-                [t.stem for t in _content_tokens(normalize_arabic(p))] for p in phrases
-            ]
+            phrase_stems = [[t.stem for t in _content_tokens(normalize_arabic(p))] for p in phrases]
             phrase_bigrams = tuple(frozenset(_bigrams(stems)) for stems in phrase_stems)
             leading_bigrams = frozenset(
                 (stems[0], stems[1]) for stems in phrase_stems if len(stems) >= 2
@@ -339,6 +328,8 @@ class DialectNormalizer:
                     exact_pattern=exact_pattern,
                     phrase_bigrams=phrase_bigrams,
                     leading_bigrams=leading_bigrams,
+                    alternation=alternation,
+                    max_phrase_len=len(normalize_arabic(ordered[0])),
                 )
             )
         return tuple(entries)
@@ -371,27 +362,76 @@ class DialectNormalizer:
             )
         return index
 
+    @staticmethod
+    def _build_master_pattern(
+        entries: tuple[_LexiconEntry, ...],
+    ) -> tuple[re.Pattern[str] | None, dict[str, int]]:
+        if not entries:
+            return None, {}
+        # Sort entry indices by maximum phrase length descending so more specific phrases match first
+        sorted_indices = sorted(
+            range(len(entries)),
+            key=lambda idx: entries[idx].max_phrase_len,
+            reverse=True,
+        )
+        pattern_parts: list[str] = []
+        group_to_idx: dict[str, int] = {}
+        for group_num, entry_idx in enumerate(sorted_indices):
+            entry = entries[entry_idx]
+            if not entry.alternation:
+                continue
+            group_name = f"e_{group_num}"
+            group_to_idx[group_name] = entry_idx
+            pattern_parts.append(rf"(?P<{group_name}>{entry.alternation})")
+        if not pattern_parts:
+            return None, {}
+        master_regex = re.compile(
+            rf"(?<![{_ARABIC_LETTERS}\d])[وبف]?(?:{'|'.join(pattern_parts)})",
+            re.IGNORECASE,
+        )
+        return master_regex, group_to_idx
+
     def normalize(self, text: str) -> NormalizationResult:
         """Find Egyptian slang expressions in a PII-scrubbed complaint and map them to clinical terms."""
         started = time.perf_counter()
         if not isinstance(text, str) or not text.strip():
-            return NormalizationResult(input_text=text if isinstance(text, str) else "", normalized_text="")
+            return NormalizationResult(
+                input_text=text if isinstance(text, str) else "", normalized_text=""
+            )
 
         normalized = normalize_arabic(text)
         matches: list[tuple[float, SlangMatch]] = []
         exact_entries: set[int] = set()
 
-        for entry_idx, entry in enumerate(self._entries):
-            found = entry.exact_pattern.search(normalized)
-            if found is None:
-                continue
-            exact_entries.add(entry_idx)
-            matches.append(
-                (
-                    float("inf"),
-                    self._build_match(entry, normalized, found.start(), found.end(), MatchType.EXACT, 1.0),
+        if self._master_pattern is not None:
+            for m in self._master_pattern.finditer(normalized):
+                if m.lastgroup is not None:
+                    entry_idx = self._group_to_entry_idx[m.lastgroup]
+                    if entry_idx not in exact_entries:
+                        exact_entries.add(entry_idx)
+                        entry = self._entries[entry_idx]
+                        matches.append(
+                            (
+                                float("inf"),
+                                self._build_match(
+                                    entry, normalized, m.start(), m.end(), MatchType.EXACT, 1.0
+                                ),
+                            )
+                        )
+        else:
+            for entry_idx, entry in enumerate(self._entries):
+                found = entry.exact_pattern.search(normalized)
+                if found is None:
+                    continue
+                exact_entries.add(entry_idx)
+                matches.append(
+                    (
+                        float("inf"),
+                        self._build_match(
+                            entry, normalized, found.start(), found.end(), MatchType.EXACT, 1.0
+                        ),
+                    )
                 )
-            )
 
         for entry_idx, candidate in self._score_partial(normalized).items():
             if entry_idx in exact_entries or candidate.score < self.min_partial_score:
@@ -409,12 +449,22 @@ class DialectNormalizer:
                 default=0.0,
             )
             evidence = 1.0 - 0.5**candidate.evidence
-            confidence = round(min(_MAX_PARTIAL_CONFIDENCE, max(coverage, evidence)), 3)
+            # A single bigram partial match (2 content tokens) must not cross RED_FLAG_MIN_CONFIDENCE
+            # on its own, preventing routine symptoms from falsely escalating as emergencies.
+            if entry.is_red_flag and len(candidate.matched_bigrams) < 2:
+                confidence = round(min(0.55, evidence), 3)
+            else:
+                confidence = round(min(_MAX_PARTIAL_CONFIDENCE, max(coverage, evidence)), 3)
             matches.append(
                 (
                     candidate.score,
                     self._build_match(
-                        entry, normalized, candidate.start, candidate.end, MatchType.PARTIAL, confidence
+                        entry,
+                        normalized,
+                        candidate.start,
+                        candidate.end,
+                        MatchType.PARTIAL,
+                        confidence,
                     ),
                 )
             )
@@ -477,9 +527,7 @@ def _bigrams(stems: list[str]) -> set[tuple[str, str]]:
 
 
 def _is_negated(normalized: str, start: int) -> bool:
-    window = normalized[max(0, start - _NEGATION_WINDOW_CHARS) : start]
-    # The window may cut a word in half; prepend a space so the anchored regex still works.
-    return bool(_NEGATION_PREFIX.search(" " + window if not window.startswith(" ") else window))
+    return is_negated_match(normalized, start)
 
 
 @lru_cache(maxsize=1)
@@ -508,6 +556,11 @@ def normalize_egyptian_dialect(text: str) -> dict[str, Any]:
                     else str(match.category)
                 ),
                 "is_red_flag": match.is_red_flag,
+                "is_confirmed_red_flag": bool(
+                    match.is_red_flag and match.confidence >= RED_FLAG_MIN_CONFIDENCE
+                ),
+                "confidence": round(match.confidence, 4),
+                "match_type": match.match_type.value,
                 "recommended_specialty": match.recommended_specialty,
                 "linked_doc_ids": list(match.linked_doc_ids),
             }
@@ -517,4 +570,3 @@ def normalize_egyptian_dialect(text: str) -> dict[str, Any]:
         "linked_doc_ids": list(result.linked_doc_ids),
         "has_red_flag": result.has_red_flag,
     }
-
