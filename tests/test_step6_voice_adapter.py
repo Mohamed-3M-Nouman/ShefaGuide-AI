@@ -167,7 +167,7 @@ def test_stt_successful_groq_whisper_transcription(
     call_kwargs = mock_post.call_args.kwargs
     assert call_kwargs["headers"] == {"Authorization": "Bearer gsk_test_valid_key"}
     assert call_kwargs["data"] == {"model": "whisper-large-v3", "language": "ar"}
-    assert call_kwargs["files"] == {"file": ("patient.webm", b"fake-webm-bytes")}
+    assert call_kwargs["files"] == {"file": ("patient.webm", b"fake-webm-bytes", "audio/webm")}
 
 
 # ===========================================================================

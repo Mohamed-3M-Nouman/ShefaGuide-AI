@@ -17,8 +17,25 @@ ERD:
     escalation_trig.   BOOLEAN             resolved_at         TIMESTAMPTZ
     latency_ms         DOUBLE PRECISION
 
+Accounts, patient medical profile and admin error log:
+
+    users (1) ─────────────────< (0..1) patient_profiles        error_logs
+    ─────────────────────────           ──────────────────────    ─────────────────────────
+    id             INTEGER PK           user_id   INT PK/FK       id          INTEGER PK
+    name           VARCHAR(120)         age       SMALLINT 0..130 timestamp   TIMESTAMPTZ idx
+    email          VARCHAR(254) unique  gender    male | female   endpoint    TEXT (scrubbed)
+    password_hash  VARCHAR(128) bcrypt  chronic_conditions JSONB  error_type  TEXT scrubbed idx
+    role           patient | admin      allergies          JSONB  message     TEXT (scrubbed)
+    is_active      BOOLEAN              updated_at TIMESTAMPTZ    session_id  TEXT (scrubbed)
+    created_at     TIMESTAMPTZ                                    source      TEXT scrubbed
+
 Covers FR-11 (urgent escalation dashboard), FR-12 (anonymized interaction logging) and
 NFR-04 (traceability to tool state and RAG document IDs).
+
+PHI boundary: `users` and `patient_profiles` are the ONLY tables that hold identifiable data,
+on purpose (account + medical profile the patient gave us). They are never joined to
+`audit_logs` / `escalation_queue`, which stay anonymous and keyed by opaque session IDs.
+`error_logs` is zero-PHI like the audit tables: its free-text columns use `ScrubbedText`.
 
 Zero-PHI: every free-text column uses `ScrubbedText` and every JSON column uses
 `ScrubbedJSON`. Both run `scrub_pii()` at bind time, so no write path, including raw ORM use
@@ -41,6 +58,7 @@ from sqlalchemy import (
     Float,
     ForeignKey,
     Index,
+    Integer,
     SmallInteger,
     String,
     Text,
@@ -168,3 +186,93 @@ class EscalationQueue(Base):
     resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     audit_log: Mapped[AuditLog] = relationship(back_populates="escalation")
+
+
+# --------------------------------------------------------------------------- accounts & errors
+
+
+class PlainJSON(TypeDecorator[Any]):
+    """JSON column (JSONB on PostgreSQL) stored as-is (no scrubbing; for the patient profile)."""
+
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect: Any) -> Any:
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(JSON())
+
+
+class UserRole(str, Enum):
+    """Account type carried in the JWT `role` claim."""
+
+    PATIENT = "patient"
+    ADMIN = "admin"
+
+
+class Gender(str, Enum):
+    MALE = "male"
+    FEMALE = "female"
+
+
+class User(Base):
+    """A patient or admin account (#2). Holds identifiable data by design; see the PHI boundary."""
+
+    __tablename__ = "users"
+    __table_args__ = (CheckConstraint("role IN ('patient', 'admin')", name="ck_users_role"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(120), nullable=False)
+    email: Mapped[str] = mapped_column(String(254), nullable=False, unique=True, index=True)
+    password_hash: Mapped[str] = mapped_column(String(128), nullable=False)
+    role: Mapped[str] = mapped_column(String(16), nullable=False, default=UserRole.PATIENT.value)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow
+    )
+
+    profile: Mapped[PatientProfile | None] = relationship(
+        back_populates="user", uselist=False, cascade="all, delete-orphan", lazy="selectin"
+    )
+
+
+class PatientProfile(Base):
+    """Medical profile of a patient account (#1): age, gender, chronic conditions, allergies."""
+
+    __tablename__ = "patient_profiles"
+    __table_args__ = (
+        CheckConstraint("age IS NULL OR age BETWEEN 0 AND 130", name="ck_patient_profiles_age"),
+        CheckConstraint(
+            "gender IS NULL OR gender IN ('male', 'female')", name="ck_patient_profiles_gender"
+        ),
+    )
+
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    age: Mapped[int | None] = mapped_column(SmallInteger)
+    gender: Mapped[str | None] = mapped_column(String(16))
+    chronic_conditions: Mapped[list[str]] = mapped_column(PlainJSON, nullable=False, default=list)
+    allergies: Mapped[list[str]] = mapped_column(PlainJSON, nullable=False, default=list)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+    user: Mapped[User] = relationship(back_populates="profile")
+
+
+class ErrorLog(Base):
+    """A server or model error, shown to admins only (#13). Zero-PHI: text is scrubbed."""
+
+    __tablename__ = "error_logs"
+    __table_args__ = (Index("ix_error_logs_source_timestamp", "source", "timestamp"),)
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    timestamp: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, index=True
+    )
+    endpoint: Mapped[str | None] = mapped_column(ScrubbedText)
+    error_type: Mapped[str] = mapped_column(ScrubbedText, nullable=False, index=True)
+    message: Mapped[str] = mapped_column(ScrubbedText, nullable=False)
+    session_id: Mapped[str | None] = mapped_column(ScrubbedText)
+    source: Mapped[str] = mapped_column(ScrubbedText, nullable=False, default="server")

@@ -20,6 +20,11 @@ sqlalchemy[asyncio]>=2.0.35
 asyncpg>=0.29.0
 aiosqlite>=0.20.0
 
+# Authentication: JWT tokens, bcrypt password hashing, email validation
+PyJWT>=2.9.0,<3
+bcrypt>=4.2.1,<6
+email-validator>=2.2.0,<3
+
 # Testing & Quality Engineering
 pytest>=8.3.0
 pytest-asyncio>=0.24.0

@@ -1,8 +1,9 @@
 """Fault-Tolerant Bi-Directional Zero-PHI Voice Adapter (STT & TTS) for ShefaGuide AI.
 
-All patient audio payloads are processed strictly in-memory (`io.BytesIO`, `base64`, `wave`)
-and are NEVER written to disk. Enforces a strict 2.5s timeout (`VOICE_TIMEOUT_SECONDS`)
-with graceful fallback to text mode on any network, timeout, or provider failure.
+All patient audio payloads are processed strictly in-memory (`io.BytesIO`, `base64`, `bytes`)
+and are NEVER written to disk. Supports multi-format audio detection/normalization,
+BCP-47 language normalization, bounded async timeouts, thread-safe LRU TTS caching,
+real Arabic TTS (Gemini TTS -> ElevenLabs -> Edge TTS), and graceful fallback to text mode.
 """
 
 from __future__ import annotations
@@ -15,8 +16,10 @@ import logging
 import os
 import re
 import struct
+import threading
 import time
 from collections import OrderedDict
+from typing import Any
 
 import httpx
 
@@ -33,6 +36,86 @@ from app.schemas.triage import (
 
 logger = logging.getLogger("shefaguide.voice")
 
+_PLACEHOLDER_PREFIXES: tuple[str, ...] = ("your_", "changeme", "replace_me")
+
+_MIME_TO_EXT: dict[str, str] = {
+    "audio/webm": "webm",
+    "video/webm": "webm",
+    "audio/wav": "wav",
+    "audio/wave": "wav",
+    "audio/x-wav": "wav",
+    "audio/mpeg": "mp3",
+    "audio/mp3": "mp3",
+    "audio/mpga": "mpga",
+    "audio/mp4": "m4a",
+    "video/mp4": "mp4",
+    "audio/m4a": "m4a",
+    "audio/x-m4a": "m4a",
+    "audio/aac": "m4a",
+    "audio/ogg": "ogg",
+    "application/ogg": "ogg",
+    "audio/opus": "opus",
+    "audio/flac": "flac",
+    "audio/x-flac": "flac",
+}
+
+_EXT_TO_MIME: dict[str, str] = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "mpeg": "audio/mpeg",
+    "mpga": "audio/mpeg",
+    "webm": "audio/webm",
+    "ogg": "audio/ogg",
+    "opus": "audio/opus",
+    "m4a": "audio/mp4",
+    "mp4": "audio/mp4",
+    "flac": "audio/flac",
+}
+
+_BASE64_CHARS_RE = re.compile(r"^[A-Za-z0-9+/=_-]+$")
+
+_EG_DIACRITICS_MAP: list[tuple[str, str]] = [
+    (r"\bايه\b", "إِيه"),
+    (r"\bإيه\b", "إِيه"),
+    (r"\bده\b", "دَه"),
+    (r"\bدي\b", "دِي"),
+    (r"\bدول\b", "دُول"),
+    (r"\bاللي\b", "اللِّي"),
+    (r"\bمش\b", "مِش"),
+    (r"\bمفيش\b", "مَفِيش"),
+    (r"\bما فيش\b", "مَفِيش"),
+    (r"\bعشان\b", "عَشَان"),
+    (r"\bعلشان\b", "عَلَشَان"),
+    (r"\bدلوقتي\b", "دِلْوَقْتِي"),
+    (r"\bبقالك\b", "بَقَالَك"),
+    (r"\bبتحس\b", "بِتْحِسّ"),
+    (r"\bبييجي\b", "بِيِيجِي"),
+    (r"\bبيمشي\b", "بِيِمْشِي"),
+    (r"\bكويس\b", "كْوَيِّس"),
+    (r"\bمتقلقش\b", "مَتِقْلَقْش"),
+    (r"\bقولي\b", "قُولِّي"),
+    (r"\bلي\b", "لِيَّا"),
+    (r"\bليه\b", "لِيه"),
+    (r"\bزي\b", "زَيّ"),
+    (r"\bكده\b", "كِدَه"),
+    (r"\bبرضه\b", "بَرْضُه"),
+    (r"\bخالص\b", "خَالِص"),
+    (r"\bأوي\b", "قَوِي"),
+    (r"\bحاجة\b", "حَاجَة"),
+    (r"\bتعبان\b", "تَعْبَان"),
+    (r"\bأهلا\b", "أَهْلًا"),
+    (r"\bأهلاً\b", "أَهْلًا"),
+    (r"\bبيك\b", "بِيك"),
+    (r"\bيا غالي\b", "يَا غَالِي"),
+    (r"\bخد نفس\b", "خُد نَفَس"),
+    (r"\bواطمن\b", "وَاطَّمِّن"),
+    (r"\bشوية\b", "شْوَيَّة"),
+    (r"\bبتاع\b", "بِتَاع"),
+    (r"\bبتاعت\b", "بِتَاعِت"),
+    (r"\bإزيك\b", "إِزَّيَّك"),
+    (r"\bعامل\b", "عَامِل"),
+]
+
 __all__ = [
     "SynthesisResult",
     "TranscriptionResult",
@@ -42,9 +125,24 @@ __all__ = [
     "VoiceTriageRequest",
     "VoiceTriageResponse",
     "decode_audio_base64",
+    "detect_audio_format",
     "ensure_spoken_disclaimer",
+    "normalize_audio_filename",
+    "normalize_stt_language",
+    "split_tts_text_chunks",
     "voice_adapter",
 ]
+
+
+def _clean_secret(value: str | None) -> str:
+    """Normalize an API key and treat empty or placeholder values as unconfigured."""
+    cleaned = (value or "").strip().strip('"').strip("'")
+    if not cleaned:
+        return ""
+    lowered = cleaned.lower()
+    if any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES):
+        return ""
+    return cleaned
 
 
 def decode_audio_base64(audio_base64: str | None) -> bytes | None:
@@ -54,16 +152,143 @@ def decode_audio_base64(audio_base64: str | None) -> bytes | None:
     cleaned = audio_base64.strip()
     if not cleaned:
         return None
-    if cleaned.startswith("data:") and "," in cleaned:
+    if cleaned[:5].lower() == "data:" and "," in cleaned:
         cleaned = cleaned.split(",", 1)[1].strip()
-    if not cleaned:
+    cleaned = re.sub(r"\s+", "", cleaned)
+    if not cleaned or not _BASE64_CHARS_RE.fullmatch(cleaned):
         return None
+
+    missing_padding = len(cleaned) % 4
+    if missing_padding == 1:
+        return None
+    if missing_padding:
+        cleaned = f"{cleaned}{'=' * (4 - missing_padding)}"
+
     try:
-        decoded = base64.b64decode(cleaned, validate=False)
+        if "-" in cleaned or "_" in cleaned:
+            decoded = base64.urlsafe_b64decode(cleaned)
+        else:
+            decoded = base64.b64decode(cleaned, validate=True)
         return decoded if decoded else None
     except Exception as exc:
         logger.warning("In-memory base64 audio decoding failed: %s", exc)
         return None
+
+
+def detect_audio_format(
+    audio_bytes: bytes | None,
+    filename_hint: str | None = None,
+    mime_hint: str | None = None,
+) -> str:
+    """Infer a supported audio container extension from magic bytes, MIME type, or filename."""
+    if audio_bytes:
+        head = audio_bytes[:16]
+        if head.startswith(b"\x1a\x45\xdf\xa3"):
+            return "webm"
+        if head.startswith(b"OggS"):
+            if b"OpusHead" in audio_bytes[:64]:
+                return "opus"
+            return "ogg"
+        if len(head) >= 12 and head[:4] == b"RIFF" and head[8:12] == b"WAVE":
+            return "wav"
+        if head.startswith(b"fLaC"):
+            return "flac"
+        if head.startswith(b"ID3") or (
+            len(head) >= 2 and head[0] == 0xFF and (head[1] & 0xE0) == 0xE0
+        ):
+            return "mp3"
+        if len(head) >= 8 and head[4:8] == b"ftyp":
+            if (mime_hint and mime_hint.split(";", 1)[0].strip().lower() == "video/mp4") or (
+                filename_hint and filename_hint.strip().lower().endswith(".mp4")
+            ):
+                return "mp4"
+            return "m4a"
+
+    if mime_hint:
+        base_mime = mime_hint.split(";", 1)[0].strip().lower()
+        if base_mime in _MIME_TO_EXT:
+            return _MIME_TO_EXT[base_mime]
+
+    allowed = {f.lower().lstrip(".") for f in settings.VOICE_ALLOWED_FORMATS}
+    if filename_hint and "." in filename_hint:
+        ext = filename_hint.rsplit(".", 1)[-1].strip().lower()
+        if ext in allowed:
+            return ext
+
+    return "webm"
+
+
+def normalize_audio_filename(filename: str | None, audio_bytes: bytes | None = None) -> str:
+    """Ensure uploaded audio filename has a supported extension without path traversal."""
+    raw_name = (filename or "audio.webm").strip()
+    safe_name = raw_name.replace("\\", "/").rsplit("/", 1)[-1].strip() or "audio.webm"
+    allowed = {f.lower().lstrip(".") for f in settings.VOICE_ALLOWED_FORMATS}
+
+    if "." in safe_name:
+        stem, ext = safe_name.rsplit(".", 1)
+        clean_stem = re.sub(r"[^\w.\-]", "_", stem.strip()) or "audio"
+        clean_ext = ext.strip().lower()
+        if clean_ext in allowed:
+            return f"{clean_stem}.{clean_ext}"
+        detected = detect_audio_format(audio_bytes)
+        return f"{clean_stem}.{detected}"
+
+    clean_stem = re.sub(r"[^\w.\-]", "_", safe_name) or "audio"
+    detected = detect_audio_format(audio_bytes)
+    return f"{clean_stem}.{detected}"
+
+
+def normalize_stt_language(language: str | None) -> str:
+    """Convert BCP-47 language tags (e.g. 'ar-EG', 'ar_SA') to ISO-639-1 ('ar') for Whisper."""
+    raw = (language or "ar").strip().lower()
+    if not raw or raw == "arabic" or raw.startswith(("ar-", "ar_")):
+        return "ar"
+    if "-" in raw:
+        return raw.split("-", 1)[0] or "ar"
+    if "_" in raw:
+        return raw.split("_", 1)[0] or "ar"
+    return raw
+
+
+def split_tts_text_chunks(text: str, max_chars: int | None = None) -> list[str]:
+    """Split Arabic/English TTS text at natural punctuation boundaries to prevent audio clipping."""
+    cleaned = re.sub(r"\s+", " ", (text or "")).strip()
+    if not cleaned:
+        return []
+    if max_chars is not None and int(max_chars) > 0:
+        limit = int(max_chars)
+    else:
+        limit = max(60, int(getattr(settings, "TTS_CHUNK_MAX_CHARS", 350) or 350))
+    if len(cleaned) <= limit:
+        return [cleaned]
+
+    sentences = re.split(r"(?<=[.!؟؛،\n])\s+", cleaned)
+    chunks: list[str] = []
+    current = ""
+    for sentence in sentences:
+        part = sentence.strip()
+        if not part:
+            continue
+        if len(part) > limit:
+            for word in part.split(" "):
+                candidate = f"{current} {word}".strip() if current else word
+                if len(candidate) <= limit:
+                    current = candidate
+                else:
+                    if current:
+                        chunks.append(current)
+                    current = word
+            continue
+        candidate = f"{current} {part}".strip() if current else part
+        if len(candidate) <= limit:
+            current = candidate
+        else:
+            if current:
+                chunks.append(current)
+            current = part
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def ensure_spoken_disclaimer(text: str, include_disclaimer: bool = True) -> str:
@@ -79,13 +304,14 @@ def ensure_spoken_disclaimer(text: str, include_disclaimer: bool = True) -> str:
 
 
 def _normalize_egyptian_tts_text(text: str) -> str:
+    """Normalize Egyptian Arabic phone numbers, list prefixes, and standalone digits for TTS."""
     t = re.sub(r"\(?\b123\b\)?", "واحد اتنين تلاتة", text)
     t = re.sub(r"\(?\b122\b\)?", "واحد اتنين اتنين", t)
     t = re.sub(r"\(?\b180\b\)?", "واحد تمانية صفر", t)
     t = re.sub(r"\(?\b121\b\)?", "واحد اتنين واحد", t)
     # Only strip numbered list prefixes at the start of a line (never decimals like 39.5 or ranges like 3-4)
     t = re.sub(r"(?m)^\s*\d+[\.\-\)]\s+", "", t)
-    d = {
+    digits = {
         "0": "صفر",
         "1": "واحد",
         "2": "اتنين",
@@ -98,12 +324,43 @@ def _normalize_egyptian_tts_text(text: str) -> str:
         "9": "تسعة",
         "10": "عشرة",
     }
-    t = re.sub(r"(?<![\d.\-])\b(?:10|[0-9])\b(?![\d.\-])", lambda m: d[m.group(0)], t)
+    t = re.sub(r"(?<![\d.\-])\b(?:10|[0-9])\b(?![\d.\-])", lambda m: digits[m.group(0)], t)
     return t.strip()
+
+
+def _apply_egyptian_diacritics(text: str) -> str:
+    """Add light Egyptian dialect pronunciation hints without altering clinical semantics."""
+    eg_text = text
+    for pattern, replacement in _EG_DIACRITICS_MAP:
+        eg_text = re.sub(pattern, replacement, eg_text)
+    return eg_text
+
+
+def _wrap_pcm_as_wav(pcm: bytes, sample_rate: int = 24000) -> bytes:
+    """Wrap raw 16-bit mono PCM bytes with a standard RIFF/WAVE header strictly in memory."""
+    wav_hdr = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        36 + len(pcm),
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,
+        1,
+        sample_rate,
+        sample_rate * 2,
+        2,
+        16,
+        b"data",
+        len(pcm),
+    )
+    return wav_hdr + pcm
 
 
 class VoiceAdapter:
     """Fault-tolerant, Zero-PHI in-memory Speech-to-Text and Text-to-Speech adapter."""
+
+    _MAX_AUDIO_CACHE_SIZE: int = 64
 
     def __init__(
         self,
@@ -113,6 +370,10 @@ class VoiceAdapter:
         timeout_seconds: float | None = None,
         tts_provider: str | None = None,
         tts_voice: str | None = None,
+        *,
+        tts_api_key: str | None = None,
+        tts_api_url: str | None = None,
+        tts_model: str | None = None,
     ) -> None:
         self.api_key = api_key
         self.stt_model = stt_model
@@ -120,13 +381,27 @@ class VoiceAdapter:
         self.timeout_seconds = timeout_seconds
         self.tts_provider = tts_provider
         self.tts_voice = tts_voice
+        self.tts_api_key = tts_api_key
+        self.tts_api_url = tts_api_url
+        self.tts_model = tts_model
+        self._audio_cache: OrderedDict[str, tuple[bytes, str, str]] = OrderedDict()
+        self._cache_lock = threading.Lock()
 
-    def _resolve_timeout(self) -> float:
-        raw = (
-            self.timeout_seconds
-            if self.timeout_seconds is not None
-            else settings.VOICE_TIMEOUT_SECONDS
-        )
+    def _resolve_timeout(self, operation: str = "stt") -> float:
+        """Resolve bounded async timeout honoring explicit overrides and configured defaults."""
+        if self.timeout_seconds is not None:
+            raw: Any = self.timeout_seconds
+        else:
+            try:
+                legacy_val = float(settings.VOICE_TIMEOUT_SECONDS or 2.5)
+            except (TypeError, ValueError):
+                legacy_val = 2.5
+            if abs(legacy_val - 2.5) > 1e-6:
+                raw = legacy_val
+            elif operation == "tts":
+                raw = getattr(settings, "VOICE_TTS_TIMEOUT_SECONDS", legacy_val)
+            else:
+                raw = getattr(settings, "VOICE_STT_TIMEOUT_SECONDS", legacy_val)
         try:
             val = float(raw)
             return val if val > 0 else 2.5
@@ -134,8 +409,13 @@ class VoiceAdapter:
             return 2.5
 
     def _resolve_api_key(self) -> str:
-        raw = self.api_key if self.api_key is not None else settings.GROQ_API_KEY
-        return (raw or "").strip()
+        """Resolve STT API key from explicit override, STT_API_KEY, or GROQ_API_KEY."""
+        if self.api_key is not None:
+            return _clean_secret(self.api_key)
+        stt_override = _clean_secret(getattr(settings, "STT_API_KEY", ""))
+        if stt_override:
+            return stt_override
+        return _clean_secret(settings.GROQ_API_KEY)
 
     def _resolve_stt_model(self) -> str:
         raw = self.stt_model if self.stt_model is not None else settings.GROQ_STT_MODEL
@@ -151,7 +431,48 @@ class VoiceAdapter:
 
     def _resolve_tts_voice(self) -> str:
         raw = self.tts_voice if self.tts_voice is not None else settings.TTS_VOICE
-        return (raw or "ar-EG-ShakirNeural").strip()
+        return (raw or "ar-EG-SalmaNeural").strip()
+
+    def _resolve_tts_api_key(self) -> str:
+        if self.tts_api_key is not None:
+            return _clean_secret(self.tts_api_key)
+        return _clean_secret(getattr(settings, "TTS_API_KEY", ""))
+
+    def _resolve_gemini_tts_key(self) -> str:
+        return _clean_secret(settings.GEMINI_API_KEY) or _clean_secret(os.getenv("GOOGLE_API_KEY"))
+
+    def _resolve_elevenlabs_tts_key(self) -> str:
+        return _clean_secret(os.getenv("ELEVENLABS_API_KEY"))
+
+    def _cache_get(self, key: str) -> tuple[bytes, str, str] | None:
+        lock = getattr(self, "_cache_lock", None)
+        if lock is None:
+            return None
+        with lock:
+            cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(
+                self, "_audio_cache", None
+            )
+            if cache is None or key not in cache:
+                return None
+            cache.move_to_end(key)
+            return cache[key]
+
+    def _cache_put(self, key: str, value: tuple[bytes, str, str]) -> None:
+        lock = getattr(self, "_cache_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._cache_lock = lock
+        with lock:
+            cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(
+                self, "_audio_cache", None
+            )
+            if cache is None:
+                cache = OrderedDict()
+                self._audio_cache = cache
+            cache[key] = value
+            cache.move_to_end(key)
+            while len(cache) > self._MAX_AUDIO_CACHE_SIZE:
+                cache.popitem(last=False)
 
     async def _request_groq_transcription(
         self,
@@ -164,17 +485,35 @@ class VoiceAdapter:
         """Send multipart audio bytes in-memory to Groq Whisper STT endpoint."""
         url = self._resolve_api_url()
         model = self._resolve_stt_model()
-        headers = {"Authorization": f"Bearer {api_key}"}
-        files = {"file": (filename or "audio.webm", audio_bytes)}
-        data = {"model": model, "language": language or "ar"}
+        safe_filename = normalize_audio_filename(filename, audio_bytes)
+        ext = safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else "webm"
+        mime_type = _EXT_TO_MIME.get(ext, "application/octet-stream")
+        norm_language = normalize_stt_language(language)
 
-        async with httpx.AsyncClient(timeout=httpx.Timeout(timeout_s)) as client:
-            response = await client.post(url, headers=headers, files=files, data=data)
-            response.raise_for_status()
-            payload = response.json()
-            if isinstance(payload, dict):
-                return str(payload.get("text", "")).strip()
-            return ""
+        headers = {"Authorization": f"Bearer {api_key}"}
+        files = {"file": (safe_filename, audio_bytes, mime_type)}
+        data: dict[str, str] = {"model": model, "language": norm_language}
+        stt_prompt = (getattr(settings, "GROQ_STT_PROMPT", "") or "").strip()
+        if stt_prompt:
+            data["prompt"] = stt_prompt
+
+        client_timeout = httpx.Timeout(timeout_s, connect=min(5.0, timeout_s))
+        deadline = time.monotonic() + timeout_s
+
+        async with httpx.AsyncClient(timeout=client_timeout) as client:
+            for attempt in range(2):
+                response = await client.post(url, headers=headers, files=files, data=data)
+                if response.status_code in (429, 502, 503) and attempt == 0:
+                    remaining = deadline - time.monotonic()
+                    if remaining > 1.0:
+                        await asyncio.sleep(min(0.25, remaining * 0.2))
+                        continue
+                response.raise_for_status()
+                payload = response.json()
+                if isinstance(payload, dict):
+                    return str(payload.get("text", "")).strip()
+                return ""
+        return ""
 
     async def transcribe_audio(
         self,
@@ -183,9 +522,9 @@ class VoiceAdapter:
         language: str = "ar",
         fallback_text: str | None = None,
     ) -> TranscriptionResult:
-        """Transcribe patient audio bytes with a strict 2.5s timeout and graceful fallback."""
+        """Transcribe patient audio bytes with strict timeout enforcement and graceful fallback."""
         start_t = time.perf_counter()
-        timeout_s = self._resolve_timeout()
+        timeout_s = self._resolve_timeout("stt")
         clean_fallback = (fallback_text or "").strip()
 
         def _build_fallback(reason_ar: str, provider: str = "fallback_text") -> TranscriptionResult:
@@ -208,14 +547,19 @@ class VoiceAdapter:
                 error_reason_ar=reason_ar,
             )
 
-        # 1. Validate non-empty audio_bytes immediately without network/client creation
         if not audio_bytes or len(audio_bytes) == 0:
             return _build_fallback(
                 reason_ar="لم يتم إرسال مقطع صوتي صالح؛ تم التحويل إلى الإدخال النصي.",
                 provider="fallback_text",
             )
 
-        # 2. Check GROQ_API_KEY configuration immediately without network/client creation
+        max_bytes = int(getattr(settings, "VOICE_MAX_AUDIO_BYTES", 25 * 1024 * 1024))
+        if len(audio_bytes) > max_bytes:
+            return _build_fallback(
+                reason_ar="حجم التسجيل الصوتي يتجاوز الحد المسموح؛ يرجى تسجيل مقطع أقصر أو الكتابة نصياً.",
+                provider="fallback_text",
+            )
+
         api_key = self._resolve_api_key()
         if not api_key:
             return _build_fallback(
@@ -223,7 +567,6 @@ class VoiceAdapter:
                 provider="unconfigured",
             )
 
-        # 3. Execute STT call with strict timeout (2.5s)
         try:
             transcribed_text = await asyncio.wait_for(
                 self._request_groq_transcription(
@@ -252,7 +595,7 @@ class VoiceAdapter:
         except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
             logger.warning("STT transcription timed out (> %.2fs): %s", timeout_s, exc)
             return _build_fallback(
-                reason_ar="انتهت مهلة معالجة الصوت (أكثر من 2.5 ثانية)؛ يرجى كتابة الأعراض نصياً.",
+                reason_ar=f"انتهت مهلة معالجة الصوت (أكثر من {timeout_s:g} ثانية)؛ يرجى كتابة الأعراض نصياً.",
                 provider="groq-whisper",
             )
         except httpx.HTTPError as exc:
@@ -268,167 +611,102 @@ class VoiceAdapter:
                 provider="groq-whisper",
             )
 
-    _MAX_AUDIO_CACHE_SIZE: int = 128
-
-    def _cache_get(self, key: str) -> tuple[bytes, str, str] | None:
-        cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(self, "_audio_cache", None)
-        if cache is None or key not in cache:
+    async def _request_gemini_tts(
+        self,
+        eg_text: str,
+        api_key: str,
+        timeout_s: float,
+    ) -> tuple[bytes, str, str] | None:
+        """Synthesize Egyptian Arabic WAV audio in-memory using Gemini TTS."""
+        tts_model = (getattr(settings, "GEMINI_TTS_MODEL", "") or "gemini-3.8-flash-lite-tts").strip()
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
+        prompt = (
+            "Speak the following Arabic medical guidance in an authentic, natural Cairene Egyptian Arabic accent (لهجة مصرية قاهرية عامية طبيعية). "
+            "CRITICAL PRONUNCIATION RULES: Do NOT use Modern Standard Arabic (Fusha) case endings or i rab; drop final vowels naturally as Egyptians speak; "
+            "pronounce colloquial Qaf as a glottal stop where natural in Egyptian dialect, and keep a warm, calm, reassuring bedside doctor tone. "
+            "Read the exact words verbatim without adding or removing anything:\n\n"
+            f"{eg_text}"
+        )
+        payload = {
+            "contents": [{"parts": [{"text": prompt}]}],
+            "generationConfig": {
+                "responseModalities": ["AUDIO"],
+                "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Orus"}}},
+            },
+        }
+        client_timeout = httpx.Timeout(timeout_s, connect=min(5.0, timeout_s))
+        async with httpx.AsyncClient(timeout=client_timeout) as client:
+            resp = await client.post(url, json=payload)
+        if resp.status_code != 200:
             return None
-        cache.move_to_end(key)
-        return cache[key]
+        data = resp.json()
+        raw_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        pcm = base64.b64decode(raw_b64)
+        if not pcm:
+            return None
+        return (_wrap_pcm_as_wav(pcm, sample_rate=24000), "audio/wav", "gemini-tts")
 
-    def _cache_put(self, key: str, value: tuple[bytes, str, str]) -> None:
-        cache: OrderedDict[str, tuple[bytes, str, str]] | None = getattr(self, "_audio_cache", None)
-        if cache is None:
-            cache = OrderedDict()
-            self._audio_cache = cache
-        cache[key] = value
-        cache.move_to_end(key)
-        while len(cache) > self._MAX_AUDIO_CACHE_SIZE:
-            cache.popitem(last=False)
-
-    @staticmethod
-    def _is_real_key(val: str | None) -> str:
-        cleaned = (val or "").strip()
-        if not cleaned or cleaned.startswith("your_"):
-            return ""
-        return cleaned
+    async def _request_elevenlabs_tts(
+        self,
+        eg_text: str,
+        el_key: str,
+        timeout_s: float,
+    ) -> tuple[bytes, str, str] | None:
+        """Synthesize Arabic MP3 audio in-memory using ElevenLabs TTS."""
+        el_voice = os.getenv("ELEVENLABS_VOICE_ID", "").strip() or "pNInz6obpgDQGcFmaJgB"
+        el_url = f"https://api.elevenlabs.io/v1/text-to-speech/{el_voice}"
+        el_headers = {
+            "xi-api-key": el_key,
+            "Content-Type": "application/json",
+            "Accept": "audio/mpeg",
+        }
+        el_payload = {
+            "text": eg_text,
+            "model_id": "eleven_multilingual_v2",
+            "voice_settings": {"stability": 0.35, "similarity_boost": 0.80, "style": 0.45},
+        }
+        client_timeout = httpx.Timeout(timeout_s, connect=min(5.0, timeout_s))
+        async with httpx.AsyncClient(timeout=client_timeout) as client:
+            el_resp = await client.post(el_url, headers=el_headers, json=el_payload)
+        if el_resp.status_code == 200 and el_resp.content:
+            return (el_resp.content, "audio/mpeg", "elevenlabs-tts")
+        return None
 
     async def _request_edge_tts_audio(self, spoken_text_ar: str) -> tuple[bytes, str, str] | bytes:
-        import edge_tts
-
+        """Synthesize Egyptian Arabic speech in-memory (Gemini TTS -> ElevenLabs -> Edge TTS)."""
         normalized = _normalize_egyptian_tts_text(spoken_text_ar)
-        cached = self._cache_get(normalized)
+        voice = self._resolve_tts_voice()
+        cache_key = f"{voice}::{normalized}"
+        cached = self._cache_get(cache_key)
         if cached is not None:
             return cached
 
-        timeout_s = self._resolve_timeout()
-        eg_map = [
-            (r"\bايه\b", "إِيه"),
-            (r"\bإيه\b", "إِيه"),
-            (r"\bده\b", "دَه"),
-            (r"\bدي\b", "دِي"),
-            (r"\bدول\b", "دُول"),
-            (r"\bاللي\b", "اللِّي"),
-            (r"\bمش\b", "مِش"),
-            (r"\bمفيش\b", "مَفِيش"),
-            (r"\bما فيش\b", "مَفِيش"),
-            (r"\bعشان\b", "عَشَان"),
-            (r"\bعلشان\b", "عَلَشَان"),
-            (r"\bدلوقتي\b", "دِلْوَقْتِي"),
-            (r"\bبقالك\b", "بَقَالَك"),
-            (r"\bبتحس\b", "بِتْحِسّ"),
-            (r"\bبييجي\b", "بِيِيجِي"),
-            (r"\bبيمشي\b", "بِيِمْشِي"),
-            (r"\bكويس\b", "كْوَيِّس"),
-            (r"\bمتقلقش\b", "مَتِقْلَقْش"),
-            (r"\bقولي\b", "قُولِّي"),
-            (r"\bلي\b", "لِيَّا"),
-            (r"\bليه\b", "لِيه"),
-            (r"\bزي\b", "زَيّ"),
-            (r"\bكده\b", "كِدَه"),
-            (r"\bبرضه\b", "بَرْضُه"),
-            (r"\bخالص\b", "خَالِص"),
-            (r"\bأوي\b", "قَوِي"),
-            (r"\bحاجة\b", "حَاجَة"),
-            (r"\bتعبان\b", "تَعْبَان"),
-            (r"\bأهلا\b", "أَهْلًا"),
-            (r"\bأهلاً\b", "أَهْلًا"),
-            (r"\bبيك\b", "بِيك"),
-            (r"\bيا غالي\b", "يَا غَالِي"),
-            (r"\bخد نفس\b", "خُد نَفَس"),
-            (r"\bواطمن\b", "وَاطَّمِّن"),
-            (r"\bشوية\b", "شْوَيَّة"),
-            (r"\bبتاع\b", "بِتَاع"),
-            (r"\bبتاعت\b", "بِتَاعِت"),
-            (r"\bإزيك\b", "إِزَّيَّك"),
-            (r"\bعامل\b", "عَامِل"),
-        ]
-        eg_text = normalized
-        for pat, rep in eg_map:
-            eg_text = re.sub(pat, rep, eg_text)
+        timeout_s = self._resolve_timeout("tts")
+        eg_text = _apply_egyptian_diacritics(normalized)
 
-        api_key = self._is_real_key(settings.GEMINI_API_KEY) or self._is_real_key(
-            os.getenv("GOOGLE_API_KEY")
-        )
-        tts_model = (settings.GEMINI_TTS_MODEL or "gemini-3.8-flash-lite-tts").strip()
-        if api_key:
+        gemini_key = self._resolve_gemini_tts_key()
+        if gemini_key:
             try:
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
-                prompt = (
-                    "Speak the following Arabic medical guidance in an authentic, natural Cairene Egyptian Arabic accent (لهجة مصرية قاهرية عامية طبيعية). "
-                    "CRITICAL PRONUNCIATION RULES: Do NOT use Modern Standard Arabic (Fusha) case endings or i rab; drop final vowels naturally as Egyptians speak; "
-                    "pronounce colloquial Qaf as a glottal stop where natural in Egyptian dialect, and keep a warm, calm, reassuring bedside doctor tone. "
-                    "Read the exact words verbatim without adding or removing anything:\n\n"
-                    f"{eg_text}"
-                )
-                payload = {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "responseModalities": ["AUDIO"],
-                        "speechConfig": {
-                            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Orus"}}
-                        },
-                    },
-                }
-                async with httpx.AsyncClient(timeout=timeout_s) as client:
-                    resp = await client.post(url, json=payload)
-                if resp.status_code == 200:
-                    data = resp.json()
-                    pcm = base64.b64decode(
-                        data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
-                    )
-                    wav_hdr = struct.pack(
-                        "<4sI4s4sIHHIIHH4sI",
-                        b"RIFF",
-                        36 + len(pcm),
-                        b"WAVE",
-                        b"fmt ",
-                        16,
-                        1,
-                        1,
-                        24000,
-                        48000,
-                        2,
-                        16,
-                        b"data",
-                        len(pcm),
-                    )
-                    wav_bytes = wav_hdr + pcm
-                    result = (wav_bytes, "audio/wav", "gemini-tts")
-                    self._cache_put(normalized, result)
-                    return result
+                gemini_res = await self._request_gemini_tts(eg_text, gemini_key, timeout_s)
+                if gemini_res is not None:
+                    self._cache_put(cache_key, gemini_res)
+                    return gemini_res
             except Exception as exc:
                 logger.warning("Gemini TTS fallback: %s", exc)
 
-        el_key = self._is_real_key(os.getenv("ELEVENLABS_API_KEY"))
+        el_key = self._resolve_elevenlabs_tts_key()
         if el_key:
             try:
-                el_voice = os.getenv("ELEVENLABS_VOICE_ID", "").strip() or "pNInz6obpgDQGcFmaJgB"
-                el_url = f"https://api.elevenlabs.io/v1/text-to-speech/{el_voice}"
-                el_headers = {
-                    "xi-api-key": el_key,
-                    "Content-Type": "application/json",
-                    "Accept": "audio/mpeg",
-                }
-                el_payload = {
-                    "text": eg_text,
-                    "model_id": "eleven_multilingual_v2",
-                    "voice_settings": {"stability": 0.35, "similarity_boost": 0.80, "style": 0.45},
-                }
-                async with httpx.AsyncClient(timeout=timeout_s) as client:
-                    el_resp = await client.post(el_url, headers=el_headers, json=el_payload)
-                if el_resp.status_code == 200 and el_resp.content:
-                    result = (el_resp.content, "audio/mpeg", "elevenlabs-tts")
-                    self._cache_put(normalized, result)
-                    return result
+                el_res = await self._request_elevenlabs_tts(eg_text, el_key, timeout_s)
+                if el_res is not None:
+                    self._cache_put(cache_key, el_res)
+                    return el_res
             except Exception as exc:
                 logger.warning("ElevenLabs TTS fallback: %s", exc)
 
-        voice = self._resolve_tts_voice()
-        parts = [c.strip() for c in re.split(r"(?<=[.!؟?\n])\s+", eg_text) if c.strip()] or [
-            eg_text
-        ]
+        import edge_tts
+
+        parts = split_tts_text_chunks(eg_text) or [eg_text]
 
         async def _synth_part(chunk_text: str) -> bytes:
             comm = edge_tts.Communicate(chunk_text, voice=voice, rate="-6%")
@@ -438,10 +716,15 @@ class VoiceAdapter:
                     buf.write(item["data"])
             return buf.getvalue()
 
-        audio_parts = await asyncio.gather(*(_synth_part(pt) for pt in parts))
+        audio_parts = await asyncio.wait_for(
+            asyncio.gather(*(_synth_part(pt) for pt in parts)),
+            timeout=timeout_s,
+        )
         mp3_bytes = b"".join(audio_parts)
+        if not mp3_bytes:
+            raise RuntimeError("Empty audio buffer returned by Edge TTS.")
         result = (mp3_bytes, "audio/mpeg", "edge-tts")
-        self._cache_put(normalized, result)
+        self._cache_put(cache_key, result)
         return result
 
     async def synthesize_speech(
@@ -451,10 +734,23 @@ class VoiceAdapter:
     ) -> SynthesisResult:
         """Synthesize Arabic speech in-memory with strict timeout and browser/text fallback."""
         start_t = time.perf_counter()
-        timeout_s = self._resolve_timeout()
+        timeout_s = self._resolve_timeout("tts")
         configured_provider = self._resolve_tts_provider()
         spoken_text_ar = ensure_spoken_disclaimer(text, include_disclaimer=include_disclaimer)
         default_provider = "edge-tts" if "edge" in configured_provider.lower() else configured_provider
+
+        if configured_provider.lower() in ("browser", "browser-only", "browser-fallback"):
+            elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 3)
+            return SynthesisResult(
+                success=False,
+                spoken_text_ar=spoken_text_ar,
+                audio_base64=None,
+                mime_type="audio/mpeg",
+                provider="browser-fallback",
+                fallback_to_text=True,
+                latency_ms=elapsed_ms,
+                error_reason_ar="يتم تشغيل النطق الصوتي عبر المتصفح مع عرض الإرشادات نصياً.",
+            )
 
         try:
             maybe_coro = self._request_edge_tts_audio(spoken_text_ar)

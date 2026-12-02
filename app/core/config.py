@@ -3,10 +3,66 @@
 from __future__ import annotations
 
 import json
+import os
 from typing import Any
 
 from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+_PLACEHOLDER_KEY_PREFIXES: tuple[str, ...] = (
+    "your_",
+    "changeme",
+    "replace_me",
+)
+
+DEFAULT_RATE_LIMIT_EXEMPT_PATHS: list[str] = [
+    "/health",
+    "/api/v1/health",
+    "/escalations/stream",
+    "/api/v1/escalations/stream",
+    "/docs",
+    "/openapi.json",
+    "/redoc",
+]
+
+DEFAULT_ALLOWED_VOICE_FORMATS: list[str] = [
+    "webm",
+    "wav",
+    "mp3",
+    "mp4",
+    "m4a",
+    "ogg",
+    "opus",
+    "flac",
+    "mpeg",
+    "mpga",
+]
+
+
+def _is_configured_secret(value: str | None) -> bool:
+    """Return True if an API key is non-empty and not an example placeholder."""
+    cleaned = (value or "").strip().strip('"').strip("'")
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    return not any(lowered.startswith(prefix) for prefix in _PLACEHOLDER_KEY_PREFIXES)
+
+
+def _parse_str_list(value: Any) -> list[str]:
+    """Support comma-separated strings or JSON arrays in environment variables."""
+    if isinstance(value, str):
+        stripped = value.strip()
+        if not stripped:
+            return []
+        if stripped.startswith("[") and stripped.endswith("]"):
+            try:
+                parsed = json.loads(stripped)
+                if isinstance(parsed, list):
+                    return [str(item).strip() for item in parsed if str(item).strip()]
+            except Exception:
+                pass
+        return [item.strip() for item in stripped.split(",") if item.strip()]
+    return value
 
 
 class Settings(BaseSettings):
@@ -51,6 +107,18 @@ class Settings(BaseSettings):
         default=60,
         description="Sliding window duration in seconds.",
     )
+    RATE_LIMIT_EXEMPT_PATHS: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_RATE_LIMIT_EXEMPT_PATHS),
+        description="URL path prefixes exempt from rate limiting (health, SSE stream, docs).",
+    )
+    RATE_LIMIT_DASHBOARD_REQUESTS: int = Field(
+        default=120,
+        description="Higher request quota per window for dashboard/monitoring endpoints.",
+    )
+    RATE_LIMIT_AUTH_REQUESTS: int = Field(
+        default=30,
+        description="Request quota per window for authentication endpoints if rate-limited.",
+    )
 
     # LLM & Agent Settings (Primary: Google Gemini, Secondary Fallback: SovereignEG)
     GEMINI_API_KEY: str = Field(
@@ -78,6 +146,24 @@ class Settings(BaseSettings):
         description="Default SovereignEG fallback model identifier.",
     )
 
+    # LangSmith Observability & LangGraph Tracing Settings
+    LANGCHAIN_TRACING_V2: bool = Field(
+        default=False,
+        description="Enable LangSmith v2 tracing for LangGraph & Gemini when API key is set.",
+    )
+    LANGCHAIN_API_KEY: str = Field(
+        default="",
+        description="LangSmith API key used by LangGraph/LangChain runtime tracing.",
+    )
+    LANGCHAIN_PROJECT: str = Field(
+        default="shefaguide-ai",
+        description="LangSmith project name for ShefaGuide AI traces.",
+    )
+    LANGCHAIN_ENDPOINT: str = Field(
+        default="https://api.smith.langchain.com",
+        description="LangSmith tracing endpoint URL.",
+    )
+
     # Vector Database (Qdrant) Settings
     QDRANT_URL: str = Field(
         default="http://localhost:6333",
@@ -92,6 +178,17 @@ class Settings(BaseSettings):
         default="", description="Shared secret token for X-Supervisor-Key header."
     )
 
+    # Authentication (JWT) & bootstrap admin account
+    JWT_SECRET_KEY: str = Field(
+        default="",
+        description="HS256 signing secret for access tokens. Required in production; when blank a "
+        "random per-process secret is used and supervisor routes stay on legacy key auth.",
+    )
+    JWT_EXPIRE_MINUTES: int = Field(default=1440, description="Access token lifetime (minutes).")
+    ADMIN_EMAIL: str = Field(default="", description="Bootstrap admin email (created on startup).")
+    ADMIN_PASSWORD: str = Field(default="", description="Bootstrap admin password (8-72 bytes).")
+    ADMIN_NAME: str = Field(default="Admin", description="Bootstrap admin display name.")
+
     # Audit Database (PostgreSQL) Settings
     DATABASE_URL: str = Field(
         default="postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5432/shefaguide_audit",
@@ -99,9 +196,17 @@ class Settings(BaseSettings):
     )
 
     # Voice Adapter (STT / TTS) Settings
+    STT_PROVIDER: str = Field(
+        default="groq-whisper",
+        description="Speech-to-Text provider identifier.",
+    )
     GROQ_API_KEY: str = Field(
         default="",
         description="Groq API key for Whisper STT audio transcription.",
+    )
+    STT_API_KEY: str = Field(
+        default="",
+        description="Optional override API key for STT; falls back to GROQ_API_KEY.",
     )
     GROQ_STT_MODEL: str = Field(
         default="whisper-large-v3",
@@ -111,9 +216,29 @@ class Settings(BaseSettings):
         default="https://api.groq.com/openai/v1/audio/transcriptions",
         description="Groq Whisper STT transcription endpoint URL.",
     )
+    GROQ_STT_PROMPT: str = Field(
+        default="",
+        description="Optional Whisper context prompt for Egyptian Arabic clinical terms.",
+    )
     VOICE_TIMEOUT_SECONDS: float = Field(
         default=2.5,
-        description="Strict upper-bound timeout in seconds for STT and TTS voice operations.",
+        description="Legacy/baseline voice timeout in seconds (overridden by STT/TTS timeouts when 2.5).",
+    )
+    VOICE_STT_TIMEOUT_SECONDS: float = Field(
+        default=15.0,
+        description="Timeout in seconds for Speech-to-Text audio transcription requests.",
+    )
+    VOICE_TTS_TIMEOUT_SECONDS: float = Field(
+        default=15.0,
+        description="Timeout in seconds for Text-to-Speech audio synthesis requests.",
+    )
+    VOICE_MAX_AUDIO_BYTES: int = Field(
+        default=25 * 1024 * 1024,
+        description="Maximum allowed in-memory audio payload size in bytes (25 MB).",
+    )
+    VOICE_ALLOWED_FORMATS: list[str] = Field(
+        default_factory=lambda: list(DEFAULT_ALLOWED_VOICE_FORMATS),
+        description="Supported audio file extensions for STT transcription.",
     )
     TTS_PROVIDER: str = Field(
         default="edge-or-browser-fallback",
@@ -123,20 +248,32 @@ class Settings(BaseSettings):
         default="ar-EG-SalmaNeural",
         description="Default Arabic neural voice identifier for Edge TTS.",
     )
+    TTS_API_KEY: str = Field(
+        default="",
+        description="Optional TTS API key (falls back to GROQ_API_KEY for Groq TTS).",
+    )
+    TTS_API_URL: str = Field(
+        default="",
+        description="Optional TTS HTTP synthesis endpoint URL (e.g. Groq/OpenAI /audio/speech).",
+    )
+    TTS_MODEL: str = Field(
+        default="playai-tts-arabic",
+        description="TTS model identifier for API-based speech synthesis.",
+    )
+    TTS_RESPONSE_FORMAT: str = Field(
+        default="wav",
+        description="Desired output audio format for TTS synthesis (wav or mp3).",
+    )
+    TTS_CHUNK_MAX_CHARS: int = Field(
+        default=350,
+        description="Maximum characters per TTS synthesis chunk to avoid clipping.",
+    )
 
-    @field_validator("CORS_ORIGINS", mode="before")
+    @field_validator("CORS_ORIGINS", "RATE_LIMIT_EXEMPT_PATHS", "VOICE_ALLOWED_FORMATS", mode="before")
     @classmethod
-    def assemble_cors_origins(cls, value: Any) -> list[str]:
+    def assemble_string_lists(cls, value: Any) -> list[str]:
         """Support comma-separated strings or JSON arrays in environment variables."""
-        if isinstance(value, str):
-            value = value.strip()
-            if value.startswith("[") and value.endswith("]"):
-                try:
-                    return json.loads(value)
-                except Exception:
-                    pass
-            return [orig.strip() for orig in value.split(",") if orig.strip()]
-        return value
+        return _parse_str_list(value)
 
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -146,7 +283,49 @@ class Settings(BaseSettings):
     )
 
 
+def configure_langsmith_tracing(
+    app_settings: Settings | None = None,
+    *,
+    force: bool = False,
+) -> bool:
+    """Sync LangSmith/LangChain tracing variables into os.environ for LangGraph monitoring.
+
+    Tracing is activated only when `LANGCHAIN_TRACING_V2` is enabled AND a non-placeholder
+    `LANGCHAIN_API_KEY` is present, preventing noisy 401 errors in offline/CI runs.
+    """
+    cfg = app_settings or settings
+    api_key = (cfg.LANGCHAIN_API_KEY or "").strip().strip('"').strip("'")
+    tracing_enabled = bool(cfg.LANGCHAIN_TRACING_V2) and _is_configured_secret(api_key)
+
+    if tracing_enabled:
+        project = (cfg.LANGCHAIN_PROJECT or "shefaguide-ai").strip() or "shefaguide-ai"
+        endpoint = (cfg.LANGCHAIN_ENDPOINT or "https://api.smith.langchain.com").strip()
+        env_updates = {
+            "LANGCHAIN_TRACING_V2": "true",
+            "LANGCHAIN_API_KEY": api_key,
+            "LANGCHAIN_PROJECT": project,
+            "LANGCHAIN_ENDPOINT": endpoint,
+            "LANGSMITH_TRACING": "true",
+            "LANGSMITH_API_KEY": api_key,
+            "LANGSMITH_PROJECT": project,
+            "LANGSMITH_ENDPOINT": endpoint,
+        }
+        for key, val in env_updates.items():
+            if force or not os.environ.get(key):
+                os.environ[key] = val
+        return True
+
+    if force or "LANGCHAIN_TRACING_V2" not in os.environ:
+        os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    if force or "LANGSMITH_TRACING" not in os.environ:
+        os.environ["LANGSMITH_TRACING"] = "false"
+    return False
+
+
+configure_langsmith = configure_langsmith_tracing
+
 settings = Settings()
+LANGSMITH_ENABLED: bool = configure_langsmith_tracing(settings)
 
 # Direct module-level exports for convenience
 APP_NAME = settings.APP_NAME
@@ -157,19 +336,38 @@ CORS_ORIGINS = settings.CORS_ORIGINS
 RATE_LIMIT = settings.RATE_LIMIT
 RATE_LIMIT_REQUESTS = settings.RATE_LIMIT_REQUESTS
 RATE_LIMIT_WINDOW_SECONDS = settings.RATE_LIMIT_WINDOW_SECONDS
+RATE_LIMIT_EXEMPT_PATHS = settings.RATE_LIMIT_EXEMPT_PATHS
+RATE_LIMIT_DASHBOARD_REQUESTS = settings.RATE_LIMIT_DASHBOARD_REQUESTS
+RATE_LIMIT_AUTH_REQUESTS = settings.RATE_LIMIT_AUTH_REQUESTS
 GEMINI_API_KEY = settings.GEMINI_API_KEY
 GEMINI_MODEL = settings.GEMINI_MODEL
 GEMINI_TTS_MODEL = settings.GEMINI_TTS_MODEL
 SOVEREIGNEG_API_KEY = settings.SOVEREIGNEG_API_KEY
 SOVEREIGNEG_BASE_URL = settings.SOVEREIGNEG_BASE_URL
 SOVEREIGNEG_MODEL = settings.SOVEREIGNEG_MODEL
+LANGCHAIN_TRACING_V2 = settings.LANGCHAIN_TRACING_V2
+LANGCHAIN_API_KEY = settings.LANGCHAIN_API_KEY
+LANGCHAIN_PROJECT = settings.LANGCHAIN_PROJECT
+LANGCHAIN_ENDPOINT = settings.LANGCHAIN_ENDPOINT
 QDRANT_URL = settings.QDRANT_URL
 QDRANT_COLLECTION = settings.QDRANT_COLLECTION
 SUPERVISOR_API_KEY = settings.SUPERVISOR_API_KEY
 DATABASE_URL = settings.DATABASE_URL
+STT_PROVIDER = settings.STT_PROVIDER
 GROQ_API_KEY = settings.GROQ_API_KEY
+STT_API_KEY = settings.STT_API_KEY
 GROQ_STT_MODEL = settings.GROQ_STT_MODEL
 GROQ_API_URL = settings.GROQ_API_URL
+GROQ_STT_PROMPT = settings.GROQ_STT_PROMPT
 VOICE_TIMEOUT_SECONDS = settings.VOICE_TIMEOUT_SECONDS
+VOICE_STT_TIMEOUT_SECONDS = settings.VOICE_STT_TIMEOUT_SECONDS
+VOICE_TTS_TIMEOUT_SECONDS = settings.VOICE_TTS_TIMEOUT_SECONDS
+VOICE_MAX_AUDIO_BYTES = settings.VOICE_MAX_AUDIO_BYTES
+VOICE_ALLOWED_FORMATS = settings.VOICE_ALLOWED_FORMATS
 TTS_PROVIDER = settings.TTS_PROVIDER
 TTS_VOICE = settings.TTS_VOICE
+TTS_API_KEY = settings.TTS_API_KEY
+TTS_API_URL = settings.TTS_API_URL
+TTS_MODEL = settings.TTS_MODEL
+TTS_RESPONSE_FORMAT = settings.TTS_RESPONSE_FORMAT
+TTS_CHUNK_MAX_CHARS = settings.TTS_CHUNK_MAX_CHARS
