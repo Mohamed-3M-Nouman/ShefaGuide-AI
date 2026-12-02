@@ -17,7 +17,10 @@ from app.agent.session_store import (
     MAX_CLARIFICATION_TURNS,
     TURN_SEPARATOR,
     format_conversation_context,
+    format_patient_profile_context,
+    get_chat_history,
     get_previously_asked_questions,
+    sanitize_patient_profile,
     session_store,
 )
 from app.agent.state import TriageState
@@ -201,7 +204,15 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
         and is_casual_greeting_or_chitchat(current_turn_scrubbed)
     )
     conversation_context = format_conversation_context(prior_session)
+    chat_history = get_chat_history(prior_session)
     previously_asked = get_previously_asked_questions(prior_session)
+    raw_profile = state.get("patient_profile") or (
+        prior_session.patient_profile if prior_session is not None else None
+    )
+    clean_profile = sanitize_patient_profile(raw_profile)
+    profile_ctx = format_patient_profile_context(clean_profile)
+    if profile_ctx:
+        conversation_context = f"بيانات المريض: {profile_ctx}\n{conversation_context}".strip()
 
     if is_greeting:
         prior_history = list(prior_session.scrubbed_history) if prior_session is not None else []
@@ -209,7 +220,9 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
             list(prior_session.cumulative_negated_red_flags) if prior_session is not None else []
         )
         scrubbed_input = current_turn_scrubbed
-        clarification_count = prior_session.clarification_count if prior_session is not None else state_count
+        clarification_count = (
+            prior_session.clarification_count if prior_session is not None else state_count
+        )
         conversation_history = list(prior_history)
     elif prior_session is not None and (
         not validation.rejection_flag or current_has_red_flag or prior_has_red_flag
@@ -224,6 +237,8 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
         clarification_count = state_count
         conversation_history = [current_turn_scrubbed]
 
+    turn_count = len(prior_session.conversation_turns) if prior_session is not None else 0
+    is_first_turn = turn_count == 0
     max_reached = clarification_count >= MAX_CLARIFICATION_TURNS
 
     # Red flags on the combined multi-turn picture
@@ -239,7 +254,11 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     base_update: TriageState = {
         "scrubbed_input": scrubbed_input,
         "current_turn_scrubbed": current_turn_scrubbed,
+        "patient_profile": clean_profile,
+        "turn_count": turn_count,
+        "is_first_turn": is_first_turn,
         "is_greeting_turn": is_greeting,
+        "chat_history": chat_history,
         "conversation_history": conversation_history,
         "conversation_context": conversation_context,
         "previously_asked_questions": previously_asked,
@@ -510,7 +529,10 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
     """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/thanks without burning turns."""
     session_id = state.get("session_id", "fallback-session")
     current_turn = state.get("current_turn_scrubbed") or state.get("scrubbed_input", "")
+    turn_count = int(state.get("turn_count", 0) or 0)
     specialty, questions, rationale_ar = build_greeting_response_fields(current_turn)
+    if turn_count > 0:
+        rationale_ar = "أهلاً بيك مرة تانية! إحنا مكملين متابعة حالتك، تحب تضيف أي تفاصيل جديدة عن الأعراض اللي اتكلمنا عنها؟"
     citations = [get_default_citation("NHS-SYS-005")]
     final_urgency = UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
 
@@ -611,13 +633,65 @@ def set_clinical_assessor_hook(hook: ClinicalAssessorHook | None) -> None:
     _clinical_assessor_hook = hook or _default_clinical_assessor
 
 
+def _invoke_dual_llm_pipeline(
+    state: TriageState,
+) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str] | None:
+    """Integration point for Person 2 (MedGemma - Verifier) when available."""
+    try:
+        mg_mod = importlib.import_module("app.agent.medgemma")
+        vf_mod = importlib.import_module("app.agent.verifier")
+    except ImportError:
+        return None
+    mg_fn = getattr(mg_mod, "analyze_with_medgemma", None) or getattr(mg_mod, "run_medgemma", None)
+    vf_fn = getattr(vf_mod, "verify_with_gemini", None) or getattr(vf_mod, "run_verifier", None)
+    if not callable(mg_fn) or not callable(vf_fn):
+        return None
+    try:
+        mg_out = mg_fn(
+            symptoms=state.get("scrubbed_input", ""),
+            patient_profile=state.get("patient_profile"),
+            conversation_context=state.get("conversation_context", ""),
+            citations=state.get("retrieved_citations", []),
+        )
+        vf_out = vf_fn(
+            medgemma_output=mg_out,
+            citations=state.get("retrieved_citations", []),
+            patient_profile=state.get("patient_profile"),
+        )
+        if not isinstance(vf_out, dict):
+            return None
+        cat_raw = str(
+            vf_out.get(
+                "symptom_category", state.get("primary_category", SymptomCategory.UNKNOWN.value)
+            )
+        )
+        cat = (
+            SymptomCategory(cat_raw)
+            if cat_raw in {c.value for c in SymptomCategory}
+            else SymptomCategory.UNKNOWN
+        )
+        spec = str(vf_out.get("recommended_specialty") or "باطنة عامة")
+        urg = UrgencyLevel(int(vf_out.get("urgency_level", 1)))
+        qs = [str(q) for q in vf_out.get("clarifying_questions", []) if str(q).strip()]
+        rat = str(vf_out.get("rationale_ar") or "")
+        return cat, spec, urg, list(state.get("retrieved_citations", [])), qs, rat
+    except Exception as exc:
+        logger.warning("Dual-LLM hook fallback triggered: %s", exc)
+        return None
+
+
 def clinical_assessment_node(state: TriageState) -> TriageState:
     """Node 5: Assess non-emergency presentation and enforce the Supremacy Rule `max(rule, llm)`."""
     session_id = state.get("session_id", "fallback-session")
     rule_urgency = state.get("rule_urgency", UrgencyLevel.ROUTINE_SPECIALIST)
 
+    dual_res = (
+        _invoke_dual_llm_pipeline(state)
+        if _clinical_assessor_hook is _default_clinical_assessor
+        else None
+    )
     category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-        _clinical_assessor_hook(state)
+        dual_res if dual_res is not None else _clinical_assessor_hook(state)
     )
 
     # Enforce Supremacy Rule: deterministic rule urgency can never be downgraded by LLM urgency
@@ -790,6 +864,7 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             symptom_category=response.symptom_category.value,
             assistant_rationale=response.rationale_ar,
             asked_questions=response.clarifying_questions,
+            patient_profile=final_state.get("patient_profile"),
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning("Session persistence skipped: %s", exc)
@@ -797,10 +872,20 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
 
 def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
     """Execute the compiled LangGraph state machine and return the full final `TriageState`."""
+    raw_prof = (
+        request.patient_profile
+        if isinstance(request.patient_profile, dict)
+        else (
+            request.patient_profile.model_dump()
+            if hasattr(request.patient_profile, "model_dump")
+            else None
+        )
+    )
     initial_state: TriageState = {
         "session_id": request.session_id,
         "raw_input": request.user_input,
         "input_mode": request.input_mode,
+        "patient_profile": raw_prof,
     }
     started = time.perf_counter()
     result: TriageState = triage_graph.invoke(initial_state)

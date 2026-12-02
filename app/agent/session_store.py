@@ -41,6 +41,8 @@ class SessionRecord:
     last_latency_ms: float = 0.0
     recommended_specialty: str | None = None
     symptom_category: str | None = None
+    turn_count: int = 0
+    patient_profile: dict[str, Any] | None = None
     updated_at: float = 0.0
 
 
@@ -78,6 +80,7 @@ def _copy_record(record: SessionRecord) -> SessionRecord:
         cumulative_negated_red_flags=list(record.cumulative_negated_red_flags),
         last_retrieved_doc_ids=list(record.last_retrieved_doc_ids),
         last_red_flags_detected=list(record.last_red_flags_detected),
+        patient_profile=dict(record.patient_profile) if record.patient_profile else None,
     )
 
 
@@ -98,6 +101,53 @@ def format_conversation_context(record: SessionRecord | None) -> str:
             if rat:
                 lines.append(f"جولة {idx} - رد المساعد: {rat[:180]}")
     return "\n".join(lines)
+
+
+def sanitize_patient_profile(profile: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not profile or not isinstance(profile, dict):
+        return None
+    clean: dict[str, Any] = {}
+    if profile.get("age") is not None:
+        try:
+            clean["age"] = int(profile["age"])
+        except (TypeError, ValueError):
+            pass
+    if profile.get("gender"):
+        clean["gender"] = _guard_scrubbed(str(profile["gender"]))
+    for k in ("chronic_conditions", "allergies"):
+        vals = profile.get(k)
+        if isinstance(vals, list):
+            clean[k] = [_guard_scrubbed(str(v)) for v in vals if str(v).strip()]
+    return clean or None
+
+
+def format_patient_profile_context(profile: dict[str, Any] | None) -> str:
+    c = sanitize_patient_profile(profile)
+    if not c:
+        return ""
+    out: list[str] = []
+    if "age" in c:
+        out.append(f"السن: {c['age']} سنة")
+    if "gender" in c:
+        out.append(f"النوع: {c['gender']}")
+    if c.get("chronic_conditions"):
+        out.append(f"أمراض مزمنة: {'، '.join(c['chronic_conditions'])}")
+    if c.get("allergies"):
+        out.append(f"حساسية: {'، '.join(c['allergies'])}")
+    return " | ".join(out)
+
+
+def get_chat_history(record: SessionRecord | None) -> list[dict[str, Any]]:
+    if record is None:
+        return []
+    return [
+        {
+            "user": str(t.get("user", "")),
+            "assistant_rationale": str(t.get("assistant_rationale", "")),
+            "asked_questions": list(t.get("asked_questions", [])),
+        }
+        for t in record.conversation_turns
+    ]
 
 
 def get_previously_asked_questions(record: SessionRecord | None) -> list[str]:
@@ -164,6 +214,7 @@ class EphemeralSessionStore:
         symptom_category: str | None = None,
         assistant_rationale: str | None = None,
         asked_questions: Iterable[str] | None = None,
+        patient_profile: dict[str, Any] | None = None,
     ) -> SessionRecord:
         """Append a scrubbed turn (creating the session on first use) and return a copy of the record.
 
@@ -217,6 +268,10 @@ class EphemeralSessionStore:
                 record.recommended_specialty = _guard_scrubbed(recommended_specialty)
             if symptom_category is not None:
                 record.symptom_category = symptom_category
+            clean_prof = sanitize_patient_profile(patient_profile)
+            if clean_prof:
+                record.patient_profile = {**(record.patient_profile or {}), **clean_prof}
+            record.turn_count = len(record.conversation_turns)
             record.last_latency_ms = round(float(latency_ms), 2)
             record.updated_at = now
 
@@ -261,6 +316,9 @@ __all__ = [
     "EphemeralSessionStore",
     "SessionRecord",
     "format_conversation_context",
+    "format_patient_profile_context",
+    "get_chat_history",
     "get_previously_asked_questions",
+    "sanitize_patient_profile",
     "session_store",
 ]

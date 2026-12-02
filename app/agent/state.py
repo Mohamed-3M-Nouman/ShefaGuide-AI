@@ -18,6 +18,12 @@ class TriageState(TypedDict, total=False):
     session_id: str
     raw_input: str
     input_mode: Literal["text", "voice"]
+    patient_profile: dict[str, Any] | None
+    turn_count: int
+    is_first_turn: bool
+    chat_history: list[dict[str, Any]]
+    medgemma_assessment: dict[str, Any] | None
+    verified_output: dict[str, Any] | None
     scrubbed_input: str
     current_turn_scrubbed: str
     is_greeting_turn: bool

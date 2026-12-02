@@ -375,6 +375,19 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         recommended_specialty_ar="طوارئ المستشفى والجلدية والعناية المركزة فوراً",
         linked_doc_ids=("NHS-SYS-004", "NHS-SYS-017"),
     ),
+    RedFlagRule(
+        rule_id="RF-EMERG-GENERAL-01",
+        category=SymptomCategory.CARDIOPULMONARY,
+        canonical_name_ar="علامة خطورة حادة تستوجب الطوارئ فوراً",
+        pattern=_compile_norm(
+            r"((?:الم|وجع)\s+(?:شديد|جامد|رهيب|فجاه)\s+(?:في|ب)\s+(?:الصدر|صدري)|"
+            r"ضيق\s+(?:شديد\s+)?(?:في\s+|ب)التنفس|مش\s+قادر\s+(?:اخد\s+نفسي|اتنفس)|"
+            r"(?:اغمي|هيغمي)\s+عليا|فقدت\s+(?:الوعي|وعيي)|"
+            r"نزيف\s+(?:شديد|حاد|كتير)|ترجيع\s+دم|بكح\s+دم)"
+        ),
+        recommended_specialty_ar="طوارئ المستشفى والعناية المركزة فوراً",
+        linked_doc_ids=("NHS-CARDIO-001", "NHS-CARDIO-002"),
+    ),
 )
 
 RED_FLAG_RULES: tuple[RedFlagRule, ...] = CORE_RED_FLAG_RULES + _load_slang_red_flag_rules()
@@ -417,9 +430,7 @@ def is_negated_match(normalized_text: str, start_idx: int) -> bool:
         return True
     # Check `"مفيش X ولا ..."` where punctuation or extra words precede `ولا`
     if re.search(
-        _compile_norm(
-            rf"(?:^|\s)(?:و)?{_NEGATION_BASE}(?:\s+\S+){{1,5}}\s+ولا[,،\s]*$"
-        ),
+        _compile_norm(rf"(?:^|\s)(?:و)?{_NEGATION_BASE}(?:\s+\S+){{1,5}}\s+ولا[,،\s]*$"),
         padded,
     ):
         return True
