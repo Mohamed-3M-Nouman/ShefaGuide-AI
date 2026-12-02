@@ -1,0 +1,836 @@
+"""Synchronous Gemini Clinical Verification & Ethical Guardrail Layer for ShefaGuide AI."""
+
+from __future__ import annotations
+
+import json
+import logging
+import math
+import os
+import re
+import time
+from threading import RLock
+from typing import Any, TypeVar
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+
+from app.agent.medgemma import MedGemmaAnalysis, sanitize_patient_profile
+from app.core.config import settings
+from app.safety.pii_scrubber import REDACTED_TOKEN, scrub_pii
+from app.safety.red_flags import apply_supremacy_rule, normalize_arabic
+from app.schemas.triage import (
+    FORBIDDEN_DIAGNOSIS_PATTERNS,
+    FORBIDDEN_MEDICATION_PATTERNS,
+    SourceCitation,
+    SymptomCategory,
+    UrgencyLevel,
+)
+
+try:
+    from dotenv import load_dotenv
+
+    load_dotenv(override=False)
+except ImportError:  # pragma: no cover
+    pass
+
+logger = logging.getLogger("shefaguide.agent.verifier")
+
+EMERGENCY_SPECIALTY_LOCK_AR: str = (
+    "الطوارئ الفورية — اتصل بـ 123 أو توجه لأقرب مستشفى طوارئ فوراً"
+)
+DEFAULT_VERIFIER_TIMEOUT_SECONDS: float = 4.0
+
+_MIN_TIMEOUT_SECONDS: float = 0.5
+_MAX_TIMEOUT_SECONDS: float = 30.0
+_PLACEHOLDER_PREFIXES: tuple[str, ...] = ("your_", "your-", "<your", "placeholder", "changeme")
+_PLACEHOLDER_EXACT: frozenset[str] = frozenset({"none", "null", "placeholder", "changeme", ""})
+
+_URGENCY_NAME_MAP: dict[str, UrgencyLevel] = {
+    "1": UrgencyLevel.ROUTINE_SPECIALIST,
+    "ROUTINE": UrgencyLevel.ROUTINE_SPECIALIST,
+    "ROUTINE_1": UrgencyLevel.ROUTINE_SPECIALIST,
+    "ROUTINE_SPECIALIST": UrgencyLevel.ROUTINE_SPECIALIST,
+    "LEVEL_1": UrgencyLevel.ROUTINE_SPECIALIST,
+    "URGENCY_1": UrgencyLevel.ROUTINE_SPECIALIST,
+    "2": UrgencyLevel.URGENT_SPECIALIST,
+    "URGENT": UrgencyLevel.URGENT_SPECIALIST,
+    "URGENT_2": UrgencyLevel.URGENT_SPECIALIST,
+    "URGENT_SPECIALIST": UrgencyLevel.URGENT_SPECIALIST,
+    "LEVEL_2": UrgencyLevel.URGENT_SPECIALIST,
+    "URGENCY_2": UrgencyLevel.URGENT_SPECIALIST,
+    "3": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "URGENT_3": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "AMBIGUOUS": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "AMBIGUOUS_SEE_DOCTOR": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "SEE_DOCTOR": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "LEVEL_3": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "URGENCY_3": UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+    "4": UrgencyLevel.EMERGENCY_ESCALATION,
+    "EMERGENCY": UrgencyLevel.EMERGENCY_ESCALATION,
+    "EMERGENCY_4": UrgencyLevel.EMERGENCY_ESCALATION,
+    "EMERGENCY_ESCALATION": UrgencyLevel.EMERGENCY_ESCALATION,
+    "CRITICAL": UrgencyLevel.EMERGENCY_ESCALATION,
+    "LEVEL_4": UrgencyLevel.EMERGENCY_ESCALATION,
+    "URGENCY_4": UrgencyLevel.EMERGENCY_ESCALATION,
+}
+
+_CATEGORY_MAP: dict[str, SymptomCategory] = {
+    **{category.value: category for category in SymptomCategory},
+    **{category.name.lower(): category for category in SymptomCategory},
+}
+
+# Extra normalized Arabic/English patterns beyond app.schemas.triage base regexes.
+_EXTRA_DIAGNOSIS_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:انت|انتي)\s+(?:مصاب|مصابه)\s+ب"),
+    re.compile(r"تشخيص(?:ك|ي|نا|\s+الحاله)?\s+(?:هو|النهايي|الاكيد|الموكد)"),
+    re.compile(r"(?:التشخيص\s+(?:هو|النهايي|الاكيد)|تم\s+تشخيص(?:ك|ه|ها|كم)?\s+ب)"),
+    re.compile(
+        r"(?:من\s+الموكد|بكل\s+تاكيد|قطعا)\s+"
+        r"(?:اصابتك|انك\s+مصاب|عندك\s+(?:مرض|التهاب|جلطه|سكته))"
+    ),
+    re.compile(r"\b(?:diagnosis\s+is|diagnosed\s+with)\b", re.IGNORECASE),
+)
+
+_EXTRA_MEDICATION_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(
+        r"\b\d+\s*(?:ملجم|مجم|جم|جرام|مل|قرص|اقراص|كبسوله|كبسولات|حبايه|حبايات|mg|ml|mcg|g)\b",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"(?:قرص|كبسوله|معلقه|حبايه|برشامه)\s+كل\s+\d*\s*(?:ساعات|ساعه|يوم|ايام)"
+    ),
+    re.compile(
+        r"(?:^|\s)(?:خد|خدي|اخد|تاخد|تاخدي|تناول|استخدم|اشرب|استعمل)\s+"
+        r"(?:دواء|علاج|مضاد\s+حيوي|مسكن|برشام|اقراص|كبسولات|حقن|حقنه|شراب)"
+    ),
+    re.compile(
+        r"(?:بنادول|سيتال|ابيمول|نوفالدول|اسبرين|فلوموكس|زيثروماكس|كونكور|ادول|باسكوبان|"
+        r"موتيليوم|نيكسيوم|تلفاست|كلاريتين|زيرتك|بروفينال|كيتوفان|ديكلوفين|ميترونيدازول|"
+        r"هاي\s*بيوتك|ميجاموكس|كيورام|سيبتازول|ستربسلز|اوتريفين|بريدنيزولون|ديكساميثازون|"
+        r"سالبوتامول|فنتولين|اموكسيكلاف|"
+        r"\baspirin\b|\badol\b|\bcetal\b|\bnovaldol\b|\bconcor\b|\bbuscopan\b|"
+        r"\bmotilium\b|\bnexium\b|\btelfast\b|\bzyrtec\b|\bclaritine\b|\bhibiotic\b|"
+        r"\bmegamox\b|\bcuram\b|\bventolin\b|\botrivin\b|\bzithromax\b)",
+        re.IGNORECASE,
+    ),
+)
+
+_QUESTION_TRAILING_PUNCT: str = "?؟.،! \t\r\n"
+
+_LLM_CACHE_LOCK = RLock()
+_CACHED_GEMINI_SIG: tuple[str, str, float] | None = None
+_CACHED_GEMINI_LLM: Any | None = None
+_CACHED_SOVEREIGNEG_SIG: tuple[str, str, str, float] | None = None
+_CACHED_SOVEREIGNEG_LLM: Any | None = None
+
+_RawModelT = TypeVar("_RawModelT", bound=BaseModel)
+
+
+def _is_placeholder(value: str) -> bool:
+    cleaned = value.strip().lower()
+    if cleaned in _PLACEHOLDER_EXACT:
+        return True
+    return any(cleaned.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES)
+
+
+def get_verifier_timeout() -> float:
+    """Read `VERIFIER_TIMEOUT` from environment and clamp strictly within `[0.5, 30.0]`."""
+    raw_value = os.getenv("VERIFIER_TIMEOUT")
+    if raw_value is None or not raw_value.strip():
+        return DEFAULT_VERIFIER_TIMEOUT_SECONDS
+    try:
+        parsed = float(raw_value.strip())
+    except ValueError:
+        return DEFAULT_VERIFIER_TIMEOUT_SECONDS
+    if not math.isfinite(parsed):
+        return DEFAULT_VERIFIER_TIMEOUT_SECONDS
+    return max(_MIN_TIMEOUT_SECONDS, min(_MAX_TIMEOUT_SECONDS, parsed))
+
+
+def _clean_str_list(value: Any, *, max_items: int | None = None) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        items = [value]
+    elif isinstance(value, (list, tuple)):
+        items = list(value)
+    else:
+        return []
+
+    cleaned: list[str] = []
+    for item in items:
+        if not isinstance(item, str):
+            continue
+        text = item.strip()
+        if text:
+            cleaned.append(text)
+    if max_items is not None:
+        return cleaned[:max_items]
+    return cleaned
+
+
+class _RawVerifierLLMOutput(BaseModel):
+    """Structured output contract expected from the Gemini/SovereignEG verifier LLM."""
+
+    model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
+
+    verified_urgency: UrgencyLevel
+    symptom_category: SymptomCategory = Field(default=SymptomCategory.UNKNOWN)
+    red_flag_suspected: bool = False
+    recommended_specialty_ar: str = Field(..., min_length=2)
+    rationale_ar: str = Field(..., min_length=5)
+    clarifying_questions: list[str] = Field(default_factory=list, max_length=3)
+    selected_doc_ids: list[str] = Field(default_factory=list)
+    rag_grounded: bool = True
+    verification_notes_internal: str = Field(default="")
+
+    @field_validator("verified_urgency", mode="before")
+    @classmethod
+    def coerce_verified_urgency(cls, value: Any) -> UrgencyLevel:
+        if isinstance(value, UrgencyLevel):
+            return value
+        if isinstance(value, bool):
+            raise ValueError("verified_urgency cannot be a boolean.")
+        if isinstance(value, int) and value in (1, 2, 3, 4):
+            return UrgencyLevel(value)
+        if (
+            isinstance(value, float)
+            and math.isfinite(value)
+            and value.is_integer()
+            and int(value) in (1, 2, 3, 4)
+        ):
+            return UrgencyLevel(int(value))
+        if isinstance(value, str):
+            token = value.strip().upper().replace("-", "_").replace(" ", "_")
+            if token in _URGENCY_NAME_MAP:
+                return _URGENCY_NAME_MAP[token]
+        raise ValueError(f"Unsupported verified_urgency value: {value!r}")
+
+    @field_validator("symptom_category", mode="before")
+    @classmethod
+    def coerce_symptom_category(cls, value: Any) -> SymptomCategory:
+        if isinstance(value, SymptomCategory):
+            return value
+        if isinstance(value, str):
+            token = value.strip().lower().replace("-", "_").replace(" ", "_")
+            if token in _CATEGORY_MAP:
+                return _CATEGORY_MAP[token]
+        return SymptomCategory.UNKNOWN
+
+    @field_validator("clarifying_questions", mode="before")
+    @classmethod
+    def clean_clarifying_questions(cls, value: Any) -> list[str]:
+        return _clean_str_list(value, max_items=3)
+
+    @field_validator("selected_doc_ids", mode="before")
+    @classmethod
+    def clean_selected_doc_ids(cls, value: Any) -> list[str]:
+        return _clean_str_list(value)
+
+    @field_validator("verification_notes_internal", mode="before")
+    @classmethod
+    def clean_verification_notes(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return str(value)
+
+
+class VerifiedTriageOutput(_RawVerifierLLMOutput):
+    """Audited and sanitized verifier output ready for TriageState integration."""
+
+    verification_passed: bool = True
+    filtered_violations: list[str] = Field(default_factory=list)
+    used_medgemma: bool = False
+    verifier_provider: str = "gemini"
+    latency_ms: float = 0.0
+
+
+def _append_violation(violations: list[str], tag: str) -> None:
+    if tag not in violations:
+        violations.append(tag)
+
+
+def _has_forbidden_diagnosis(text: str) -> bool:
+    if not text:
+        return False
+    if any(pattern.search(text) for pattern in FORBIDDEN_DIAGNOSIS_PATTERNS):
+        return True
+    normalized = normalize_arabic(text)
+    return any(pattern.search(normalized) for pattern in _EXTRA_DIAGNOSIS_PATTERNS)
+
+
+def _has_forbidden_medication(text: str) -> bool:
+    if not text:
+        return False
+    if any(pattern.search(text) for pattern in FORBIDDEN_MEDICATION_PATTERNS):
+        return True
+    normalized = normalize_arabic(text)
+    return any(pattern.search(normalized) for pattern in _EXTRA_MEDICATION_PATTERNS)
+
+
+def _normalize_question_key(question: str) -> str:
+    return normalize_arabic(question or "").rstrip(_QUESTION_TRAILING_PUNCT).strip().lower()
+
+
+def _safe_egyptian_rationale(
+    urgency: UrgencyLevel,
+    recommended_specialty_ar: str,
+) -> str:
+    if urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+        return (
+            "سلامتك ألف سلامة! الأعراض اللي بتوصفها فيها علامات خطر تستدعي تقييم طبي عاجل جداً "
+            "في الطوارئ. من فضلك اتصل بالإسعاف (123) فوراً أو توجه لأقرب مستشفى طوارئ دلوقتي "
+            "للاطمئنان على صحتك."
+        )
+    safe_specialty = (recommended_specialty_ar or "طبيب مختص").strip()
+    return (
+        f"ألف سلامة عليك! عشان نطمن على صحتك بشكل دقيق، الأفضل تحجز كشف مع {safe_specialty} "
+        "لتقييم الأعراض اللي حاسس بيها وعمل الفحص اللازم."
+    )
+
+
+def build_verifier_prompt(
+    scrubbed_input: str,
+    *,
+    medgemma_analysis: MedGemmaAnalysis | None = None,
+    retrieved_citations: list[SourceCitation] | None = None,
+    matched_slang_terms: list[dict[str, Any]] | None = None,
+    patient_profile: dict[str, Any] | None = None,
+    chat_history: list[str] | None = None,
+    conversation_context: str = "",
+    clarification_count: int = 0,
+    previously_asked_questions: list[str] | None = None,
+) -> str:
+    """Build a Zero-PHI verification & Egyptian-Arabic communication prompt for Gemini."""
+    safe_input = scrub_pii((scrubbed_input or "").strip())
+    safe_profile = sanitize_patient_profile(patient_profile)
+    safe_turn_count = max(0, int(clarification_count))
+
+    mode_label = (
+        "DUAL-LLM VERIFICATION MODE (MedGemma clinical reasoning provided)"
+        if medgemma_analysis is not None
+        else "GEMINI-ONLY MODE (MedGemma unavailable; assess directly from scrubbed inputs & RAG)"
+    )
+
+    lines: list[str] = [
+        "You are ShefaGuide AI (شفاء جايد), an empathetic Egyptian medical pre-care triage "
+        "verifier and patient communicator.",
+        f"Operating Mode: {mode_label}",
+        "",
+        "STRICT CLINICAL, ETHICAL & STYLE RULES:",
+        "1. RAG Grounding: Cross-check all clinical claims against the `[doc_id] (source) title: "
+        "snippet` RAG guidelines below. Discard any unsupported claim. Populate `selected_doc_ids` "
+        "ONLY with exact `doc_id` strings from the provided RAG items; set `rag_grounded=false` if "
+        "none support the guidance.",
+        "2. Zero Diagnosis / Zero Prescriptions: NEVER emit definitive disease diagnoses (e.g., "
+        "'تشخيصك هو', 'أنت مصاب بـ', 'تم تشخيصك') and NEVER mention any medication names, "
+        "antibiotics, painkillers, or dosages.",
+        "3. Urgency Supremacy: NEVER downgrade MedGemma's urgency when MedGemma analysis is "
+        "present (`verified_urgency >= assessed_urgency`). Escalate to `4` (EMERGENCY_4) whenever "
+        "any acute red flag is suspected.",
+        "4. Emergency Rule: On `EMERGENCY_4` (4), set `red_flag_suspected=true`, "
+        "`clarifying_questions=[]`, and `recommended_specialty_ar` to "
+        f'"{EMERGENCY_SPECIALTY_LOCK_AR}".',
+        "5. Tone & Egyptian Arabic: Write `rationale_ar` in warm, empathetic, reassuring Egyptian "
+        "Arabic (`العامية المصرية`) like a caring Egyptian doctor. NEVER use robotic boilerplate "
+        'such as "بناءً على الأعراض المذكورة، يُنصح بحجز كشف لدى...".',
+        "6. Clarifying Questions & Convergence: Never repeat any question in "
+        "`previously_asked_questions`. Return at most 2 concise Egyptian Arabic questions. "
+        "Converge (`clarifying_questions=[]`) if `clarification_count >= 1` and symptoms are "
+        "clear, or whenever `verified_urgency` is `4` (EMERGENCY_4).",
+        "",
+        f"Patient Symptoms (scrubbed): {safe_input or '[empty]'}",
+        f"Clarification Count: {safe_turn_count}",
+    ]
+
+    if safe_profile:
+        lines.append(
+            f"Sanitized Patient Profile (Zero-PHI): {json.dumps(safe_profile, ensure_ascii=False)}"
+        )
+
+    if matched_slang_terms:
+        compact_slang = [
+            {
+                "slang": scrub_pii(str(item.get("slang", "")).strip()),
+                "meaning_ar": scrub_pii(
+                    str(item.get("meaning_ar") or item.get("clinical_term_ar") or "").strip()
+                ),
+                "category": str(item.get("category", "")).strip(),
+                "confidence": item.get("confidence"),
+            }
+            for item in matched_slang_terms[:6]
+            if isinstance(item, dict)
+        ]
+        if compact_slang:
+            lines.append(
+                f"Matched Egyptian Slang: {json.dumps(compact_slang, ensure_ascii=False)}"
+            )
+
+    if conversation_context and conversation_context.strip():
+        lines.append(f"Conversation Context:\n{scrub_pii(conversation_context.strip())}")
+    elif chat_history:
+        safe_history = [
+            scrub_pii(turn.strip())
+            for turn in chat_history[-6:]
+            if isinstance(turn, str) and turn.strip()
+        ]
+        if safe_history:
+            lines.append("Recent Scrubbed Turns:\n" + "\n".join(f"- {t}" for t in safe_history))
+
+    if previously_asked_questions:
+        safe_asked = [
+            scrub_pii(q.strip())
+            for q in previously_asked_questions
+            if isinstance(q, str) and q.strip()
+        ]
+        if safe_asked:
+            lines.append(
+                "Previously Asked Questions (DO NOT REPEAT):\n"
+                + "\n".join(f"- {q}" for q in safe_asked)
+            )
+
+    if medgemma_analysis is not None:
+        medgemma_payload = {
+            "assessed_urgency": int(medgemma_analysis.assessed_urgency),
+            "symptom_category": medgemma_analysis.symptom_category.value,
+            "red_flag_suspected": medgemma_analysis.red_flag_suspected,
+            "recommended_specialty_en": scrub_pii(medgemma_analysis.recommended_specialty_en),
+            "recommended_specialty_ar": scrub_pii(medgemma_analysis.recommended_specialty_ar),
+            "clinical_hypotheses_internal": [
+                scrub_pii(h) for h in medgemma_analysis.clinical_hypotheses_internal
+            ],
+            "rag_supporting_doc_ids": list(medgemma_analysis.rag_supporting_doc_ids),
+            "missing_clinical_info": [
+                scrub_pii(info) for info in medgemma_analysis.missing_clinical_info
+            ],
+            "clinical_reasoning_en": scrub_pii(medgemma_analysis.clinical_reasoning_en),
+        }
+        lines.append(
+            "MedGemma Preliminary Clinical Analysis (cross-check against RAG, do NOT downgrade "
+            "urgency):\n" + json.dumps(medgemma_payload, ensure_ascii=False)
+        )
+    else:
+        lines.append(
+            "MedGemma Preliminary Clinical Analysis: Not available (Gemini-Only mode)."
+        )
+
+    if retrieved_citations:
+        rag_items = [
+            f"- [{c.doc_id}] ({c.source}) {scrub_pii(c.title)}: {scrub_pii(c.snippet)}"
+            for c in retrieved_citations[:8]
+        ]
+        lines.append("Retrieved RAG Guidelines:\n" + "\n".join(rag_items))
+    else:
+        lines.append("Retrieved RAG Guidelines: None provided.")
+
+    lines.extend(
+        [
+            "",
+            "Return structured output matching `_RawVerifierLLMOutput` fields: "
+            "verified_urgency (1|2|3|4), symptom_category, red_flag_suspected, "
+            "recommended_specialty_ar, rationale_ar, clarifying_questions, selected_doc_ids, "
+            "rag_grounded, verification_notes_internal.",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def audit_and_sanitize_verified_output(
+    raw: _RawVerifierLLMOutput,
+    *,
+    medgemma_analysis: MedGemmaAnalysis | None = None,
+    retrieved_citations: list[SourceCitation] | None = None,
+    previously_asked_questions: list[str] | None = None,
+    verifier_provider: str = "gemini",
+    latency_ms: float = 0.0,
+) -> VerifiedTriageOutput:
+    """Apply deterministic safety, supremacy, RAG whitelist, and Zero-PHI guardrails."""
+    filtered_violations: list[str] = []
+    verification_passed = True
+
+    # 1. Supremacy Guardrail
+    verified_urgency = raw.verified_urgency
+    if medgemma_analysis is not None and int(raw.verified_urgency) < int(
+        medgemma_analysis.assessed_urgency
+    ):
+        verified_urgency = apply_supremacy_rule(
+            medgemma_analysis.assessed_urgency,
+            raw.verified_urgency,
+        )
+        _append_violation(filtered_violations, "urgency_downgrade_blocked")
+
+    if raw.red_flag_suspected and verified_urgency < UrgencyLevel.EMERGENCY_ESCALATION:
+        verified_urgency = UrgencyLevel.EMERGENCY_ESCALATION
+
+    # 2. Category fallback
+    symptom_category = raw.symptom_category
+    if (
+        symptom_category == SymptomCategory.UNKNOWN
+        and medgemma_analysis is not None
+        and medgemma_analysis.symptom_category != SymptomCategory.UNKNOWN
+    ):
+        symptom_category = medgemma_analysis.symptom_category
+
+    # 3. Emergency Specialty Lock & Zero-PHI specialty scrubbing
+    if verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+        recommended_specialty_ar = EMERGENCY_SPECIALTY_LOCK_AR
+    else:
+        scrubbed_specialty = scrub_pii((raw.recommended_specialty_ar or "").strip()).strip()
+        recommended_specialty_ar = (
+            scrubbed_specialty
+            if len(scrubbed_specialty) >= 2 and scrubbed_specialty != REDACTED_TOKEN
+            else "طبيب مختص"
+        )
+
+    # 4. Forbidden Diagnosis & Medication Scrubbing on rationale_ar
+    rationale_candidate = (raw.rationale_ar or "").strip()
+    has_diag = _has_forbidden_diagnosis(rationale_candidate)
+    has_med = _has_forbidden_medication(rationale_candidate)
+    if has_diag:
+        _append_violation(filtered_violations, "forbidden_diagnosis")
+        verification_passed = False
+    if has_med:
+        _append_violation(filtered_violations, "forbidden_medication")
+        verification_passed = False
+
+    if has_diag or has_med:
+        rationale_ar = _safe_egyptian_rationale(verified_urgency, recommended_specialty_ar)
+    else:
+        rationale_ar = rationale_candidate
+
+    # 5. Outbound Zero-PHI check on rationale_ar
+    rationale_ar = scrub_pii(rationale_ar).strip()
+    if len(rationale_ar) < 5:
+        rationale_ar = _safe_egyptian_rationale(verified_urgency, recommended_specialty_ar)
+
+    # 6. Clarifying Questions Scrubbing & Deduplication
+    asked_keys: set[str] = {
+        _normalize_question_key(q)
+        for q in (previously_asked_questions or [])
+        if isinstance(q, str) and _normalize_question_key(q)
+    }
+    kept_questions: list[str] = []
+    seen_question_keys: set[str] = set(asked_keys)
+
+    for question in raw.clarifying_questions:
+        if not isinstance(question, str):
+            continue
+        q_trimmed = question.strip()
+        if not q_trimmed:
+            continue
+        if _has_forbidden_diagnosis(q_trimmed) or _has_forbidden_medication(q_trimmed):
+            _append_violation(filtered_violations, "unsafe_question_removed")
+            verification_passed = False
+            continue
+        q_key = _normalize_question_key(q_trimmed)
+        if not q_key or q_key in seen_question_keys:
+            _append_violation(filtered_violations, "repeated_question_removed")
+            continue
+        seen_question_keys.add(q_key)
+        scrubbed_q = scrub_pii(q_trimmed).strip()
+        if scrubbed_q and scrubbed_q != REDACTED_TOKEN:
+            kept_questions.append(scrubbed_q)
+
+    if verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+        clarifying_questions: list[str] = []
+    else:
+        clarifying_questions = kept_questions[:2]
+
+    # 7. RAG Citation Whitelist
+    citations_list = list(retrieved_citations or [])
+    allowed_doc_ids = {citation.doc_id for citation in citations_list}
+    selected_doc_ids: list[str] = []
+    seen_doc_ids: set[str] = set()
+    had_hallucinated = False
+
+    for doc_id in raw.selected_doc_ids:
+        if doc_id not in allowed_doc_ids:
+            had_hallucinated = True
+            continue
+        if doc_id not in seen_doc_ids:
+            seen_doc_ids.add(doc_id)
+            selected_doc_ids.append(doc_id)
+
+    if had_hallucinated:
+        _append_violation(filtered_violations, "hallucinated_doc_id")
+
+    if not selected_doc_ids and citations_list:
+        if medgemma_analysis is not None:
+            for doc_id in medgemma_analysis.rag_supporting_doc_ids:
+                if doc_id in allowed_doc_ids and doc_id not in seen_doc_ids:
+                    seen_doc_ids.add(doc_id)
+                    selected_doc_ids.append(doc_id)
+        if not selected_doc_ids:
+            selected_doc_ids = [citations_list[0].doc_id]
+
+    return VerifiedTriageOutput(
+        verified_urgency=verified_urgency,
+        symptom_category=symptom_category,
+        red_flag_suspected=raw.red_flag_suspected,
+        recommended_specialty_ar=recommended_specialty_ar,
+        rationale_ar=rationale_ar,
+        clarifying_questions=clarifying_questions,
+        selected_doc_ids=selected_doc_ids,
+        rag_grounded=raw.rag_grounded,
+        verification_notes_internal=scrub_pii(raw.verification_notes_internal or "").strip(),
+        verification_passed=verification_passed,
+        filtered_violations=filtered_violations,
+        used_medgemma=medgemma_analysis is not None,
+        verifier_provider=verifier_provider,
+        latency_ms=round(float(latency_ms), 2),
+    )
+
+
+def _has_live_gemini_key() -> bool:
+    """Return True if a non-placeholder GEMINI_API_KEY is configured."""
+    key = (settings.GEMINI_API_KEY or "").strip()
+    return bool(key and not _is_placeholder(key))
+
+
+def _has_live_sovereigneg_key() -> bool:
+    """Return True if a non-placeholder SOVEREIGNEG_API_KEY is configured."""
+    key = (settings.SOVEREIGNEG_API_KEY or "").strip()
+    return bool(key and not _is_placeholder(key))
+
+
+def _build_verifier_gemini_llm(timeout: float | None = None) -> Any | None:
+    """Thread-safe lazy builder for the primary Gemini verifier LLM."""
+    global _CACHED_GEMINI_SIG, _CACHED_GEMINI_LLM
+    if not _has_live_gemini_key():
+        return None
+    resolved_timeout = (
+        get_verifier_timeout()
+        if timeout is None
+        else max(_MIN_TIMEOUT_SECONDS, min(_MAX_TIMEOUT_SECONDS, float(timeout)))
+    )
+    sig = ((settings.GEMINI_API_KEY or "").strip(), settings.GEMINI_MODEL, resolved_timeout)
+    with _LLM_CACHE_LOCK:
+        if _CACHED_GEMINI_LLM is not None and _CACHED_GEMINI_SIG == sig:
+            return _CACHED_GEMINI_LLM
+    try:
+        from langchain_google_genai import ChatGoogleGenerativeAI
+
+        client = ChatGoogleGenerativeAI(
+            model=settings.GEMINI_MODEL,
+            google_api_key=sig[0],
+            temperature=0.1,
+            timeout=resolved_timeout,
+            max_retries=0,
+        )
+        with _LLM_CACHE_LOCK:
+            _CACHED_GEMINI_SIG = sig
+            _CACHED_GEMINI_LLM = client
+        return client
+    except Exception as exc:
+        logger.warning(
+            "Failed to initialize verifier Gemini client (%s).",
+            type(exc).__name__,
+        )
+        return None
+
+
+def _build_verifier_sovereigneg_llm(timeout: float | None = None) -> Any | None:
+    """Thread-safe lazy builder for the SovereignEG OpenAI-compatible fallback verifier LLM."""
+    global _CACHED_SOVEREIGNEG_SIG, _CACHED_SOVEREIGNEG_LLM
+    if not _has_live_sovereigneg_key():
+        return None
+    resolved_timeout = (
+        get_verifier_timeout()
+        if timeout is None
+        else max(_MIN_TIMEOUT_SECONDS, min(_MAX_TIMEOUT_SECONDS, float(timeout)))
+    )
+    model_name = (settings.SOVEREIGNEG_MODEL or settings.GEMINI_MODEL).strip()
+    base_url = (settings.SOVEREIGNEG_BASE_URL or "https://backend.sovereigneg.com/v1").strip()
+    sig = ((settings.SOVEREIGNEG_API_KEY or "").strip(), base_url, model_name, resolved_timeout)
+    with _LLM_CACHE_LOCK:
+        if _CACHED_SOVEREIGNEG_LLM is not None and _CACHED_SOVEREIGNEG_SIG == sig:
+            return _CACHED_SOVEREIGNEG_LLM
+    try:
+        from langchain_openai import ChatOpenAI
+
+        client = ChatOpenAI(
+            model=model_name,
+            api_key=sig[0],
+            base_url=base_url,
+            temperature=0.1,
+            timeout=resolved_timeout,
+            max_retries=0,
+        )
+        with _LLM_CACHE_LOCK:
+            _CACHED_SOVEREIGNEG_SIG = sig
+            _CACHED_SOVEREIGNEG_LLM = client
+        return client
+    except Exception as exc:
+        logger.warning(
+            "Failed to initialize verifier SovereignEG client (%s).",
+            type(exc).__name__,
+        )
+        return None
+
+
+def _coerce_raw_output(
+    result: Any,
+    output_schema: type[_RawModelT],
+) -> _RawModelT:
+    if isinstance(result, output_schema):
+        return result
+    if isinstance(result, dict):
+        return output_schema.model_validate(result)
+    if isinstance(result, BaseModel):
+        return output_schema.model_validate(result.model_dump())
+    raise TypeError(f"Unexpected structured output type: {type(result).__name__}")
+
+
+def _invoke_structured(
+    client: Any,
+    output_schema: type[_RawModelT],
+    prompt: str,
+    *,
+    prefer_json_mode: bool = False,
+) -> _RawModelT:
+    if prefer_json_mode:
+        try:
+            structured_llm = client.with_structured_output(output_schema, method="json_mode")
+        except TypeError:
+            structured_llm = client.with_structured_output(output_schema)
+    else:
+        structured_llm = client.with_structured_output(output_schema)
+
+    result = structured_llm.invoke(prompt)
+    return _coerce_raw_output(result, output_schema)
+
+
+def run_gemini_verification(
+    scrubbed_input: str,
+    *,
+    medgemma_analysis: MedGemmaAnalysis | None = None,
+    retrieved_citations: list[SourceCitation] | None = None,
+    matched_slang_terms: list[dict[str, Any]] | None = None,
+    patient_profile: dict[str, Any] | None = None,
+    chat_history: list[str] | None = None,
+    conversation_context: str = "",
+    clarification_count: int = 0,
+    previously_asked_questions: list[str] | None = None,
+    llm: Any | None = None,
+    fallback_llm: Any | None = None,
+    invoke_fn: Any | None = None,
+) -> VerifiedTriageOutput | None:
+    """Run synchronous clinical verification & Egyptian Arabic synthesis with Zero-PHI guardrails."""
+    start_ts = time.perf_counter()
+    try:
+        prompt = build_verifier_prompt(
+            scrubbed_input,
+            medgemma_analysis=medgemma_analysis,
+            retrieved_citations=retrieved_citations,
+            matched_slang_terms=matched_slang_terms,
+            patient_profile=patient_profile,
+            chat_history=chat_history,
+            conversation_context=conversation_context,
+            clarification_count=clarification_count,
+            previously_asked_questions=previously_asked_questions,
+        )
+
+        raw_output: _RawVerifierLLMOutput | None = None
+        verifier_provider = "gemini"
+
+        if invoke_fn is not None:
+            invoked = invoke_fn(_RawVerifierLLMOutput, prompt)
+            if invoked is None:
+                return None
+            if isinstance(invoked, tuple) and len(invoked) == 2:
+                payload, custom_provider = invoked
+                if payload is None:
+                    return None
+                raw_output = _coerce_raw_output(payload, _RawVerifierLLMOutput)
+                if isinstance(custom_provider, str) and custom_provider.strip():
+                    verifier_provider = custom_provider.strip()
+            else:
+                raw_output = _coerce_raw_output(invoked, _RawVerifierLLMOutput)
+        elif llm is not None:
+            try:
+                raw_output = _invoke_structured(
+                    llm,
+                    _RawVerifierLLMOutput,
+                    prompt,
+                    prefer_json_mode=False,
+                )
+                verifier_provider = "injected"
+            except Exception as exc:
+                logger.warning(
+                    "Injected verifier primary LLM failed (%s).",
+                    type(exc).__name__,
+                )
+                if fallback_llm is None:
+                    return None
+                try:
+                    raw_output = _invoke_structured(
+                        fallback_llm,
+                        _RawVerifierLLMOutput,
+                        prompt,
+                        prefer_json_mode=True,
+                    )
+                    verifier_provider = "sovereigneg"
+                except Exception as fallback_exc:
+                    logger.warning(
+                        "Injected verifier fallback LLM failed (%s).",
+                        type(fallback_exc).__name__,
+                    )
+                    return None
+        else:
+            timeout = get_verifier_timeout()
+            gemini_client = _build_verifier_gemini_llm(timeout)
+            if gemini_client is not None:
+                try:
+                    raw_output = _invoke_structured(
+                        gemini_client,
+                        _RawVerifierLLMOutput,
+                        prompt,
+                        prefer_json_mode=False,
+                    )
+                    verifier_provider = "gemini"
+                except Exception as exc:
+                    logger.warning(
+                        "Primary Gemini verifier call failed (%s); checking SovereignEG fallback.",
+                        type(exc).__name__,
+                    )
+
+            if raw_output is None:
+                sovereign_client = (
+                    fallback_llm
+                    if fallback_llm is not None
+                    else _build_verifier_sovereigneg_llm(timeout)
+                )
+                if sovereign_client is None:
+                    return None
+                try:
+                    raw_output = _invoke_structured(
+                        sovereign_client,
+                        _RawVerifierLLMOutput,
+                        prompt,
+                        prefer_json_mode=True,
+                    )
+                    verifier_provider = "sovereigneg"
+                except Exception as fallback_exc:
+                    logger.warning(
+                        "SovereignEG verifier fallback call failed (%s).",
+                        type(fallback_exc).__name__,
+                    )
+                    return None
+
+        if raw_output is None:
+            return None
+
+        latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
+        return audit_and_sanitize_verified_output(
+            raw_output,
+            medgemma_analysis=medgemma_analysis,
+            retrieved_citations=retrieved_citations,
+            previously_asked_questions=previously_asked_questions,
+            verifier_provider=verifier_provider,
+            latency_ms=latency_ms,
+        )
+    except Exception as exc:
+        logger.warning(
+            "Verifier pipeline failed safely (%s); returning None.",
+            type(exc).__name__,
+        )
+        return None

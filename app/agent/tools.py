@@ -16,7 +16,19 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.agent.medgemma import (
+    MedGemmaAnalysis,
+    has_live_medgemma_config,
+    reset_medgemma_circuit_breaker,
+    run_medgemma_analysis,
+)
 from app.agent.state import TriageState
+from app.agent.verifier import (
+    EMERGENCY_SPECIALTY_LOCK_AR,
+    VerifiedTriageOutput,
+    audit_and_sanitize_verified_output,
+    run_gemini_verification,
+)
 from app.core.config import settings
 from app.safety.red_flags import normalize_arabic
 from app.schemas.triage import (
@@ -32,6 +44,28 @@ from app.services.triage_service import (
 )
 
 logger = logging.getLogger("shefaguide.agent.tools")
+
+__all__ = [
+    "COMBINED_TRIAGE_SYSTEM_PROMPT",
+    "CombinedTriageAssessmentOutput",
+    "MedGemmaAnalysis",
+    "SEVERITY_SYSTEM_PROMPT",
+    "SPECIALTY_SYSTEM_PROMPT",
+    "SeverityAssessmentOutput",
+    "SpecialtyMappingOutput",
+    "VerifiedTriageOutput",
+    "assess_with_agent_tools",
+    "audit_and_sanitize_verified_output",
+    "build_greeting_response_fields",
+    "is_casual_greeting_or_chitchat",
+    "is_rationale_safe",
+    "log_gemini_startup_status",
+    "reset_llm_circuit_breakers",
+    "run_dual_llm_assessment",
+    "sanitize_rationale_ar",
+    "specialty_mapping_tool",
+    "symptom_severity_tool",
+]
 
 SEVERITY_SYSTEM_PROMPT: str = (
     "أنت نظام فرز طبي إكلينيكي متوازن ومتعاطف (Balanced Clinical Pre-Care Triage Assessor) مخصص للمرضى في مصر باسم ShefaGuide AI (شفاء جايد).\n"
@@ -250,6 +284,7 @@ def reset_llm_circuit_breakers() -> None:
     """Reset upstream LLM circuit breakers (used in test isolation)."""
     _GEMINI_CB.reset()
     _SOVEREIGNEG_CB.reset()
+    reset_medgemma_circuit_breaker()
 
 
 _GREETING_PHRASE_PATTERN = (
@@ -433,15 +468,15 @@ def _invoke_structured(
     raise TypeError(f"Unexpected structured output type: {type(result)}")
 
 
-def _invoke_with_sovereigneg_fallback(
+def _invoke_with_sovereigneg_fallback_and_provider(
     output_schema: type[_StructuredModelT],
     prompt: str,
     *,
     tool_name: str,
     primary_llm: Any | None = None,
     fallback_llm: Any | None = None,
-) -> _StructuredModelT | None:
-    """Execute Tier 1 (Google Gemini) -> Tier 2 (SovereignEG) -> None (Tier 3 deterministic)."""
+) -> tuple[_StructuredModelT, str] | None:
+    """Execute Tier 1 (Google Gemini) -> Tier 2 (SovereignEG) and return `(output, provider)`."""
     tier1_llm = primary_llm
     if tier1_llm is None and not _GEMINI_CB.is_open():
         tier1_llm = _build_default_gemini_llm()
@@ -456,7 +491,8 @@ def _invoke_with_sovereigneg_fallback(
             )
             if primary_llm is None:
                 _GEMINI_CB.record_success()
-            return out
+            provider = "injected" if primary_llm is not None else "gemini"
+            return out, provider
         except Exception as exc:
             if primary_llm is None:
                 _GEMINI_CB.record_failure(exc)
@@ -485,7 +521,7 @@ def _invoke_with_sovereigneg_fallback(
             )
             if fallback_llm is None:
                 _SOVEREIGNEG_CB.record_success()
-            return out
+            return out, "sovereigneg"
         except Exception as exc:
             if fallback_llm is None:
                 _SOVEREIGNEG_CB.record_failure(exc)
@@ -496,6 +532,25 @@ def _invoke_with_sovereigneg_fallback(
             )
 
     return None
+
+
+def _invoke_with_sovereigneg_fallback(
+    output_schema: type[_StructuredModelT],
+    prompt: str,
+    *,
+    tool_name: str,
+    primary_llm: Any | None = None,
+    fallback_llm: Any | None = None,
+) -> _StructuredModelT | None:
+    """Execute Tier 1 (Google Gemini) -> Tier 2 (SovereignEG) -> None (Tier 3 deterministic)."""
+    result = _invoke_with_sovereigneg_fallback_and_provider(
+        output_schema,
+        prompt,
+        tool_name=tool_name,
+        primary_llm=primary_llm,
+        fallback_llm=fallback_llm,
+    )
+    return result[0] if result is not None else None
 
 
 _CATEGORY_QUESTIONS_EG: dict[SymptomCategory, list[str]] = {
@@ -740,18 +795,113 @@ def _resolve_output_citations(
     return resolved or list(retrieved_citations) or [get_default_citation("NHS-SYS-005")]
 
 
-def assess_with_agent_tools(
+def _invoke_verifier_via_tools(
+    output_schema: type[_StructuredModelT],
+    prompt: str,
+) -> tuple[_StructuredModelT, str] | None:
+    """Delegate verifier structured invocation through tools.py circuit breakers and fallbacks."""
+    return _invoke_with_sovereigneg_fallback_and_provider(
+        output_schema,
+        prompt,
+        tool_name="gemini_verifier",
+    )
+
+
+def run_dual_llm_assessment(
     state: TriageState,
-    llm: Any | None = None,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str]:
-    """Execute FR-07 & FR-09 assessment in a single combined LLM call (or 2-step for injected test mocks)."""
+    *,
+    patient_profile: dict[str, Any] | None = None,
+    chat_history: list[str] | None = None,
+    medgemma_http_client: Any | None = None,
+    verifier_llm: Any | None = None,
+    verifier_fallback_llm: Any | None = None,
+) -> tuple[MedGemmaAnalysis | None, VerifiedTriageOutput | None]:
+    """Run Stage 1 (MedGemma clinical reasoner) and Stage 2 (Gemini verifier) synchronously."""
+    state_dict = dict(state)
     scrubbed_input = state.get("scrubbed_input", "")
     current_turn = state.get("current_turn_scrubbed", "") or scrubbed_input
+    normalized_input = str(state.get("normalized_input", "") or "")
     matched_slang = state.get("matched_slang_terms", [])
     retrieved_citations = list(state.get("retrieved_citations", []))
     clarification_count = int(state.get("clarification_count", 0) or 0)
     conversation_context = str(state.get("conversation_context", "") or "")
     previously_asked = list(state.get("previously_asked_questions", []) or [])
+    resolved_profile = (
+        patient_profile if patient_profile is not None else state_dict.get("patient_profile")
+    )
+    resolved_history = (
+        chat_history if chat_history is not None else state_dict.get("conversation_history")
+    )
+
+    medgemma_analysis: MedGemmaAnalysis | None = None
+    if medgemma_http_client is not None or has_live_medgemma_config():
+        medgemma_analysis = run_medgemma_analysis(
+            scrubbed_input or current_turn,
+            normalized_input=normalized_input,
+            matched_slang_terms=matched_slang,
+            retrieved_citations=retrieved_citations,
+            patient_profile=resolved_profile,
+            chat_history=resolved_history,
+            conversation_context=conversation_context,
+            clarification_count=clarification_count,
+            http_client=medgemma_http_client,
+        )
+
+    if verifier_llm is None and verifier_fallback_llm is None:
+        verified_output = run_gemini_verification(
+            scrubbed_input or current_turn,
+            medgemma_analysis=medgemma_analysis,
+            retrieved_citations=retrieved_citations,
+            matched_slang_terms=matched_slang,
+            patient_profile=resolved_profile,
+            chat_history=resolved_history,
+            conversation_context=conversation_context,
+            clarification_count=clarification_count,
+            previously_asked_questions=previously_asked,
+            invoke_fn=_invoke_verifier_via_tools,
+        )
+    else:
+        verified_output = run_gemini_verification(
+            scrubbed_input or current_turn,
+            medgemma_analysis=medgemma_analysis,
+            retrieved_citations=retrieved_citations,
+            matched_slang_terms=matched_slang,
+            patient_profile=resolved_profile,
+            chat_history=resolved_history,
+            conversation_context=conversation_context,
+            clarification_count=clarification_count,
+            previously_asked_questions=previously_asked,
+            llm=verifier_llm,
+            fallback_llm=verifier_fallback_llm,
+        )
+
+    return medgemma_analysis, verified_output
+
+
+def assess_with_agent_tools(
+    state: TriageState,
+    llm: Any | None = None,
+    *,
+    patient_profile: dict[str, Any] | None = None,
+    chat_history: list[str] | None = None,
+    medgemma_http_client: Any | None = None,
+) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str]:
+    """Execute 3-tier clinical assessment (Dual-LLM -> Gemini-Only -> Deterministic Fallback)."""
+    state_dict = dict(state)
+    scrubbed_input = state.get("scrubbed_input", "")
+    current_turn = state.get("current_turn_scrubbed", "") or scrubbed_input
+    normalized_input = str(state.get("normalized_input", "") or "")
+    matched_slang = state.get("matched_slang_terms", [])
+    retrieved_citations = list(state.get("retrieved_citations", []))
+    clarification_count = int(state.get("clarification_count", 0) or 0)
+    conversation_context = str(state.get("conversation_context", "") or "")
+    previously_asked = list(state.get("previously_asked_questions", []) or [])
+    resolved_profile = (
+        patient_profile if patient_profile is not None else state_dict.get("patient_profile")
+    )
+    resolved_history = (
+        chat_history if chat_history is not None else state_dict.get("conversation_history")
+    )
 
     # Preserve 2-step invocation when an explicit unit-test mock `llm` is injected (e.g., MockGeminiLLM)
     if llm is not None:
@@ -785,7 +935,6 @@ def assess_with_agent_tools(
             safe_rationale,
         )
 
-    # Production single-call structured assessment (cuts latency & tokens in half)
     det_category, det_specialty, det_urgency, det_citations, det_questions = (
         _infer_slang_aware_route(
             scrubbed_input,
@@ -796,6 +945,144 @@ def assess_with_agent_tools(
         )
     )
     available_citations = retrieved_citations or det_citations or [get_default_citation("NHS-SYS-005")]
+    rule_urgency = state.get("rule_urgency")
+    rule_floor = int(rule_urgency) if rule_urgency is not None else 1
+
+    # Tier 1: Dual-LLM Path (MedGemma Clinical Reasoner -> Gemini Verifier & Egyptian Arabic Formulation)
+    if medgemma_http_client is not None or has_live_medgemma_config():
+        medgemma_analysis = run_medgemma_analysis(
+            scrubbed_input or current_turn,
+            normalized_input=normalized_input,
+            matched_slang_terms=matched_slang,
+            retrieved_citations=available_citations,
+            patient_profile=resolved_profile,
+            chat_history=resolved_history,
+            conversation_context=conversation_context,
+            clarification_count=clarification_count,
+            http_client=medgemma_http_client,
+        )
+        if medgemma_analysis is not None:
+            verified_output = run_gemini_verification(
+                scrubbed_input or current_turn,
+                medgemma_analysis=medgemma_analysis,
+                retrieved_citations=available_citations,
+                matched_slang_terms=matched_slang,
+                patient_profile=resolved_profile,
+                chat_history=resolved_history,
+                conversation_context=conversation_context,
+                clarification_count=clarification_count,
+                previously_asked_questions=previously_asked,
+                invoke_fn=_invoke_verifier_via_tools,
+            )
+            if verified_output is not None:
+                red_flag_floor = (
+                    int(UrgencyLevel.EMERGENCY_ESCALATION)
+                    if (
+                        medgemma_analysis.red_flag_suspected
+                        or verified_output.red_flag_suspected
+                    )
+                    else 1
+                )
+                final_urgency = UrgencyLevel(
+                    max(
+                        rule_floor,
+                        int(medgemma_analysis.assessed_urgency),
+                        int(verified_output.verified_urgency),
+                        red_flag_floor,
+                    )
+                )
+                final_category = verified_output.symptom_category
+                if final_category == SymptomCategory.UNKNOWN:
+                    if medgemma_analysis.symptom_category != SymptomCategory.UNKNOWN:
+                        final_category = medgemma_analysis.symptom_category
+                    elif det_category != SymptomCategory.UNKNOWN:
+                        final_category = det_category
+
+                resolved_citations = _resolve_output_citations(
+                    list(verified_output.selected_doc_ids),
+                    available_citations,
+                )
+                spec_candidate = (verified_output.recommended_specialty_ar or "").strip()
+                if not (
+                    spec_candidate
+                    and len(spec_candidate) >= 2
+                    and is_rationale_safe(f"تخصص {spec_candidate}")
+                ):
+                    spec_candidate = "طبيب عام / طب الأسرة"
+
+                questions = list(verified_output.clarifying_questions)[:2]
+                rationale_candidate = verified_output.rationale_ar
+                if final_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+                    spec_candidate = EMERGENCY_SPECIALTY_LOCK_AR
+                    questions = []
+                    if "123" not in rationale_candidate and "طوارئ" not in rationale_candidate:
+                        rationale_candidate = (
+                            "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
+                            "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123)."
+                        )
+
+                safe_rationale = sanitize_rationale_ar(rationale_candidate, spec_candidate)
+                return (
+                    final_category,
+                    spec_candidate,
+                    final_urgency,
+                    resolved_citations,
+                    questions,
+                    safe_rationale,
+                )
+
+            # MedGemma succeeded but both Gemini & SovereignEG verifiers failed:
+            # Never expose raw English MedGemma text; use deterministic Arabic with MedGemma urgency floor.
+            med_red_flag_floor = (
+                int(UrgencyLevel.EMERGENCY_ESCALATION)
+                if medgemma_analysis.red_flag_suspected
+                else 1
+            )
+            safe_urgency = UrgencyLevel(
+                max(
+                    rule_floor,
+                    int(medgemma_analysis.assessed_urgency),
+                    med_red_flag_floor,
+                    int(det_urgency),
+                )
+            )
+            safe_category = (
+                det_category
+                if det_category != SymptomCategory.UNKNOWN
+                else medgemma_analysis.symptom_category
+            )
+            if safe_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+                return (
+                    safe_category,
+                    EMERGENCY_SPECIALTY_LOCK_AR,
+                    safe_urgency,
+                    available_citations,
+                    [],
+                    "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
+                    "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123).",
+                )
+
+            if clarification_count == 0 and det_questions:
+                fallback_rationale = (
+                    "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، "
+                    f"محتاج أطمن منك على نقطة بسيطة الأول: {det_questions[0]}"
+                )
+            else:
+                fallback_rationale = (
+                    f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
+                    "عشان الطبيب يفحصك ويطمن عليك بدقة."
+                )
+            safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
+            return (
+                safe_category,
+                det_specialty,
+                safe_urgency,
+                available_citations,
+                det_questions,
+                safe_rationale,
+            )
+
+    # Tier 2: Gemini-Only / SovereignEG single-call structured assessment (MedGemma unconfigured/unavailable)
     citations_summary = [
         {"doc_id": c.doc_id, "source": c.source, "title": c.title, "snippet": c.snippet}
         for c in available_citations
