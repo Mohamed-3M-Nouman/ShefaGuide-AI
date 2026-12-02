@@ -31,10 +31,6 @@ export default function DoctorPassModal(props) {
   const isOpen = props.isOpen !== undefined ? props.isOpen : modalState.isOpen;
   const onClose = props.onClose || closeDoctorPass;
   const triageData = props.triageData || modalState.triageData;
-  const patientComplaint =
-    props.patientComplaint !== undefined
-      ? props.patientComplaint
-      : modalState.patientComplaint;
   const vaultContext = props.patientContext || modalState.patientContext || patientVault;
 
   useEffect(() => {
@@ -59,6 +55,7 @@ export default function DoctorPassModal(props) {
     negated_red_flags = [],
     citations = [],
     disclaimer_ar,
+    doctor_summary,
   } = triageData;
 
   const detectedRedFlags =
@@ -216,17 +213,22 @@ export default function DoctorPassModal(props) {
             </div>
           )}
 
-          {/* Patient Complaint */}
-          {patientComplaint && (
-            <div className="rounded-xl bg-slate-100 p-4">
-              <h4 className="text-xs font-bold text-slate-500 mb-1">
-                ملخص الشكوى الموصوفة (بدون بيانات تعريف شخصية):
-              </h4>
-              <p className="text-sm font-medium text-slate-800 leading-relaxed">
-                {patientComplaint}
+          {/* Backend-authored doctor summary only; never reconstruct it from chat text. */}
+          <section className="rounded-xl border border-indigo-200 bg-indigo-50/60 p-4">
+            <h4 className="mb-2 text-sm font-extrabold text-indigo-950">
+              الملخص الطبي الموجّه للطبيب
+            </h4>
+            {typeof doctor_summary === "string" && doctor_summary.trim() ? (
+              <p className="whitespace-pre-wrap text-sm leading-7 text-slate-800">
+                {doctor_summary.trim()}
               </p>
-            </div>
-          )}
+            ) : (
+              <p role="status" className="text-sm leading-7 text-slate-700">
+                الملخص الطبي المخصص للطبيب غير متاح في استجابة الخادم الحالية.
+                لم يتم إنشاء ملخص بديل أو استنتاجه من رسائل المحادثة.
+              </p>
+            )}
+          </section>
 
           {/* Rationale */}
           <div>

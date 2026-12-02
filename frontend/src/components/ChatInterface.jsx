@@ -38,6 +38,7 @@ export default function ChatInterface() {
     appendMessageToSession,
     recordSavedPass,
     patientVault,
+    patientProfilePayload,
     savedPasses,
   } = useApp();
 
@@ -151,6 +152,7 @@ export default function ChatInterface() {
         session_id: targetSessionId,
         user_input: text,
         input_mode: "text",
+        patient_profile: patientProfilePayload,
         signal: controller.signal,
       });
 

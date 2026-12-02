@@ -1,6 +1,14 @@
 import { useState, useEffect, useCallback, useMemo } from "react";
 import { AppContext } from "./appContext";
-import { clearSupervisorKey } from "../services/api";
+import {
+  clearAuthToken,
+  clearSupervisorKey,
+  fetchCurrentUser,
+  getAuthToken,
+  loginUser,
+  setAuthToken,
+  signupPatient,
+} from "../services/api";
 import { mockResponses } from "../data/mockResponses";
 
 const INITIAL_VAULT = {
@@ -13,8 +21,10 @@ const INITIAL_VAULT = {
 
 const INITIAL_GUEST_AUTH = {
   mode: "guest",
+  role: "guest",
   name: "زائر (بدون بيانات)",
   email: "",
+  id: null,
 };
 
 function createEmptySession(index = 1) {
@@ -26,26 +36,58 @@ function createEmptySession(index = 1) {
   };
 }
 
+function toPatientVault(user) {
+  return {
+    ...INITIAL_VAULT,
+    age: user?.age == null ? "" : String(user.age),
+    gender: user?.gender === "male" ? "ذكر" : user?.gender === "female" ? "أنثى" : "",
+    chronicConditions: Array.isArray(user?.chronic_conditions)
+      ? user.chronic_conditions
+      : [],
+    allergies: Array.isArray(user?.allergies) ? user.allergies.join("، ") : "",
+  };
+}
+
+function readValidatedTokenRole() {
+  try {
+    const token = getAuthToken();
+    const payloadPart = token.split(".")[1];
+    if (!payloadPart) return null;
+    const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
+    const payload = JSON.parse(window.atob(base64));
+    return payload.role === "admin" ? "admin" : payload.role === "patient" ? "patient" : null;
+  } catch {
+    return null;
+  }
+}
+
+function toAuthUser(user, role) {
+  return {
+    mode: role === "admin" ? "admin" : "personal",
+    role,
+    id: user?.id ?? null,
+    name: user?.name || user?.email || "مستخدم",
+    email: user?.email || "",
+  };
+}
+
+function splitProfileList(value) {
+  if (Array.isArray(value)) return value;
+  return String(value || "")
+    .split(/[،,]/)
+    .map((item) => item.trim())
+    .filter(Boolean);
+}
+
 export default function AppProvider({ children }) {
-  // Theme (Light default, class-based dark mode in RAM only)
   const [theme, setTheme] = useState("light");
-
-  // Ephemeral guest / personal session state (Zero-PHI: never written to disk)
   const [authUser, setAuthUser] = useState(INITIAL_GUEST_AUTH);
+  const [authStatus, setAuthStatus] = useState("loading");
   const [patientVault, setPatientVault] = useState(INITIAL_VAULT);
-
-  // In-memory Gemini-style conversation sessions
   const [sessions, setSessions] = useState(() => [createEmptySession(1)]);
-  const [activeSessionId, setActiveSessionId] = useState(
-    () => null
-  );
-
+  const [activeSessionId, setActiveSessionId] = useState(null);
   const currentSessionId = activeSessionId || sessions[0]?.id;
-
-  // Saved Pre-Visit Doctor Passes generated during this RAM session
   const [savedPasses, setSavedPasses] = useState([]);
-
-  // Global Doctor Pass Modal state
   const [modalState, setModalState] = useState({
     isOpen: false,
     triageData: null,
@@ -53,31 +95,100 @@ export default function AppProvider({ children }) {
     patientContext: null,
   });
 
-  // Sync Tailwind dark class on <html>
   useEffect(() => {
     const root = document.documentElement;
-    if (theme === "dark") {
-      root.classList.add("dark");
-    } else {
-      root.classList.remove("dark");
-    }
+    root.classList.toggle("dark", theme === "dark");
   }, [theme]);
+
+  useEffect(() => {
+    let cancelled = false;
+    async function restoreSession() {
+      if (!getAuthToken()) {
+        if (!cancelled) setAuthStatus("guest");
+        return;
+      }
+      try {
+        const user = await fetchCurrentUser();
+        if (cancelled) return;
+        // /auth/me validates the token but intentionally omits role from UserOut.
+        // Read the role claim only after that server-side validation succeeds.
+        const role = readValidatedTokenRole() || "patient";
+        setAuthUser(toAuthUser(user, role));
+        setPatientVault(toPatientVault(user));
+        setAuthStatus("authenticated");
+      } catch (error) {
+        if (cancelled) return;
+        clearAuthToken();
+        setAuthUser(INITIAL_GUEST_AUTH);
+        setPatientVault(INITIAL_VAULT);
+        setAuthStatus("guest");
+        if (error?.status && error.status !== 401) {
+          console.warn("Session restoration failed:", error.message);
+        }
+      }
+    }
+    restoreSession();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
 
-  const loginAsPersonal = useCallback(({ name, email }) => {
-    setAuthUser({
-      mode: "personal",
-      name: (name || "").trim() || "مستخدم مسجل (جلسة مؤقتة)",
-      email: (email || "").trim(),
+  const applyAuthResponse = useCallback((response) => {
+    if (!response?.access_token || !response?.user || !response?.role) {
+      throw new Error("استجابة المصادقة من الخادم غير مكتملة.");
+    }
+    setAuthToken(response.access_token);
+    setAuthUser(toAuthUser(response.user, response.role));
+    setPatientVault(toPatientVault(response.user));
+    setAuthStatus("authenticated");
+    return response;
+  }, []);
+
+  const login = useCallback(async (credentials) => {
+    setAuthStatus("loading");
+    try {
+      return applyAuthResponse(await loginUser(credentials));
+    } catch (error) {
+      setAuthStatus(getAuthToken() ? "authenticated" : "guest");
+      throw error;
+    }
+  }, [applyAuthResponse]);
+
+  const signup = useCallback(async (payload) => {
+    setAuthStatus("loading");
+    try {
+      return applyAuthResponse(await signupPatient(payload));
+    } catch (error) {
+      setAuthStatus(getAuthToken() ? "authenticated" : "guest");
+      throw error;
+    }
+  }, [applyAuthResponse]);
+
+  const logout = useCallback(() => {
+    clearAuthToken();
+    clearSupervisorKey();
+    setAuthUser(INITIAL_GUEST_AUTH);
+    setPatientVault(INITIAL_VAULT);
+    setAuthStatus("guest");
+    const freshSession = createEmptySession(1);
+    setSessions([freshSession]);
+    setActiveSessionId(freshSession.id);
+    setSavedPasses([]);
+    setModalState({
+      isOpen: false,
+      triageData: null,
+      patientComplaint: "",
+      patientContext: null,
     });
   }, []);
 
   const continueAsGuest = useCallback(() => {
-    setAuthUser(INITIAL_GUEST_AUTH);
-  }, []);
+    logout();
+  }, [logout]);
 
   const updatePatientVault = useCallback((patch) => {
     setPatientVault((prev) => ({ ...prev, ...patch }));
@@ -87,58 +198,61 @@ export default function AppProvider({ children }) {
     setPatientVault(INITIAL_VAULT);
   }, []);
 
+  const patientProfilePayload = useMemo(() => {
+    const ageValue = Number.parseInt(String(patientVault.age || "").match(/\\d+/)?.[0] || "", 10);
+    const gender =
+      patientVault.gender === "ذكر" || patientVault.gender === "male"
+        ? "male"
+        : patientVault.gender === "أنثى" || patientVault.gender === "female"
+          ? "female"
+          : null;
+    const profile = {
+      age: Number.isFinite(ageValue) ? ageValue : null,
+      gender,
+      chronic_conditions: splitProfileList(patientVault.chronicConditions),
+      allergies: splitProfileList(patientVault.allergies),
+    };
+    const hasData = profile.age !== null || profile.gender ||
+      profile.chronic_conditions.length || profile.allergies.length;
+    return hasData ? profile : null;
+  }, [patientVault]);
+
   const createNewSession = useCallback(() => {
-    let createdId = "";
-    setSessions((prev) => {
-      const next = createEmptySession(prev.length + 1);
-      createdId = next.id;
-      return [next, ...prev];
-    });
-    if (createdId) {
-      setActiveSessionId(createdId);
-    }
-    return createdId;
-  }, []);
+    const next = createEmptySession(sessions.length + 1);
+    setSessions((prev) => [next, ...prev]);
+    setActiveSessionId(next.id);
+    return next.id;
+  }, [sessions.length]);
 
   const selectSession = useCallback((sessionId) => {
     setActiveSessionId(sessionId);
   }, []);
 
-  const appendMessageToSession = useCallback(
-    (targetSessionId, messageObj, maybeTitle) => {
-      setSessions((prev) =>
-        prev.map((sess) => {
-          if (sess.id !== targetSessionId) return sess;
-          const updatedTitle =
-            maybeTitle && sess.messages.length === 0
-              ? maybeTitle.slice(0, 38) + (maybeTitle.length > 38 ? "..." : "")
-              : sess.title;
-          return {
-            ...sess,
-            title: updatedTitle,
-            messages: [...sess.messages, messageObj],
-          };
-        })
-      );
-    },
-    []
-  );
+  const appendMessageToSession = useCallback((targetSessionId, messageObj, maybeTitle) => {
+    setSessions((prev) =>
+      prev.map((sess) => {
+        if (sess.id !== targetSessionId) return sess;
+        const updatedTitle =
+          maybeTitle && sess.messages.length === 0
+            ? maybeTitle.slice(0, 38) + (maybeTitle.length > 38 ? "..." : "")
+            : sess.title;
+        return { ...sess, title: updatedTitle, messages: [...sess.messages, messageObj] };
+      })
+    );
+  }, []);
 
-  const recordSavedPass = useCallback(
-    ({ triageData, patientComplaint }) => {
-      if (!triageData) return;
-      const newPass = {
-        passId: "pass-" + crypto.randomUUID().slice(0, 8),
-        sessionId: triageData.session_id || currentSessionId,
-        createdAt: new Date().toISOString(),
-        patientComplaint: patientComplaint || "استشارة طبية مسجلة",
-        triageData,
-        patientVaultSnapshot: { ...patientVault },
-      };
-      setSavedPasses((prev) => [newPass, ...prev]);
-    },
-    [currentSessionId, patientVault]
-  );
+  const recordSavedPass = useCallback(({ triageData, patientComplaint }) => {
+    if (!triageData) return;
+    const newPass = {
+      passId: "pass-" + crypto.randomUUID().slice(0, 8),
+      sessionId: triageData.session_id || currentSessionId,
+      createdAt: new Date().toISOString(),
+      patientComplaint: patientComplaint || "",
+      triageData,
+      patientVaultSnapshot: { ...patientVault },
+    };
+    setSavedPasses((prev) => [newPass, ...prev]);
+  }, [currentSessionId, patientVault]);
 
   const loadSamplePasses = useCallback(() => {
     const sampleComplaints = [
@@ -156,96 +270,66 @@ export default function AppProvider({ children }) {
       patientVaultSnapshot: { ...patientVault },
     }));
     setSavedPasses((prev) => {
-      const existingIds = new Set(prev.map((p) => p.passId));
-      const fresh = samples.filter((s) => !existingIds.has(s.passId));
-      return [...prev, ...fresh];
+      const existingIds = new Set(prev.map((pass) => pass.passId));
+      return [...prev, ...samples.filter((sample) => !existingIds.has(sample.passId))];
     });
   }, [patientVault]);
 
-  const openDoctorPass = useCallback(
-    (triageData, patientComplaint, customVaultSnapshot) => {
-      setModalState({
-        isOpen: true,
-        triageData,
-        patientComplaint: patientComplaint || "",
-        patientContext: customVaultSnapshot || patientVault,
-      });
-    },
-    [patientVault]
-  );
+  const openDoctorPass = useCallback((triageData, patientComplaint, customVaultSnapshot) => {
+    setModalState({
+      isOpen: true,
+      triageData,
+      patientComplaint: patientComplaint || "",
+      patientContext: customVaultSnapshot || patientVault,
+    });
+  }, [patientVault]);
 
   const closeDoctorPass = useCallback(() => {
     setModalState((prev) => ({ ...prev, isOpen: false }));
   }, []);
 
   const wipeAllMemory = useCallback(() => {
-    clearSupervisorKey();
-    const fresh = createEmptySession(1);
-    setAuthUser(INITIAL_GUEST_AUTH);
-    setPatientVault(INITIAL_VAULT);
-    setSessions([fresh]);
-    setActiveSessionId(fresh.id);
-    setSavedPasses([]);
-    setModalState({
-      isOpen: false,
-      triageData: null,
-      patientComplaint: "",
-      patientContext: null,
-    });
-  }, []);
+    logout();
+  }, [logout]);
 
-  const activeSession = useMemo(() => {
-    return sessions.find((s) => s.id === currentSessionId) || sessions[0];
-  }, [sessions, currentSessionId]);
-
-  const value = useMemo(
-    () => ({
-      theme,
-      toggleTheme,
-      authUser,
-      loginAsPersonal,
-      continueAsGuest,
-      patientVault,
-      updatePatientVault,
-      clearPatientVault,
-      sessions,
-      activeSession,
-      activeSessionId: currentSessionId,
-      createNewSession,
-      selectSession,
-      appendMessageToSession,
-      savedPasses,
-      recordSavedPass,
-      loadSamplePasses,
-      modalState,
-      openDoctorPass,
-      closeDoctorPass,
-      wipeAllMemory,
-    }),
-    [
-      theme,
-      toggleTheme,
-      authUser,
-      loginAsPersonal,
-      continueAsGuest,
-      patientVault,
-      updatePatientVault,
-      clearPatientVault,
-      sessions,
-      activeSession,
-      currentSessionId,
-      createNewSession,
-      selectSession,
-      appendMessageToSession,
-      savedPasses,
-      recordSavedPass,
-      loadSamplePasses,
-      modalState,
-      openDoctorPass,
-      closeDoctorPass,
-      wipeAllMemory,
-    ]
+  const activeSession = useMemo(
+    () => sessions.find((session) => session.id === currentSessionId) || sessions[0],
+    [sessions, currentSessionId]
   );
+
+  const value = useMemo(() => ({
+    theme,
+    toggleTheme,
+    authUser,
+    authStatus,
+    login,
+    signup,
+    logout,
+    continueAsGuest,
+    patientVault,
+    patientProfilePayload,
+    updatePatientVault,
+    clearPatientVault,
+    sessions,
+    activeSession,
+    activeSessionId: currentSessionId,
+    createNewSession,
+    selectSession,
+    appendMessageToSession,
+    savedPasses,
+    recordSavedPass,
+    loadSamplePasses,
+    modalState,
+    openDoctorPass,
+    closeDoctorPass,
+    wipeAllMemory,
+  }), [
+    theme, toggleTheme, authUser, authStatus, login, signup, logout, continueAsGuest,
+    patientVault, patientProfilePayload, updatePatientVault, clearPatientVault,
+    sessions, activeSession, currentSessionId, createNewSession, selectSession,
+    appendMessageToSession, savedPasses, recordSavedPass, loadSamplePasses,
+    modalState, openDoctorPass, closeDoctorPass, wipeAllMemory,
+  ]);
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
