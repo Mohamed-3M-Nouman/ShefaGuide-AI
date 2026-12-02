@@ -9,6 +9,7 @@ Satisfies NFR-01 (Zero PHI caching & privacy) and FR-10 (multi-turn clarifying a
 
 from __future__ import annotations
 
+import copy
 import time
 from collections import OrderedDict
 from collections.abc import Callable, Iterable
@@ -17,12 +18,35 @@ from threading import RLock
 from typing import Any
 
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
+from app.safety.validator import validate_user_input
 
 DEFAULT_TTL_SECONDS: float = 900.0
 DEFAULT_MAX_SESSIONS: int = 1000
 MAX_CLARIFICATION_TURNS: int = 3
 TURN_SEPARATOR: str = " | "
 MAX_HISTORY_TURNS: int = 12
+MIN_CLINICAL_AGE: int = 0
+MAX_CLINICAL_AGE: int = 120
+MAX_PROFILE_LIST_ITEMS: int = 15
+MAX_PROFILE_ITEM_CHARS: int = 80
+
+_ARABIC_DIGIT_TRANS = str.maketrans("٠١٢٣٤٥٦٧٨٩۰۱۲۳۴۵۶۷۸۹", "01234567890123456789")
+_GENDER_ALLOWLIST: dict[str, str] = {
+    "male": "male",
+    "m": "male",
+    "ذكر": "male",
+    "رجل": "male",
+    "female": "female",
+    "f": "female",
+    "أنثى": "female",
+    "انثى": "female",
+    "انثي": "female",
+    "أنثي": "female",
+    "سيدة": "female",
+    "other": "other",
+    "آخر": "other",
+    "اخر": "other",
+}
 
 
 @dataclass
@@ -69,18 +93,13 @@ def _copy_record(record: SessionRecord) -> SessionRecord:
     return replace(
         record,
         scrubbed_history=list(record.scrubbed_history),
-        conversation_turns=[
-            {
-                "user": str(t.get("user", "")),
-                "assistant_rationale": str(t.get("assistant_rationale", "")),
-                "asked_questions": list(t.get("asked_questions", [])),
-            }
-            for t in record.conversation_turns
-        ],
+        conversation_turns=copy.deepcopy(record.conversation_turns),
         cumulative_negated_red_flags=list(record.cumulative_negated_red_flags),
         last_retrieved_doc_ids=list(record.last_retrieved_doc_ids),
         last_red_flags_detected=list(record.last_red_flags_detected),
-        patient_profile=dict(record.patient_profile) if record.patient_profile else None,
+        patient_profile=(
+            copy.deepcopy(record.patient_profile) if record.patient_profile is not None else None
+        ),
     )
 
 
@@ -103,21 +122,79 @@ def format_conversation_context(record: SessionRecord | None) -> str:
     return "\n".join(lines)
 
 
+def _parse_age(raw_age: Any) -> int | None:
+    """Strictly parse a clinical age integer in [0, 120], rejecting bools, floats, and invalid text."""
+    if raw_age is None or isinstance(raw_age, bool):
+        return None
+    if isinstance(raw_age, int):
+        age = raw_age
+    elif isinstance(raw_age, str):
+        normalized = raw_age.strip().translate(_ARABIC_DIGIT_TRANS)
+        if not normalized or not (normalized.isascii() and normalized.isdigit()):
+            return None
+        age = int(normalized)
+    else:
+        return None
+    if MIN_CLINICAL_AGE <= age <= MAX_CLINICAL_AGE:
+        return age
+    return None
+
+
+def _sanitize_profile_list(raw_values: Any) -> list[str]:
+    """Sanitize a list/tuple of clinical profile strings (Zero-PHI, safety-validated, bounded)."""
+    if not isinstance(raw_values, (list, tuple)):
+        return []
+    cleaned_items: list[str] = []
+    for item in raw_values:
+        if not isinstance(item, str):
+            continue
+        raw_text = item.strip()
+        if not raw_text:
+            continue
+        # Validate before scrubbing/truncation so prompt injections or prescription requests are dropped.
+        raw_validation = validate_user_input(raw_text)
+        if not raw_validation.is_safe or raw_validation.rejection_flag:
+            continue
+        scrubbed = _guard_scrubbed(raw_text).strip()
+        if not scrubbed:
+            continue
+        if scrubbed != raw_text:
+            scrubbed_validation = validate_user_input(scrubbed)
+            if not scrubbed_validation.is_safe or scrubbed_validation.rejection_flag:
+                continue
+        bounded = scrubbed[:MAX_PROFILE_ITEM_CHARS].strip()
+        if not bounded:
+            continue
+        if contains_pii(bounded):
+            bounded = REDACTED_TOKEN
+        if bounded not in cleaned_items:
+            cleaned_items.append(bounded)
+        if len(cleaned_items) >= MAX_PROFILE_LIST_ITEMS:
+            break
+    return cleaned_items
+
+
 def sanitize_patient_profile(profile: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Strictly whitelist, validate, and Zero-PHI-scrub patient profile metadata."""
     if not profile or not isinstance(profile, dict):
         return None
     clean: dict[str, Any] = {}
-    if profile.get("age") is not None:
-        try:
-            clean["age"] = int(profile["age"])
-        except (TypeError, ValueError):
-            pass
-    if profile.get("gender"):
-        clean["gender"] = _guard_scrubbed(str(profile["gender"]))
-    for k in ("chronic_conditions", "allergies"):
-        vals = profile.get(k)
-        if isinstance(vals, list):
-            clean[k] = [_guard_scrubbed(str(v)) for v in vals if str(v).strip()]
+
+    parsed_age = _parse_age(profile.get("age"))
+    if parsed_age is not None:
+        clean["age"] = parsed_age
+
+    raw_gender = profile.get("gender")
+    if isinstance(raw_gender, str):
+        normalized_gender = _GENDER_ALLOWLIST.get(raw_gender.strip().lower())
+        if normalized_gender is not None:
+            clean["gender"] = normalized_gender
+
+    for key in ("chronic_conditions", "allergies"):
+        cleaned_list = _sanitize_profile_list(profile.get(key))
+        if cleaned_list:
+            clean[key] = cleaned_list
+
     return clean or None
 
 
@@ -215,17 +292,23 @@ class EphemeralSessionStore:
         assistant_rationale: str | None = None,
         asked_questions: Iterable[str] | None = None,
         patient_profile: dict[str, Any] | None = None,
+        is_greeting: bool = False,
     ) -> SessionRecord:
         """Append a scrubbed turn (creating the session on first use) and return a copy of the record.
 
-        First message: `clarification_count = 0`. Each later message increments it by 1
-        (or adopts `clarification_count` when a higher explicit value is supplied).
+        First clinical message: `clarification_count = 0`. Each later clinical message increments
+        it by 1 (or adopts `clarification_count` when a higher explicit value is supplied).
+        When `is_greeting=True`, the turn is recorded in `conversation_turns` and increments
+        `turn_count` monotonically (and merges sanitized `patient_profile`) without mutating
+        clinical `scrubbed_history`, `clarification_count`, or `asked_questions`.
         """
         safe_turn = _guard_scrubbed(scrubbed_turn)
         safe_rationale = _guard_scrubbed(assistant_rationale or "") if assistant_rationale else ""
-        safe_questions = [
-            _guard_scrubbed(str(q)) for q in (asked_questions or ()) if str(q).strip()
-        ]
+        safe_questions = (
+            []
+            if is_greeting
+            else [_guard_scrubbed(str(q)) for q in (asked_questions or ()) if str(q).strip()]
+        )
         turn_entry: dict[str, Any] = {
             "user": safe_turn,
             "assistant_rationale": safe_rationale,
@@ -238,40 +321,56 @@ class EphemeralSessionStore:
             if record is None:
                 record = SessionRecord(
                     session_id=session_id,
-                    scrubbed_history=[safe_turn],
+                    scrubbed_history=[] if is_greeting else [safe_turn],
                     conversation_turns=[turn_entry],
-                    clarification_count=max(0, clarification_count or 0),
+                    clarification_count=0 if is_greeting else max(0, clarification_count or 0),
                 )
             else:
-                record.scrubbed_history.append(safe_turn)
-                if len(record.scrubbed_history) > MAX_HISTORY_TURNS:
-                    record.scrubbed_history = record.scrubbed_history[-MAX_HISTORY_TURNS:]
+                had_clinical_turns = bool(record.scrubbed_history)
+                if not is_greeting:
+                    record.scrubbed_history.append(safe_turn)
+                    if len(record.scrubbed_history) > MAX_HISTORY_TURNS:
+                        record.scrubbed_history = record.scrubbed_history[-MAX_HISTORY_TURNS:]
                 record.conversation_turns.append(turn_entry)
                 if len(record.conversation_turns) > MAX_HISTORY_TURNS:
                     record.conversation_turns = record.conversation_turns[-MAX_HISTORY_TURNS:]
-                record.clarification_count = max(
-                    record.clarification_count + 1, clarification_count or 0
-                )
+                if not is_greeting:
+                    if had_clinical_turns:
+                        record.clarification_count = max(
+                            record.clarification_count + 1, clarification_count or 0
+                        )
+                    else:
+                        record.clarification_count = max(
+                            record.clarification_count, clarification_count or 0
+                        )
 
-            record.cumulative_negated_red_flags = _merge_unique(
-                record.cumulative_negated_red_flags, negated_red_flags
-            )
+            if not is_greeting:
+                record.cumulative_negated_red_flags = _merge_unique(
+                    record.cumulative_negated_red_flags, negated_red_flags
+                )
+                if retrieved_doc_ids is not None:
+                    record.last_retrieved_doc_ids = list(retrieved_doc_ids)
+                if red_flags_detected is not None:
+                    record.last_red_flags_detected = list(red_flags_detected)
+                if recommended_specialty is not None:
+                    record.recommended_specialty = _guard_scrubbed(recommended_specialty)
+                if symptom_category is not None:
+                    record.symptom_category = symptom_category
+
             if urgency is not None:
                 record.last_urgency = int(urgency)
             if route_taken is not None:
                 record.last_route_taken = route_taken
-            if retrieved_doc_ids is not None:
-                record.last_retrieved_doc_ids = list(retrieved_doc_ids)
-            if red_flags_detected is not None:
-                record.last_red_flags_detected = list(red_flags_detected)
-            if recommended_specialty is not None:
-                record.recommended_specialty = _guard_scrubbed(recommended_specialty)
-            if symptom_category is not None:
-                record.symptom_category = symptom_category
+
             clean_prof = sanitize_patient_profile(patient_profile)
             if clean_prof:
-                record.patient_profile = {**(record.patient_profile or {}), **clean_prof}
-            record.turn_count = len(record.conversation_turns)
+                merged_profile = (
+                    copy.deepcopy(record.patient_profile) if record.patient_profile else {}
+                )
+                merged_profile.update(copy.deepcopy(clean_prof))
+                record.patient_profile = merged_profile
+
+            record.turn_count += 1
             record.last_latency_ms = round(float(latency_ms), 2)
             record.updated_at = now
 
@@ -287,7 +386,7 @@ class EphemeralSessionStore:
         """Return `(combined_scrubbed_text, projected_clarification_count)` for the next turn."""
         new_text = _guard_scrubbed(new_scrubbed_input)
         record = self.get_session(session_id)
-        if record is None:
+        if record is None or not record.scrubbed_history:
             return new_text, 0
         combined = TURN_SEPARATOR.join([*record.scrubbed_history, new_text])
         return combined, record.clarification_count + 1

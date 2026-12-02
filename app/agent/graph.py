@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import importlib
+import inspect
 import json
 import logging
+import re
 import time
 from collections.abc import Callable
 from pathlib import Path
@@ -27,6 +29,7 @@ from app.agent.state import TriageState
 from app.agent.tools import (
     build_greeting_response_fields,
     is_casual_greeting_or_chitchat,
+    sanitize_rationale_ar,
 )
 from app.core.config import configure_langsmith_tracing, settings
 from app.safety.pii_scrubber import (
@@ -79,6 +82,68 @@ MAX_CLARIFICATION_RATIONALE_AR: str = (
     "يُنصح بمراجعة الطبيب فوراً لإجراء الكشف الطبي المباشر وتقييم حالتك بدقة، "
     "وفي حال ظهور أي علامات خطورة جديدة توجه إلى أقرب طوارئ أو اتصل بالإسعاف (123)."
 )
+
+FOLLOWUP_GREETING_RATIONALE_AR: str = (
+    "أهلاً بيك مرة تانية! إحنا مكملين متابعة حالتك. "
+    "لو في أي أعراض جديدة أو تفاصيل إضافية تحب تضيفها اتفضل اكتبها."
+)
+
+FAREWELL_THANKS_RATIONALE_AR: str = (
+    "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها في أي وقت أنا موجود معاك دايماً."
+)
+
+FAREWELL_CLOSING_RATIONALE_AR: str = (
+    "مع السلامة وألف سلامة عليك! لو ظهرت أي أعراض جديدة أو احتجت استفسار في أي وقت أنا موجود لمساعدتك."
+)
+
+_FAREWELL_OR_THANKS_PHRASE = (
+    r"(?:شكرا(?:\s+(?:جزيلا|لك|ليك|يا\s*دكتور|جدا|اوي))?|"
+    r"الف\s+شكر|"
+    r"متشكر(?:\s+(?:جدا|اوي|ليك|يا\s*دكتور))?|"
+    r"تسلم(?:\s+(?:ايدك|لي|يا\s*دكتور))?|"
+    r"جزاك\s+الله(?:\s+خيرا)?|"
+    r"(?:الله\s+)?يعطيك\s+العافيه|"
+    r"ربنا\s+(?:يخليك|يبارك\s+فيك)|"
+    r"مع\s+السلامه|في\s+امان\s+الله|(?<!ال)\bسلام\b(?!\s+عليكم)|"
+    r"باي(?:\s+باي)?|goodbye|good\s+bye|bye|thanks(?:\s+a\s+lot)?|thank\s+you(?:\s+very\s+much)?|thx)"
+)
+
+_PURE_FAREWELL_OR_THANKS_RE = re.compile(
+    rf"^(?:{_FAREWELL_OR_THANKS_PHRASE})(?:[\s,،؟?\!.]+(?:{_FAREWELL_OR_THANKS_PHRASE}))*[\s\?؟!.,،]*$",
+    re.IGNORECASE,
+)
+
+_FAREWELL_OR_THANKS_SEARCH_RE = re.compile(_FAREWELL_OR_THANKS_PHRASE, re.IGNORECASE)
+
+_THANKS_ONLY_RE = re.compile(
+    r"(?:شكرا|الف\s+شكر|متشكر|تسلم|جزاك\s+الله|يعطيك\s+العافيه|ربنا\s+(?:يخليك|يبارك)|thanks|thank\s+you|thx)",
+    re.IGNORECASE,
+)
+
+_SHORT_CONFIRMATION_PHRASE = (
+    r"(?:تمام|كويس[هة]?|الحمد\s*لله|اه|ايوه|نعم|لا|ماشي|طيب|حاضر|اوكي?|ok|okay|yes|no|fine|good)"
+)
+
+_SHORT_CONFIRMATION_RE = re.compile(
+    rf"^(?:{_SHORT_CONFIRMATION_PHRASE})(?:[\s,،؟?\!.]+(?:{_SHORT_CONFIRMATION_PHRASE}))*[\s\?؟!.,،]*$",
+    re.IGNORECASE,
+)
+
+
+def _is_pure_farewell_or_thanks(text: str) -> bool:
+    """Return True if `text` is a standalone Arabic/English farewell or thank-you message."""
+    cleaned = normalize_arabic(text or "").strip()
+    if not cleaned:
+        return False
+    return bool(_PURE_FAREWELL_OR_THANKS_RE.match(cleaned))
+
+
+def _is_short_confirmation_reply(text: str) -> bool:
+    """Return True if `text` is a short conversational/confirmation reply (e.g. 'تمام', 'الحمد لله', 'لا')."""
+    cleaned = normalize_arabic(text or "").strip()
+    if not cleaned:
+        return False
+    return bool(_SHORT_CONFIRMATION_RE.match(cleaned))
 
 
 def _merge_unique(
@@ -209,22 +274,68 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
         list(prior_session.last_red_flags_detected) if prior_session is not None else []
     )
     prior_has_red_flag = bool(prior_red_flags)
+
+    turn_count = (
+        max(
+            int(getattr(prior_session, "turn_count", 0) or 0),
+            len(prior_session.conversation_turns),
+        )
+        if prior_session is not None
+        else 0
+    )
+    is_first_turn = turn_count == 0
+    conversation_context = format_conversation_context(prior_session)
+    chat_history = get_chat_history(prior_session)
+    previously_asked = get_previously_asked_questions(prior_session)
+
+    # Fix 2 (Part 2): Merge incoming sanitized partial patient_profile with prior session profile
+    # so partial updates add/update fields without wiping untouched keys like age/chronic_conditions.
+    prior_profile = (
+        sanitize_patient_profile(prior_session.patient_profile)
+        if prior_session is not None and prior_session.patient_profile
+        else None
+    )
+    incoming_raw_profile = state.get("patient_profile")
+    if incoming_raw_profile is not None and not isinstance(incoming_raw_profile, dict):
+        incoming_raw_profile = (
+            incoming_raw_profile.model_dump()
+            if hasattr(incoming_raw_profile, "model_dump")
+            else None
+        )
+    clean_new_profile = sanitize_patient_profile(incoming_raw_profile)
+    merged_profile: dict[str, Any] = {}
+    if prior_profile:
+        merged_profile.update(prior_profile)
+    if clean_new_profile:
+        for key, value in clean_new_profile.items():
+            if value is not None and value != "" and value != []:
+                merged_profile[key] = value
+    clean_profile = sanitize_patient_profile(merged_profile) if merged_profile else None
+    profile_ctx = format_patient_profile_context(clean_profile)
+    if profile_ctx:
+        conversation_context = f"بيانات المريض: {profile_ctx}\n{conversation_context}".strip()
+
+    # Fix 4: Guard against chitchat hijacking in active clinical sessions while still
+    # routing pure greetings and farewells cleanly to greeting_fast_path.
+    has_active_clinical_session = bool(
+        turn_count > 0
+        and prior_session is not None
+        and (
+            prior_session.scrubbed_history
+            or previously_asked
+            or getattr(prior_session, "asked_questions", None)
+        )
+    )
+    is_farewell = _is_pure_farewell_or_thanks(current_turn_scrubbed)
+    is_short_confirmation = _is_short_confirmation_reply(current_turn_scrubbed)
+    matches_greeting = is_casual_greeting_or_chitchat(current_turn_scrubbed) or is_farewell
     is_greeting = (
         not current_has_red_flag
         and not prior_has_red_flag
         and not validation.rejection_flag
-        and is_casual_greeting_or_chitchat(current_turn_scrubbed)
+        and matches_greeting
+        and not (has_active_clinical_session and is_short_confirmation and not is_farewell)
     )
-    conversation_context = format_conversation_context(prior_session)
-    chat_history = get_chat_history(prior_session)
-    previously_asked = get_previously_asked_questions(prior_session)
-    raw_profile = state.get("patient_profile") or (
-        prior_session.patient_profile if prior_session is not None else None
-    )
-    clean_profile = sanitize_patient_profile(raw_profile)
-    profile_ctx = format_patient_profile_context(clean_profile)
-    if profile_ctx:
-        conversation_context = f"بيانات المريض: {profile_ctx}\n{conversation_context}".strip()
 
     if is_greeting:
         prior_history = list(prior_session.scrubbed_history) if prior_session is not None else []
@@ -241,16 +352,22 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     ):
         prior_history = list(prior_session.scrubbed_history)
         prior_negated = list(prior_session.cumulative_negated_red_flags)
-        scrubbed_input = TURN_SEPARATOR.join([*prior_history, current_turn_scrubbed])
-        clarification_count = max(state_count, prior_session.clarification_count + 1)
+        scrubbed_input = (
+            TURN_SEPARATOR.join([*prior_history, current_turn_scrubbed])
+            if prior_history
+            else current_turn_scrubbed
+        )
+        clarification_count = (
+            max(state_count, prior_session.clarification_count + 1)
+            if prior_history
+            else max(state_count, prior_session.clarification_count)
+        )
         conversation_history = [*prior_history, current_turn_scrubbed]
     else:
         scrubbed_input = current_turn_scrubbed
         clarification_count = state_count
         conversation_history = [current_turn_scrubbed]
 
-    turn_count = len(prior_session.conversation_turns) if prior_session is not None else 0
-    is_first_turn = turn_count == 0
     max_reached = clarification_count >= MAX_CLARIFICATION_TURNS
 
     # Red flags on the combined multi-turn picture
@@ -345,7 +462,11 @@ def normalize_dialect_node(state: TriageState) -> TriageState:
     except ImportError:
         teammate_matches = None
     except Exception as exc:
-        logger.warning("Dialect normalizer adapter fallback triggered: %s", exc)
+        logger.warning(
+            "Dialect normalizer adapter fallback triggered (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
         teammate_matches = None
 
     if teammate_matches is not None:
@@ -538,13 +659,24 @@ def safe_rejection_node(state: TriageState) -> TriageState:
 
 
 def greeting_fast_path_node(state: TriageState) -> TriageState:
-    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/thanks without burning turns."""
+    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/farewells without burning clinical turns."""
     session_id = state.get("session_id", "fallback-session")
     current_turn = state.get("current_turn_scrubbed") or state.get("scrubbed_input", "")
     turn_count = int(state.get("turn_count", 0) or 0)
     specialty, questions, rationale_ar = build_greeting_response_fields(current_turn)
-    if turn_count > 0:
-        rationale_ar = "أهلاً بيك مرة تانية! إحنا مكملين متابعة حالتك، تحب تضيف أي تفاصيل جديدة عن الأعراض اللي اتكلمنا عنها؟"
+    norm_turn = normalize_arabic(current_turn)
+    is_farewell_or_thanks = bool(_FAREWELL_OR_THANKS_SEARCH_RE.search(norm_turn))
+
+    if is_farewell_or_thanks:
+        questions = []
+        if _THANKS_ONLY_RE.search(norm_turn):
+            rationale_ar = FAREWELL_THANKS_RATIONALE_AR
+        else:
+            rationale_ar = FAREWELL_CLOSING_RATIONALE_AR
+    elif turn_count > 0:
+        rationale_ar = FOLLOWUP_GREETING_RATIONALE_AR
+        questions = []
+
     citations = [get_default_citation("NHS-SYS-005")]
     final_urgency = UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
 
@@ -595,7 +727,11 @@ def retrieve_guidelines_node(state: TriageState) -> TriageState:
     except ImportError:
         pass
     except Exception as exc:
-        logger.warning("Retriever adapter fallback triggered: %s", exc)
+        logger.warning(
+            "Retriever adapter fallback triggered (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
 
     if not citations and linked_doc_ids:
         for doc_id in linked_doc_ids:
@@ -645,50 +781,258 @@ def set_clinical_assessor_hook(hook: ClinicalAssessorHook | None) -> None:
     _clinical_assessor_hook = hook or _default_clinical_assessor
 
 
+def _as_dict(obj: Any) -> dict[str, Any]:
+    """Convert Pydantic v2 models or plain dicts into a JSON-safe dict."""
+    if obj is None:
+        return {}
+    if hasattr(obj, "model_dump") and callable(obj.model_dump):
+        try:
+            dumped = obj.model_dump(mode="json")
+            return dumped if isinstance(dumped, dict) else {}
+        except TypeError:
+            dumped = obj.model_dump()
+            return dumped if isinstance(dumped, dict) else {}
+    if isinstance(obj, dict):
+        return dict(obj)
+    return {}
+
+
+def _parse_urgency_level(
+    value: Any, default: UrgencyLevel = UrgencyLevel.ROUTINE_SPECIALIST
+) -> UrgencyLevel:
+    """Safely coerce an enum/int/numeric-str urgency into `UrgencyLevel`."""
+    if isinstance(value, UrgencyLevel):
+        return value
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        coerced = int(value)
+        if coerced in (1, 2, 3, 4):
+            return UrgencyLevel(coerced)
+    except (TypeError, ValueError):
+        pass
+    return default
+
+
+def _invoke_with_supported_kwargs(
+    fn: Callable[..., Any],
+    candidate_kwargs: dict[str, Any],
+    alias_kwargs: dict[str, Any] | None = None,
+) -> Any:
+    """Invoke `fn` forwarding only kwargs compatible with its signature (supports Person 2 & mocks)."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return fn(**candidate_kwargs)
+
+    params = sig.parameters
+    if any(p.kind == inspect.Parameter.VAR_KEYWORD for p in params.values()):
+        return fn(**candidate_kwargs)
+
+    positional_args: list[Any] = []
+    call_kwargs: dict[str, Any] = {}
+    combined = dict(candidate_kwargs)
+    if alias_kwargs:
+        for key, val in alias_kwargs.items():
+            combined.setdefault(key, val)
+
+    for name, param in params.items():
+        if name not in combined:
+            continue
+        if param.kind == inspect.Parameter.POSITIONAL_ONLY:
+            positional_args.append(combined[name])
+        elif param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            call_kwargs[name] = combined[name]
+
+    return fn(*positional_args, **call_kwargs)
+
+
 def _invoke_dual_llm_pipeline(
     state: TriageState,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str] | None:
-    """Integration point for Person 2 (MedGemma - Verifier) when available."""
+) -> (
+    tuple[
+        SymptomCategory,
+        str,
+        UrgencyLevel,
+        list[SourceCitation],
+        list[str],
+        str,
+        dict[str, Any],
+        dict[str, Any],
+    ]
+    | None
+):
+    """Integration point for Person 2 (MedGemma -> Gemini Verifier) when available."""
     try:
         mg_mod = importlib.import_module("app.agent.medgemma")
         vf_mod = importlib.import_module("app.agent.verifier")
     except ImportError:
         return None
-    mg_fn = getattr(mg_mod, "analyze_with_medgemma", None) or getattr(mg_mod, "run_medgemma", None)
-    vf_fn = getattr(vf_mod, "verify_with_gemini", None) or getattr(vf_mod, "run_verifier", None)
+
+    mg_fn = (
+        getattr(mg_mod, "run_medgemma_analysis", None)
+        or getattr(mg_mod, "analyze_with_medgemma", None)
+        or getattr(mg_mod, "run_medgemma", None)
+    )
+    vf_fn = (
+        getattr(vf_mod, "run_gemini_verification", None)
+        or getattr(vf_mod, "verify_with_gemini", None)
+        or getattr(vf_mod, "run_verifier", None)
+    )
     if not callable(mg_fn) or not callable(vf_fn):
         return None
+
     try:
-        mg_out = mg_fn(
-            symptoms=state.get("scrubbed_input", ""),
-            patient_profile=state.get("patient_profile"),
-            conversation_context=state.get("conversation_context", ""),
-            citations=state.get("retrieved_citations", []),
+        scrubbed_input = str(state.get("scrubbed_input", "") or "")
+        normalized_input = str(state.get("normalized_input", "") or "")
+        matched_slang_terms = list(state.get("matched_slang_terms", []) or [])
+        retrieved_citations = list(state.get("retrieved_citations", []) or [])
+        patient_profile = state.get("patient_profile")
+        chat_history = [
+            str(turn) for turn in (state.get("conversation_history") or []) if str(turn).strip()
+        ]
+        conversation_context = str(state.get("conversation_context", "") or "")
+        clarification_count = int(state.get("clarification_count", 0) or 0)
+        previously_asked = list(state.get("previously_asked_questions", []) or [])
+
+        mg_out = _invoke_with_supported_kwargs(
+            mg_fn,
+            candidate_kwargs={
+                "scrubbed_input": scrubbed_input,
+                "normalized_input": normalized_input,
+                "matched_slang_terms": matched_slang_terms,
+                "retrieved_citations": retrieved_citations,
+                "patient_profile": patient_profile,
+                "chat_history": chat_history,
+                "conversation_context": conversation_context,
+                "clarification_count": clarification_count,
+            },
+            alias_kwargs={
+                "symptoms": scrubbed_input,
+                "citations": retrieved_citations,
+            },
         )
-        vf_out = vf_fn(
-            medgemma_output=mg_out,
-            citations=state.get("retrieved_citations", []),
-            patient_profile=state.get("patient_profile"),
-        )
-        if not isinstance(vf_out, dict):
+        if mg_out is None:
             return None
-        cat_raw = str(
-            vf_out.get(
-                "symptom_category", state.get("primary_category", SymptomCategory.UNKNOWN.value)
-            )
+
+        vf_out = _invoke_with_supported_kwargs(
+            vf_fn,
+            candidate_kwargs={
+                "scrubbed_input": scrubbed_input,
+                "medgemma_analysis": mg_out,
+                "retrieved_citations": retrieved_citations,
+                "matched_slang_terms": matched_slang_terms,
+                "patient_profile": patient_profile,
+                "chat_history": chat_history,
+                "conversation_context": conversation_context,
+                "clarification_count": clarification_count,
+                "previously_asked_questions": previously_asked,
+            },
+            alias_kwargs={
+                "medgemma_output": mg_out,
+                "citations": retrieved_citations,
+            },
         )
-        cat = (
-            SymptomCategory(cat_raw)
-            if cat_raw in {c.value for c in SymptomCategory}
-            else SymptomCategory.UNKNOWN
+        if vf_out is None:
+            return None
+
+        mg_dict = _as_dict(mg_out)
+        vf_dict = _as_dict(vf_out)
+        if not vf_dict:
+            return None
+
+        cat_raw = vf_dict.get("symptom_category") or mg_dict.get("symptom_category")
+        if isinstance(cat_raw, SymptomCategory):
+            cat = cat_raw
+        else:
+            cat_str = str(cat_raw or "").strip()
+            if cat_str in {c.value for c in SymptomCategory}:
+                cat = SymptomCategory(cat_str)
+            else:
+                state_cat = state.get("primary_category", SymptomCategory.UNKNOWN)
+                cat = (
+                    state_cat if isinstance(state_cat, SymptomCategory) else SymptomCategory.UNKNOWN
+                )
+
+        vf_urg_raw = (
+            vf_dict.get("verified_urgency")
+            if vf_dict.get("verified_urgency") is not None
+            else vf_dict.get("urgency_level")
         )
-        spec = str(vf_out.get("recommended_specialty") or "باطنة عامة")
-        urg = UrgencyLevel(int(vf_out.get("urgency_level", 1)))
-        qs = [str(q) for q in vf_out.get("clarifying_questions", []) if str(q).strip()]
-        rat = str(vf_out.get("rationale_ar") or "")
-        return cat, spec, urg, list(state.get("retrieved_citations", [])), qs, rat
+        vf_urg = _parse_urgency_level(vf_urg_raw, UrgencyLevel.ROUTINE_SPECIALIST)
+        mg_urg_raw = (
+            mg_dict.get("assessed_urgency")
+            if mg_dict.get("assessed_urgency") is not None
+            else mg_dict.get("urgency_level")
+        )
+        mg_urg = _parse_urgency_level(mg_urg_raw, UrgencyLevel.ROUTINE_SPECIALIST)
+        red_flag_suspected = bool(
+            vf_dict.get("red_flag_suspected") or mg_dict.get("red_flag_suspected")
+        )
+        urg = max(
+            mg_urg,
+            vf_urg,
+            UrgencyLevel.EMERGENCY_4 if red_flag_suspected else UrgencyLevel.ROUTINE_1,
+        )
+
+        spec = (
+            str(
+                vf_dict.get("recommended_specialty_ar")
+                or vf_dict.get("recommended_specialty")
+                or mg_dict.get("recommended_specialty_ar")
+                or "باطنة عامة"
+            ).strip()
+            or "باطنة عامة"
+        )
+
+        raw_rat = str(vf_dict.get("rationale_ar") or "").strip()
+        safe_rat = sanitize_rationale_ar(raw_rat, spec)
+
+        if urg == UrgencyLevel.EMERGENCY_4:
+            qs: list[str] = []
+        else:
+            seen_norm_qs = {
+                normalize_arabic(q).strip() for q in previously_asked if str(q).strip()
+            }
+            raw_qs = vf_dict.get("clarifying_questions") or []
+            qs = []
+            if isinstance(raw_qs, (list, tuple)):
+                for item in raw_qs:
+                    q_text = str(item).strip()
+                    if not q_text:
+                        continue
+                    q_norm = normalize_arabic(q_text).strip()
+                    if not q_norm or q_norm in seen_norm_qs:
+                        continue
+                    seen_norm_qs.add(q_norm)
+                    qs.append(q_text)
+                    if len(qs) >= 3:
+                        break
+
+        citations_by_id = {c.doc_id: c for c in retrieved_citations}
+        raw_selected_ids = (
+            vf_dict.get("selected_doc_ids") or mg_dict.get("rag_supporting_doc_ids") or []
+        )
+        selected_citations: list[SourceCitation] = []
+        seen_selected_ids: set[str] = set()
+        if isinstance(raw_selected_ids, (list, tuple)):
+            for doc_id in raw_selected_ids:
+                did = str(doc_id).strip()
+                if did and did in citations_by_id and did not in seen_selected_ids:
+                    selected_citations.append(citations_by_id[did])
+                    seen_selected_ids.add(did)
+        resolved_citations = selected_citations if selected_citations else retrieved_citations
+
+        return cat, spec, urg, resolved_citations, qs, safe_rat, mg_dict, vf_dict
     except Exception as exc:
-        logger.warning("Dual-LLM hook fallback triggered: %s", exc)
+        logger.warning(
+            "Dual-LLM hook fallback triggered (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
         return None
 
 
@@ -702,9 +1046,23 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         if _clinical_assessor_hook is _default_clinical_assessor
         else None
     )
-    category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-        dual_res if dual_res is not None else _clinical_assessor_hook(state)
-    )
+    medgemma_assessment: dict[str, Any] | None = None
+    verified_output: dict[str, Any] | None = None
+    if dual_res is not None:
+        (
+            category,
+            specialty,
+            llm_urgency,
+            route_citations,
+            questions,
+            custom_rationale,
+            medgemma_assessment,
+            verified_output,
+        ) = dual_res
+    else:
+        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
+            _clinical_assessor_hook(state)
+        )
 
     # Enforce Supremacy Rule: deterministic rule urgency can never be downgraded by LLM urgency
     final_urgency = apply_supremacy_rule(rule_urgency, llm_urgency)
@@ -768,7 +1126,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         escalation_triggered=escalation_triggered,
     )
 
-    return {
+    result_state: TriageState = {
         "primary_category": category,
         "recommended_specialty": specialty,
         "llm_urgency": llm_urgency,
@@ -782,6 +1140,11 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "route_taken": route_taken,
         "response": response,
     }
+    if medgemma_assessment is not None:
+        result_state["medgemma_assessment"] = medgemma_assessment
+    if verified_output is not None:
+        result_state["verified_output"] = verified_output
+    return result_state
 
 
 # ===========================================================================
@@ -851,6 +1214,8 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
     """Persist the scrubbed turn + routing metadata (zero PHI) so the next turn can merge context.
 
     Safe-rejection turns are never stored, so injected/prescription text cannot poison history.
+    Greeting fast-path turns ARE persisted (with `is_greeting=True`) so `turn_count` and
+    `patient_profile` carry forward without burning clinical clarification turns.
     Persistence failures must never break triage (SLO-07).
     """
     try:
@@ -859,10 +1224,11 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
         current_turn = final_state.get("current_turn_scrubbed")
         if (
             not isinstance(response, TriageResponse)
-            or route_taken in (None, "safe_rejection", "greeting_fast_path")
+            or route_taken in (None, "safe_rejection")
             or not current_turn
         ):
             return
+        is_greeting_route = route_taken == "greeting_fast_path"
         session_store.update_session(
             request.session_id,
             current_turn,
@@ -876,11 +1242,16 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             recommended_specialty=response.recommended_specialty,
             symptom_category=response.symptom_category.value,
             assistant_rationale=response.rationale_ar,
-            asked_questions=response.clarifying_questions,
+            asked_questions=[] if is_greeting_route else response.clarifying_questions,
             patient_profile=final_state.get("patient_profile"),
+            is_greeting=is_greeting_route,
         )
     except Exception as exc:  # pragma: no cover - defensive
-        logger.warning("Session persistence skipped: %s", exc)
+        logger.warning(
+            "Session persistence skipped (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
 
 
 def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
@@ -928,7 +1299,11 @@ def run_triage_agent_sync(request: TriageRequest) -> TriageResponse:
             return response
         return build_safe_fallback_response(session_id=request.session_id)
     except Exception as exc:
-        logger.error("Unhandled exception in run_triage_agent_sync: %s", exc, exc_info=True)
+        logger.error(
+            "Unhandled exception in run_triage_agent_sync (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
         return build_safe_fallback_response(session_id=request.session_id)
 
 
@@ -941,5 +1316,9 @@ async def run_triage_agent(request: TriageRequest) -> TriageResponse:
             return response
         return build_safe_fallback_response(session_id=request.session_id)
     except Exception as exc:
-        logger.error("Unhandled exception in run_triage_agent: %s", exc, exc_info=True)
+        logger.error(
+            "Unhandled exception in run_triage_agent (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
         return build_safe_fallback_response(session_id=request.session_id)
