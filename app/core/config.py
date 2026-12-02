@@ -92,6 +92,17 @@ class Settings(BaseSettings):
         default="", description="Shared secret token for X-Supervisor-Key header."
     )
 
+    # Authentication (JWT) & bootstrap admin account
+    JWT_SECRET_KEY: str = Field(
+        default="",
+        description="HS256 signing secret for access tokens. Required in production; when blank a "
+        "random per-process secret is used and supervisor routes stay on legacy key auth.",
+    )
+    JWT_EXPIRE_MINUTES: int = Field(default=1440, description="Access token lifetime (minutes).")
+    ADMIN_EMAIL: str = Field(default="", description="Bootstrap admin email (created on startup).")
+    ADMIN_PASSWORD: str = Field(default="", description="Bootstrap admin password (8-72 bytes).")
+    ADMIN_NAME: str = Field(default="Admin", description="Bootstrap admin display name.")
+
     # Audit Database (PostgreSQL) Settings
     DATABASE_URL: str = Field(
         default="postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5432/shefaguide_audit",

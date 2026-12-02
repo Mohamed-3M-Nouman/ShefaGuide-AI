@@ -21,17 +21,20 @@ Security:
   * Login failures return one generic message, and unknown emails still run a bcrypt check,
     so the endpoint does not reveal which emails are registered.
 
-Configuration (environment variables, read here so `app/core/config.py` stays untouched):
+  * A live database failure returns 503 (never a 500); only the exception type is logged.
+  * bcrypt runs in a worker thread so hashing never blocks the event loop.
+
+Configuration (`app.core.config.Settings`, so values load from `.env` under uvicorn):
 
     JWT_SECRET_KEY          signing secret (required in production; random per process if unset)
     JWT_EXPIRE_MINUTES      token lifetime, default 1440 (24 h)
-    ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME   optional bootstrap admin created at startup
+    ADMIN_EMAIL / ADMIN_PASSWORD / ADMIN_NAME   optional bootstrap admin created (or reset) at startup
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
 import secrets
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
@@ -42,9 +45,10 @@ import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
+from app.core.config import settings
 from app.db.crud import (
     create_session_factory,
     create_user,
@@ -77,15 +81,20 @@ def _generated_secret() -> str:
     return secrets.token_urlsafe(48)
 
 
+def jwt_auth_configured() -> bool:
+    """True when a real JWT_SECRET_KEY is set (tokens survive restarts; JWT auth is enforced)."""
+    return bool((settings.JWT_SECRET_KEY or "").strip())
+
+
 def get_jwt_secret() -> str:
-    secret = (os.getenv("JWT_SECRET_KEY") or "").strip()
+    secret = (settings.JWT_SECRET_KEY or "").strip()
     return secret or _generated_secret()
 
 
 def get_token_expire_minutes() -> int:
     try:
-        minutes = int(os.getenv("JWT_EXPIRE_MINUTES", DEFAULT_TOKEN_EXPIRE_MINUTES))
-    except ValueError:
+        minutes = int(settings.JWT_EXPIRE_MINUTES)
+    except (TypeError, ValueError):
         return DEFAULT_TOKEN_EXPIRE_MINUTES
     return minutes if minutes > 0 else DEFAULT_TOKEN_EXPIRE_MINUTES
 
@@ -98,10 +107,23 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: str, password_hash: str) -> bool:
+    password_bytes = password.encode("utf-8")
+    # No stored password can be longer than 72 bytes (sign-up rejects them), and bcrypt 5
+    # raises on longer input instead of truncating: treat it as a plain mismatch.
+    if len(password_bytes) > BCRYPT_MAX_PASSWORD_BYTES:
+        return False
     try:
-        return bcrypt.checkpw(password.encode("utf-8"), password_hash.encode("ascii"))
+        return bcrypt.checkpw(password_bytes, password_hash.encode("ascii"))
     except ValueError:
         return False
+
+
+async def hash_password_async(password: str) -> str:
+    return await asyncio.to_thread(hash_password, password)
+
+
+async def verify_password_async(password: str, password_hash: str) -> bool:
+    return await asyncio.to_thread(verify_password, password, password_hash)
 
 
 @lru_cache(maxsize=1)
@@ -145,12 +167,24 @@ def decode_access_token(token: str) -> TokenClaims | None:
         return None
 
 
-def is_admin_token(token: str | None) -> bool:
-    """Signature/expiry/role check only (no DB). Used by the legacy supervisor-key dependency."""
-    if not token:
+async def is_active_admin_token(token: str | None, engine: AsyncEngine | None) -> bool:
+    """True only for a valid token of an account that is STILL an active admin in the database.
+
+    A deactivated or demoted admin is rejected even while the token has not expired. Without a
+    database the role cannot be confirmed, so the token is rejected. Never raises.
+    """
+    if not token or engine is None:
         return False
     claims = decode_access_token(token)
-    return claims is not None and claims.role is UserRole.ADMIN
+    if claims is None or claims.role is not UserRole.ADMIN:
+        return False
+    try:
+        async with create_session_factory(engine)() as session:
+            user = await get_user_by_id(session, claims.user_id)
+    except (SQLAlchemyError, OSError) as exc:
+        logger.warning("Admin token check failed: %s", type(exc).__name__)
+        return False
+    return user is not None and user.is_active and user.role == UserRole.ADMIN.value
 
 
 def bearer_token_from_header(authorization: str | None) -> str | None:
@@ -264,6 +298,14 @@ def get_db_engine(request: Request) -> AsyncEngine:
     return engine
 
 
+def _db_unavailable(exc: BaseException) -> HTTPException:
+    logger.warning("Account database error: %s", type(exc).__name__)
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail="Account database is unavailable",
+    )
+
+
 def _unauthorized(detail: str = "Not authenticated") -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -282,8 +324,11 @@ async def get_current_user(
     claims = decode_access_token(credentials.credentials)
     if claims is None:
         raise _unauthorized("Invalid or expired token")
-    async with create_session_factory(engine)() as session:
-        user = await get_user_by_id(session, claims.user_id)
+    try:
+        async with create_session_factory(engine)() as session:
+            user = await get_user_by_id(session, claims.user_id)
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
     if user is None or not user.is_active:
         raise _unauthorized("Invalid or expired token")
     return user
@@ -308,7 +353,7 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
     summary="Create a patient account with its medical profile",
 )
 async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engine)) -> AuthResponse:
-    password_hash = hash_password(body.password)
+    password_hash = await hash_password_async(body.password)
     try:
         async with create_session_factory(engine)() as session, session.begin():
             if await get_user_by_email(session, body.email) is not None:
@@ -330,17 +375,22 @@ async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engin
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT, detail="Email is already registered"
         ) from exc
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
     return _auth_response(user)
 
 
 @router.post("/login", response_model=AuthResponse, summary="Log in with email and password")
 async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)) -> AuthResponse:
-    async with create_session_factory(engine)() as session:
-        user = await get_user_by_email(session, body.email)
+    try:
+        async with create_session_factory(engine)() as session:
+            user = await get_user_by_email(session, body.email)
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
     if user is None:
-        verify_password(body.password, _dummy_hash())
+        await verify_password_async(body.password, _dummy_hash())
         raise _unauthorized(INVALID_CREDENTIALS_MESSAGE)
-    if not verify_password(body.password, user.password_hash) or not user.is_active:
+    if not await verify_password_async(body.password, user.password_hash) or not user.is_active:
         raise _unauthorized(INVALID_CREDENTIALS_MESSAGE)
     return _auth_response(user)
 
@@ -354,9 +404,14 @@ async def me(user: User = Depends(get_current_user)) -> UserOut:
 
 
 async def seed_admin_from_env(engine: AsyncEngine | None) -> bool:
-    """Create (or promote) the admin from ADMIN_EMAIL / ADMIN_PASSWORD. Never raises."""
-    email = (os.getenv("ADMIN_EMAIL") or "").strip()
-    password = os.getenv("ADMIN_PASSWORD") or ""
+    """Create the admin from ADMIN_EMAIL / ADMIN_PASSWORD, or reset an existing account to it.
+
+    The environment is the source of truth: an existing account with ADMIN_EMAIL becomes an
+    active admin whose password is ADMIN_PASSWORD, so a patient who registered that email
+    first cannot keep logging in as admin with their own password. Never raises.
+    """
+    email = (settings.ADMIN_EMAIL or "").strip()
+    password = settings.ADMIN_PASSWORD or ""
     if engine is None or not email or not password:
         return False
     if len(password) < MIN_PASSWORD_LENGTH or len(password.encode()) > BCRYPT_MAX_PASSWORD_BYTES:
@@ -366,9 +421,9 @@ async def seed_admin_from_env(engine: AsyncEngine | None) -> bool:
         async with create_session_factory(engine)() as session, session.begin():
             _, created = await ensure_admin_user(
                 session,
-                name=(os.getenv("ADMIN_NAME") or "Admin").strip() or "Admin",
+                name=(settings.ADMIN_NAME or "Admin").strip() or "Admin",
                 email=email,
-                password_hash=hash_password(password),
+                password_hash=await hash_password_async(password),
             )
         logger.info("Bootstrap admin %s.", "created" if created else "already present")
         return True

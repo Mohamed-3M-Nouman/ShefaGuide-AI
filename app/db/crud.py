@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
@@ -376,15 +377,17 @@ async def create_user(
 async def ensure_admin_user(
     session: AsyncSession, *, name: str, email: str, password_hash: str
 ) -> tuple[User, bool]:
-    """Create the bootstrap admin if no account uses `email`. Returns (user, created).
+    """Create the bootstrap admin, or reset the account that already uses `email`.
 
-    An existing account with that email is promoted to admin; its password is left unchanged.
+    Returns (user, created). An existing account is made an active admin and its password is
+    replaced with `password_hash`, so its previous owner's password stops working.
     """
     existing = await get_user_by_email(session, email)
     if existing is not None:
-        if existing.role != UserRole.ADMIN.value:
-            existing.role = UserRole.ADMIN.value
-            await session.flush()
+        existing.role = UserRole.ADMIN.value
+        existing.is_active = True
+        existing.password_hash = password_hash
+        await session.flush()
         return existing, False
     user = await create_user(
         session, name=name, email=email, password_hash=password_hash, role=UserRole.ADMIN
@@ -397,11 +400,22 @@ async def ensure_admin_user(
 _MAX_ERROR_MESSAGE_CHARS: int = 2000
 
 
+# SQLAlchemy DBAPIError messages embed the failing statement and its bound values, e.g.
+# "...\n[SQL: INSERT INTO users ...]\n[parameters: ('Mona', 'mona@x.com', ...)]". The values can
+# hold a patient's name or condition, so everything from the first such marker is dropped.
+_SQL_DETAIL_MARKER = re.compile(r"\[(?:SQL|parameters|Background on this error)\b", re.IGNORECASE)
+
+
+def _strip_sql_details(text: str) -> str:
+    match = _SQL_DETAIL_MARKER.search(text)
+    return text[: match.start()].rstrip() if match else text
+
+
 def _scrub_error_text(value: str | None, max_chars: int = _MAX_ERROR_MESSAGE_CHARS) -> str | None:
-    """Scrub and truncate error text. Never raises: if PII survives, the text is dropped."""
+    """Strip SQL details, scrub PII and truncate. Never raises: if PII survives, it is dropped."""
     if value is None:
         return None
-    scrubbed = scrub_pii(str(value))[:max_chars]
+    scrubbed = scrub_pii(_strip_sql_details(str(value)))[:max_chars]
     if contains_pii(scrubbed):
         return "[REDACTED]"
     return scrubbed
@@ -422,7 +436,7 @@ async def create_error_log(
         error_type=(_scrub_error_text(error_type, 128) or "UnknownError"),
         message=_scrub_error_text(message) or "",
         session_id=_scrub_error_text(session_id, 64),
-        source=(source or "server")[:32],
+        source=_scrub_error_text(source or "server", 32) or "server",
     )
     session.add(row)
     await session.flush()

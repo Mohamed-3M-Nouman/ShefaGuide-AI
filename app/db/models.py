@@ -24,10 +24,10 @@ Accounts, patient medical profile and admin error log:
     id             INTEGER PK           user_id   INT PK/FK       id          INTEGER PK
     name           VARCHAR(120)         age       SMALLINT 0..130 timestamp   TIMESTAMPTZ idx
     email          VARCHAR(254) unique  gender    male | female   endpoint    TEXT (scrubbed)
-    password_hash  VARCHAR(128) bcrypt  chronic_conditions JSONB  error_type  VARCHAR(128) idx
+    password_hash  VARCHAR(128) bcrypt  chronic_conditions JSONB  error_type  TEXT scrubbed idx
     role           patient | admin      allergies          JSONB  message     TEXT (scrubbed)
     is_active      BOOLEAN              updated_at TIMESTAMPTZ    session_id  TEXT (scrubbed)
-    created_at     TIMESTAMPTZ                                    source      server | model | ...
+    created_at     TIMESTAMPTZ                                    source      TEXT scrubbed
 
 Covers FR-11 (urgent escalation dashboard), FR-12 (anonymized interaction logging) and
 NFR-04 (traceability to tool state and RAG document IDs).
@@ -272,7 +272,7 @@ class ErrorLog(Base):
         DateTime(timezone=True), nullable=False, default=_utcnow, index=True
     )
     endpoint: Mapped[str | None] = mapped_column(ScrubbedText)
-    error_type: Mapped[str] = mapped_column(String(128), nullable=False, index=True)
+    error_type: Mapped[str] = mapped_column(ScrubbedText, nullable=False, index=True)
     message: Mapped[str] = mapped_column(ScrubbedText, nullable=False)
     session_id: Mapped[str | None] = mapped_column(ScrubbedText)
-    source: Mapped[str] = mapped_column(String(32), nullable=False, default="server")
+    source: Mapped[str] = mapped_column(ScrubbedText, nullable=False, default="server")

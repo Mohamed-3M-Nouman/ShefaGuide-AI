@@ -23,10 +23,12 @@ from sqlalchemy.pool import NullPool
 
 from app.api import auth
 from app.core.config import settings
+from app.core.rate_limiter import rate_limiter
 from app.db.crud import create_engine, create_session_factory, list_error_logs, record_error
 from app.db.models import Base, User
 from app.main import create_app
 from app.safety.pii_scrubber import contains_pii
+from app.services import triage_service
 
 TEST_SECRET = "test-jwt-secret-for-pytest-only-0123456789"
 ADMIN_EMAIL = "admin@shefaguide.test"
@@ -68,13 +70,15 @@ def engine(tmp_path: Path) -> Generator[AsyncEngine, None, None]:
 
 @pytest.fixture
 def app(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
-    monkeypatch.setenv("JWT_SECRET_KEY", TEST_SECRET)
-    monkeypatch.setenv("ADMIN_EMAIL", ADMIN_EMAIL)
-    monkeypatch.setenv("ADMIN_PASSWORD", ADMIN_PASSWORD)
-    monkeypatch.setenv("ADMIN_NAME", "Clinic Admin")
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", TEST_SECRET)
+    monkeypatch.setattr(settings, "ADMIN_EMAIL", ADMIN_EMAIL)
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", ADMIN_PASSWORD)
+    monkeypatch.setattr(settings, "ADMIN_NAME", "Clinic Admin")
     monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", SUPERVISOR_KEY)
+    rate_limiter.reset()
     application = create_app()
     application.state.db_engine = engine  # injected: lifespan skips init, so seed explicitly
+    application.state.sync_audit = True
     _run(auth.seed_admin_from_env(engine))
 
     def boom(phone: str = "") -> None:
@@ -256,15 +260,30 @@ def test_admin_bootstrap_login_has_admin_role(client: TestClient) -> None:
     assert response.json()["user"]["name"] == "Clinic Admin"
 
 
-def test_admin_bootstrap_is_idempotent_and_promotes(
+def test_admin_bootstrap_is_idempotent(client: TestClient, engine: AsyncEngine) -> None:
+    assert _run(auth.seed_admin_from_env(engine)) is True  # second run: no duplicate
+
+    async def _count() -> int:
+        async with create_session_factory(engine)() as session:
+            return len((await session.scalars(select(User))).all())
+
+    assert _run(_count()) == 1
+    assert _login(client, ADMIN_EMAIL, ADMIN_PASSWORD).json()["role"] == "admin"
+
+
+def test_admin_bootstrap_takes_over_existing_account(
     client: TestClient, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert _run(auth.seed_admin_from_env(engine)) is True  # second run: no duplicate
+    """A patient who registered ADMIN_EMAIL first must NOT become admin with their own password."""
     _signup(client)
-    monkeypatch.setenv("ADMIN_EMAIL", PATIENT["email"])
+    _set_user_fields(engine, PATIENT["email"], is_active=False)
+    monkeypatch.setattr(settings, "ADMIN_EMAIL", PATIENT["email"])
     assert _run(auth.seed_admin_from_env(engine)) is True
-    promoted = _login(client, PATIENT["email"], PATIENT["password"])
-    assert promoted.json()["role"] == "admin"
+
+    assert _login(client, PATIENT["email"], PATIENT["password"]).status_code == 401
+    taken_over = _login(client, PATIENT["email"], ADMIN_PASSWORD)
+    assert taken_over.status_code == 200
+    assert taken_over.json()["role"] == "admin"  # active again, with the env password
 
 
 # --------------------------------------------------------------------------- #13 error log
@@ -369,3 +388,143 @@ def test_supervisor_routes_accept_admin_jwt(client: TestClient) -> None:
         params={"once": "true", "replay_recent": "false", "access_token": admin_token},
     )
     assert sse.status_code == 200
+
+
+# --------------------------------------------------------------------------- review hardening
+
+
+def _set_user_fields(engine: AsyncEngine, email: str, **fields: Any) -> None:
+    async def _update() -> None:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await session.scalar(select(User).where(User.email == email.lower()))
+            for key, value in fields.items():
+                setattr(user, key, value)
+
+    _run(_update())
+
+
+def test_deactivated_or_demoted_admin_token_is_rejected(
+    client: TestClient, engine: AsyncEngine
+) -> None:
+    admin = _bearer(_admin_token(client))
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 200
+
+    _set_user_fields(engine, ADMIN_EMAIL, is_active=False)
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 401
+    assert client.get("/api/v1/audit-logs", headers=admin).status_code == 401
+    assert client.get("/api/v1/admin/errors", headers=admin).status_code == 401
+
+    _set_user_fields(engine, ADMIN_EMAIL, is_active=True, role="patient")
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 401
+    assert client.get("/api/v1/admin/errors", headers=admin).status_code == 403
+
+
+def test_access_token_query_only_works_on_sse_stream(client: TestClient) -> None:
+    token = _admin_token(client)
+    assert client.get("/api/v1/audit-logs", params={"access_token": token}).status_code == 401
+    assert client.get("/api/v1/escalations", params={"access_token": token}).status_code == 401
+    sse = client.get(
+        "/api/v1/escalations/stream",
+        params={"once": "true", "replay_recent": "false", "access_token": token},
+    )
+    assert sse.status_code == 200
+
+
+def test_blank_supervisor_key_requires_admin_jwt_when_jwt_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", "")
+    patient = _bearer(_signup(client).json()["access_token"])
+    admin = _bearer(_admin_token(client))
+    assert client.get("/api/v1/escalations").status_code == 401
+    assert client.get("/api/v1/escalations", headers=patient).status_code == 401
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 200
+
+    # Local dev with neither secret configured keeps the previous open behaviour.
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "")
+    assert client.get("/api/v1/escalations").status_code == 200
+
+
+def test_auth_returns_503_when_database_dies_after_startup(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = create_engine("postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none", poolclass=NullPool)
+    app.state.db_engine = dead
+    token = auth.create_access_token(1, "patient")
+    try:
+        with TestClient(app, headers={}, raise_server_exceptions=False) as test_client:
+            assert _signup(test_client).status_code == 503
+            assert _login(test_client, PATIENT["email"], PATIENT["password"]).status_code == 503
+            me = test_client.get("/api/v1/auth/me", headers=_bearer(token))
+            assert me.status_code == 503
+            assert me.json() == {"detail": "Account database is unavailable"}
+    finally:
+        _run(dead.dispose())
+
+
+def test_overlong_password_login_is_401_not_500(client: TestClient) -> None:
+    _signup(client)
+    assert auth.verify_password("x" * 100, auth.hash_password("short-pass")) is False
+    assert _login(client, PATIENT["email"], "x" * 100).status_code == 401
+
+
+def test_triage_pipeline_failure_is_logged_as_model_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _crash(*_args: Any, **_kwargs: Any) -> Any:
+        raise TimeoutError("Gemini verifier timed out for 01012345678")
+
+    monkeypatch.setattr(triage_service, "process_triage", _crash)
+    triage = client.post(
+        "/api/v1/triage",
+        json={"session_id": "sess_model_err1", "user_input": "عندي صداع", "input_mode": "text"},
+    )
+    assert triage.status_code == 200  # the patient still gets the safe fallback
+    voice = client.post(
+        "/api/v1/voice/triage",
+        json={"session_id": "sess_model_err2", "fallback_text": "عندي كحة"},
+    )
+    assert voice.status_code == 200
+
+    errors = client.get(
+        "/api/v1/admin/errors", params={"source": "model"}, headers=_bearer(_admin_token(client))
+    ).json()
+    by_endpoint = {e["endpoint"]: e for e in errors}
+    assert set(by_endpoint) == {"/api/v1/triage", "/api/v1/voice/triage"}
+    for item in errors:
+        assert item["error_type"] == "TimeoutError" and item["source"] == "model"
+        assert "01012345678" not in item["message"] and "[REDACTED]" in item["message"]
+    assert by_endpoint["/api/v1/triage"]["session_id"] == "sess_model_err1"
+
+
+def test_error_log_drops_sql_and_scrubs_every_column(engine: AsyncEngine) -> None:
+    message = (
+        "(asyncpg.exceptions.UniqueViolationError) duplicate key\n"
+        "[SQL: INSERT INTO users (name, email) VALUES ($1, $2)]\n"
+        "[parameters: ('Mona Ahmed', 'mona@example.com')]\n"
+        "(Background on this error at: https://sqlalche.me/e/20/gkpj)"
+    )
+    assert _run(
+        record_error(
+            engine,
+            error_type="IntegrityError 01012345678",
+            message=message,
+            endpoint="/api/v1/x/01012345678",
+            session_id="sess_abc12345",
+            source="model 01012345678",
+        )
+    )
+
+    async def _raw() -> tuple[Any, ...]:
+        async with engine.connect() as conn:
+            return (
+                await conn.execute(
+                    text("SELECT error_type, message, endpoint, session_id, source FROM error_logs")
+                )
+            ).one()
+
+    error_type, stored_message, endpoint, _session_id, source = _run(_raw())
+    assert stored_message == "(asyncpg.exceptions.UniqueViolationError) duplicate key"
+    assert "Mona" not in stored_message and "mona@example.com" not in stored_message
+    for value in (error_type, endpoint, source):
+        assert "01012345678" not in value and not contains_pii(value)

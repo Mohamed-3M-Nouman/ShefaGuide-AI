@@ -25,7 +25,12 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent.session_store import SessionRecord, session_store
-from app.api.auth import bearer_token_from_header, is_admin_token, require_admin
+from app.api.auth import (
+    bearer_token_from_header,
+    is_active_admin_token,
+    jwt_auth_configured,
+    require_admin,
+)
 from app.api.auth import router as auth_router
 from app.core.config import settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
@@ -64,22 +69,40 @@ SSE_STREAM_HEADERS: dict[str, str] = {
 }
 
 
-def require_supervisor_key(
+def _is_sse_stream_path(path: str) -> bool:
+    return path.rstrip("/").endswith("/escalations/stream")
+
+
+async def require_supervisor_key(
+    request: Request,
     x_supervisor_key: str | None = Header(default=None, alias="X-Supervisor-Key"),
     supervisor_key: str | None = Query(default=None),
     authorization: str | None = Header(default=None),
     access_token: str | None = Query(default=None),
 ) -> None:
-    """Enforce FR-11 X-Supervisor-Key auth when SUPERVISOR_API_KEY is configured.
+    """Supervisor dashboard auth (FR-11): an active admin JWT or the X-Supervisor-Key.
 
-    An admin JWT is accepted as well, as `Authorization: Bearer <token>` or, for SSE
-    (EventSource cannot send headers), the `access_token` query parameter.
+    * Admin JWT: `Authorization: Bearer <token>`. Only the SSE stream also takes it as the
+      `access_token` query parameter, because EventSource cannot send headers. The account
+      must still be an active admin in the database.
+    * X-Supervisor-Key: compared in constant time when SUPERVISOR_API_KEY is set.
+    * With SUPERVISOR_API_KEY blank, the routes require an admin JWT whenever JWT_SECRET_KEY is
+      configured. Only when neither is configured (local dev) do they stay open, as before.
     """
+    token = bearer_token_from_header(authorization)
+    if token is None and access_token and _is_sse_stream_path(request.url.path):
+        token = access_token
+    if token and await is_active_admin_token(token, getattr(request.app.state, "db_engine", None)):
+        return
     expected = (settings.SUPERVISOR_API_KEY or "").strip()
     if not expected:
-        return
-    if is_admin_token(bearer_token_from_header(authorization) or access_token):
-        return
+        if not jwt_auth_configured():
+            return
+        raise StarletteHTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Admin authentication required",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
     provided = (x_supervisor_key or supervisor_key or "").strip()
     if not provided or not secrets.compare_digest(provided, expected):
         raise StarletteHTTPException(
@@ -415,6 +438,22 @@ def _is_auth_path(path: str) -> bool:
     return path.rstrip("/").startswith(f"{settings.API_V1_PREFIX}/auth")
 
 
+async def _record_model_error(
+    engine: Any, exc: BaseException, endpoint: str, session_id: str | None
+) -> None:
+    """Record a triage/agent pipeline failure that was answered with a safe fallback (#13)."""
+    from app.db.crud import record_error
+
+    await record_error(
+        engine,
+        error_type=type(exc).__name__,
+        message=str(exc) or type(exc).__name__,
+        endpoint=endpoint,
+        session_id=session_id,
+        source="model",
+    )
+
+
 async def _record_gateway_error(request: Request, exc: BaseException) -> None:
     """Best-effort write to `error_logs` (#13); never raises and never blocks the fallback."""
     try:
@@ -542,7 +581,9 @@ def create_app() -> FastAPI:
         from app.db.crud import create_engine, init_db
 
         log_gemini_startup_status()
-        if not (settings.SUPERVISOR_API_KEY or "").strip():
+        if not (settings.SUPERVISOR_API_KEY or "").strip() and jwt_auth_configured():
+            logger.info("SUPERVISOR_API_KEY is blank; supervisor routes require an admin JWT.")
+        elif not (settings.SUPERVISOR_API_KEY or "").strip():
             logger.warning(
                 "SECURITY WARNING: SUPERVISOR_API_KEY is unset or blank; supervisor dashboard "
                 "endpoints are running fail-open without authentication."
@@ -735,7 +776,11 @@ def create_app() -> FastAPI:
     @app.exception_handler(Exception)
     async def global_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """Global catch-all exception handler enforcing SLO-07 safe fallback."""
-        logger.error("Unhandled gateway exception on %s: %s", request.url.path, scrub_pii(str(exc)))
+        logger.error(
+            "Unhandled gateway exception on %s: %s",
+            scrub_pii(request.url.path),
+            scrub_pii(str(exc)),
+        )
         await _record_gateway_error(request, exc)
         path = request.url.path
         if _is_triage_path(path):
@@ -895,6 +940,18 @@ def create_app() -> FastAPI:
             return response
         except Exception as exc:
             logger.error("Internal triage exception: %s", scrub_pii(str(exc)))
+            if sync_mode:
+                await _record_model_error(
+                    getattr(app.state, "db_engine", None), exc, request.url.path, payload.session_id
+                )
+            else:
+                background_tasks.add_task(
+                    _record_model_error,
+                    getattr(app.state, "db_engine", None),
+                    exc,
+                    request.url.path,
+                    payload.session_id,
+                )
             fallback = triage_service.create_fallback_triage_response(
                 session_id=payload.session_id,
                 rationale_ar=(
@@ -1082,6 +1139,21 @@ def create_app() -> FastAPI:
                 await _schedule_voice_audit(transcribed_text, triage_response, elapsed_ms)
             except Exception as exc:
                 logger.error("Voice triage pipeline exception: %s", scrub_pii(str(exc)))
+                if sync_mode:
+                    await _record_model_error(
+                        getattr(app.state, "db_engine", None),
+                        exc,
+                        request.url.path,
+                        payload.session_id,
+                    )
+                else:
+                    background_tasks.add_task(
+                        _record_model_error,
+                        getattr(app.state, "db_engine", None),
+                        exc,
+                        request.url.path,
+                        payload.session_id,
+                    )
                 triage_response = create_fallback_triage_response(
                     session_id=payload.session_id,
                     rationale_ar=(
