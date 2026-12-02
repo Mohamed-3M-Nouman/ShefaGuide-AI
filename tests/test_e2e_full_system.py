@@ -127,8 +127,13 @@ def test_e2e_greeting_fast_path_and_multi_turn_convergence(isolated_e2e_app: Any
         assert d1["escalation_triggered"] is False
         assert "شفاء جايد" in d1["rationale_ar"]
         assert len(d1["clarifying_questions"]) >= 1
-        # Greeting must NOT burn Turn 1 or pollute session_store history
-        assert session_store.get_session(sid) is None
+        # Greeting persists turn_count without burning clinical clarification_count or polluting scrubbed_history
+        rec1 = session_store.get_session(sid)
+        assert rec1 is not None
+        assert rec1.turn_count == 1
+        assert rec1.clarification_count == 0
+        assert rec1.scrubbed_history == []
+        assert rec1.last_route_taken == "greeting_fast_path"
 
         # Turn 2: Real symptom from PR #8 slang (should route GI, NOT UNKNOWN, NOT Level 4)
         r2 = client.post(
@@ -147,7 +152,8 @@ def test_e2e_greeting_fast_path_and_multi_turn_convergence(isolated_e2e_app: Any
         assert len(d2["clarifying_questions"]) >= 1
         rec2 = session_store.get_session(sid)
         assert rec2 is not None and rec2.clarification_count == 0
-        assert len(rec2.conversation_turns) == 1
+        assert len(rec2.scrubbed_history) == 1
+        assert len(rec2.conversation_turns) == 2
 
         # Turn 3: Terse follow-up answer -> converges with clarifying_questions == []
         r3 = client.post(
@@ -162,7 +168,8 @@ def test_e2e_greeting_fast_path_and_multi_turn_convergence(isolated_e2e_app: Any
         assert all(c["doc_id"] in CORPUS_DOC_IDS for c in d3["citations"])
         rec3 = session_store.get_session(sid)
         assert rec3 is not None and rec3.clarification_count == 1
-        assert len(rec3.conversation_turns) == 2
+        assert len(rec3.scrubbed_history) == 2
+        assert len(rec3.conversation_turns) == 3
 
 
 # ===========================================================================

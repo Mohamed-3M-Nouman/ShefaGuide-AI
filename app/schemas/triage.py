@@ -107,6 +107,10 @@ class TriageRequest(BaseModel):
     input_mode: Literal["text", "voice"] = Field(
         default="text", description="Input modality (text or transcribed voice)."
     )
+    patient_profile: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional patient medical profile (age, gender, chronic_conditions, allergies).",
+    )
 
 
 class TriageResponse(BaseModel):
