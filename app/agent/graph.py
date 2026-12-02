@@ -25,6 +25,7 @@ from app.agent.tools import (
     build_greeting_response_fields,
     is_casual_greeting_or_chitchat,
 )
+from app.core.config import configure_langsmith_tracing, settings
 from app.safety.pii_scrubber import (
     ARABIC_NAME_INTRO_PATTERN,
     EGYPTIAN_NATIONAL_ID_PATTERN,
@@ -40,7 +41,7 @@ from app.safety.red_flags import (
     evaluate_red_flags,
     normalize_arabic,
 )
-from app.safety.validator import validate_user_input
+from app.safety.validator import ValidationResult, validate_user_input
 from app.schemas.triage import (
     DEFAULT_DISCLAIMER_AR,
     SourceCitation,
@@ -169,17 +170,28 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     """Node 1: Scrub PII/PHI FIRST (SLO-08), then evaluate red flags and input safety."""
     raw_input = state.get("raw_input", "")
     session_id = state.get("session_id", "")
-    pii_types = _detect_pii_types(raw_input)
+    pre_detected_pii = state.get("pii_types_detected") or state.get("pii_redacted_types") or []
+    pii_types = _merge_unique(pre_detected_pii, _detect_pii_types(raw_input))
 
     # SLO-08: scrub first; only the scrubbed turn is ever validated, merged, or stored.
     current_turn_scrubbed = scrub_pii(raw_input)
 
     # Evaluate deterministic safety validator (prompt injection & medication requests)
-    validation = validate_user_input(current_turn_scrubbed)
-    if not validation.rejection_flag and raw_input:
-        raw_validation = validate_user_input(raw_input)
-        if raw_validation.rejection_flag:
-            validation = raw_validation
+    pre_validation = state.get("validation_result")
+    if pre_validation is not None and getattr(pre_validation, "rejection_flag", False):
+        validation = pre_validation
+    elif state.get("is_valid_input") is False and state.get("rejection_reason_ar"):
+        validation = ValidationResult(
+            is_safe=False,
+            rejection_flag=True,
+            safe_response_ar=state["rejection_reason_ar"],
+        )
+    else:
+        validation = validate_user_input(current_turn_scrubbed)
+        if not validation.rejection_flag and raw_input:
+            raw_validation = validate_user_input(raw_input)
+            if raw_validation.rejection_flag:
+                validation = raw_validation
 
     # Red flags on the current turn alone (guards against cross-turn negation bleed-through)
     rf_current = evaluate_red_flags(current_turn_scrubbed)
@@ -757,6 +769,7 @@ def build_triage_graph() -> Any:
     return workflow.compile()
 
 
+configure_langsmith_tracing(settings)
 triage_graph = build_triage_graph()
 
 
@@ -797,11 +810,22 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
 
 def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
     """Execute the compiled LangGraph state machine and return the full final `TriageState`."""
+    configure_langsmith_tracing(settings)
+    # Zero-PHI guard: scrub PII before triage_graph.invoke so LangSmith traces never see raw PII.
+    pii_types = _detect_pii_types(request.user_input)
+    scrubbed_turn = scrub_pii(request.user_input)
+    raw_validation = validate_user_input(request.user_input)
+
     initial_state: TriageState = {
         "session_id": request.session_id,
-        "raw_input": request.user_input,
+        "raw_input": scrubbed_turn,
         "input_mode": request.input_mode,
+        "pii_redacted_types": pii_types,
     }
+    if raw_validation.rejection_flag:
+        initial_state["is_valid_input"] = False
+        initial_state["rejection_reason_ar"] = raw_validation.safe_response_ar
+
     started = time.perf_counter()
     result: TriageState = triage_graph.invoke(initial_state)
     result["execution_latency_ms"] = round((time.perf_counter() - started) * 1000.0, 2)

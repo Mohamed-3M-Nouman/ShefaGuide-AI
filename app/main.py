@@ -25,6 +25,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app.agent.session_store import SessionRecord, session_store
+from app.agent.summary import _safe_empty_summary, summary_router
 from app.api.auth import (
     bearer_token_from_header,
     is_active_admin_token,
@@ -32,7 +33,7 @@ from app.api.auth import (
     require_admin,
 )
 from app.api.auth import router as auth_router
-from app.core.config import settings
+from app.core.config import configure_langsmith_tracing, settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
 from app.core.sse import escalation_broadcaster
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
@@ -482,13 +483,38 @@ class HealthResponse(BaseModel):
     phase: str = Field(default=settings.PHASE, description="Deployment phase.")
 
 
+def _is_summary_path(path: str) -> bool:
+    """Check if the request path targets an AI Doctor Summary endpoint."""
+    norm = path.rstrip("/")
+    return (
+        norm == f"{settings.API_V1_PREFIX}/triage/summary"
+        or norm == f"{settings.API_V1_PREFIX}/doctor-summary"
+        or norm == "/doctor-summary"
+        or (norm.startswith(f"{settings.API_V1_PREFIX}/triage/") and norm.endswith("/summary"))
+    )
+
+
 def _is_triage_path(path: str) -> bool:
     """Check if the request path targets clinical text triage."""
+    if _is_summary_path(path):
+        return False
     return (
         path == "/triage"
         or path == f"{settings.API_V1_PREFIX}/triage"
         or path.startswith(f"{settings.API_V1_PREFIX}/triage/")
     )
+
+
+async def _enforce_rate_limit(request: Request) -> None:
+    """Enforce path-aware sliding-window rate limiting on auth and dashboard routes."""
+    client_ip = extract_client_ip(request)
+    allowed, retry_after = rate_limiter.is_allowed(client_ip, path=request.url.path)
+    if not allowed:
+        raise StarletteHTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many requests. Please try again later.",
+            headers={"Retry-After": str(retry_after)},
+        )
 
 
 def _is_voice_triage_path(path: str) -> bool:
@@ -574,12 +600,14 @@ def _extract_session_id_safely(request: Request) -> str:
 
 def create_app() -> FastAPI:
     """Create and configure the core FastAPI application instance."""
+    configure_langsmith_tracing(settings)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from app.agent.tools import log_gemini_startup_status
         from app.db.crud import create_engine, init_db
 
+        configure_langsmith_tracing(settings)
         log_gemini_startup_status()
         if not (settings.SUPERVISOR_API_KEY or "").strip() and jwt_auth_configured():
             logger.info("SUPERVISOR_API_KEY is blank; supervisor routes require an admin JWT.")
@@ -657,6 +685,11 @@ def create_app() -> FastAPI:
     ) -> JSONResponse:
         """Catch malformed payloads or schema validation errors and return safe fallbacks."""
         path = request.url.path
+        if _is_summary_path(path):
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content=_safe_empty_summary().model_dump(mode="json"),
+            )
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
             fallback = create_fallback_triage_response(
@@ -783,6 +816,11 @@ def create_app() -> FastAPI:
         )
         await _record_gateway_error(request, exc)
         path = request.url.path
+        if _is_summary_path(path):
+            return JSONResponse(
+                status_code=status.HTTP_200_OK,
+                content=_safe_empty_summary().model_dump(mode="json"),
+            )
         if _is_triage_path(path):
             session_id = _extract_session_id_safely(request)
             fallback = create_fallback_triage_response(
@@ -876,7 +914,7 @@ def create_app() -> FastAPI:
         background_tasks: BackgroundTasks,
     ) -> Any:
         client_ip = extract_client_ip(request)
-        allowed, retry_after = rate_limiter.is_allowed(client_ip)
+        allowed, retry_after = rate_limiter.is_allowed(client_ip, path=request.url.path)
 
         sync_mode = getattr(app.state, "sync_audit", True)
         if (
@@ -980,7 +1018,7 @@ def create_app() -> FastAPI:
         payload: VoiceTranscribeRequest,
     ) -> Any:
         client_ip = extract_client_ip(request)
-        allowed, retry_after = rate_limiter.is_allowed(client_ip)
+        allowed, retry_after = rate_limiter.is_allowed(client_ip, path=request.url.path)
         if not allowed:
             fb_stt = TranscriptionResult(
                 success=False,
@@ -1018,7 +1056,7 @@ def create_app() -> FastAPI:
         payload: VoiceSynthesizeRequest,
     ) -> Any:
         client_ip = extract_client_ip(request)
-        allowed, retry_after = rate_limiter.is_allowed(client_ip)
+        allowed, retry_after = rate_limiter.is_allowed(client_ip, path=request.url.path)
         if not allowed:
             fb_tts = SynthesisResult(
                 success=False,
@@ -1055,7 +1093,7 @@ def create_app() -> FastAPI:
         background_tasks: BackgroundTasks,
     ) -> Any:
         client_ip = extract_client_ip(request)
-        allowed, retry_after = rate_limiter.is_allowed(client_ip)
+        allowed, retry_after = rate_limiter.is_allowed(client_ip, path=request.url.path)
 
         sync_mode = getattr(app.state, "sync_audit", True)
         if (
@@ -1191,7 +1229,7 @@ def create_app() -> FastAPI:
         "/escalations/stream",
         summary="Real-Time Zero-PHI Server-Sent Events (SSE) Emergency Escalation Stream",
         tags=["Supervisor Dashboard"],
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def stream_escalations(
         request: Request,
@@ -1219,7 +1257,7 @@ def create_app() -> FastAPI:
         response_model=EscalationListResponse,
         summary="List Zero-PHI Escalations for Supervisor Dashboard",
         tags=["Supervisor Dashboard"],
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def get_escalations(
         status: str | None = Query(default=None),
@@ -1263,7 +1301,7 @@ def create_app() -> FastAPI:
         response_model=EscalationItem,
         summary="Acknowledge or Resolve Escalation Alert",
         tags=["Supervisor Dashboard"],
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def patch_escalation(
         escalation_id: str,
@@ -1361,7 +1399,7 @@ def create_app() -> FastAPI:
         response_model=AuditLogsResponse,
         summary="List Zero-PHI Anonymized Interaction Audit Logs",
         tags=["Supervisor Dashboard"],
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def get_audit_logs(
         limit: int = Query(default=50, ge=1, le=500),
@@ -1409,7 +1447,7 @@ def create_app() -> FastAPI:
         "/traceability/{session_id}",
         summary="NFR-04 Zero-PHI Clinical Decision Traceability (LangGraph route -> doc_ids)",
         tags=["Supervisor Dashboard"],
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def get_traceability(session_id: str) -> JSONResponse:
         record = session_store.get_session(session_id)
@@ -1451,6 +1489,7 @@ def create_app() -> FastAPI:
         response_model=list[ErrorLogItem],
         summary="Server and model errors (admin JWT only)",
         tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
     )
     async def get_admin_errors(
         limit: int = Query(default=100, ge=1, le=500),
@@ -1482,15 +1521,16 @@ def create_app() -> FastAPI:
         ]
 
     # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
-    api_v1_router.include_router(auth_router)
+    api_v1_router.include_router(auth_router, dependencies=[Depends(_enforce_rate_limit)])
 
-    # Mount API v1 router
+    # Mount API v1 router and AI Doctor Summary router
     app.include_router(api_v1_router)
+    app.include_router(summary_router)
 
     @app.get(
         "/traceability/{session_id}",
         include_in_schema=False,
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def traceability_alias(session_id: str) -> JSONResponse:
         return await get_traceability(session_id=session_id)
@@ -1551,7 +1591,7 @@ def create_app() -> FastAPI:
     @app.get(
         "/escalations/stream",
         include_in_schema=False,
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def stream_escalations_alias(
         request: Request,
@@ -1572,7 +1612,7 @@ def create_app() -> FastAPI:
         "/escalations",
         response_model=EscalationListResponse,
         include_in_schema=False,
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def escalations_alias(
         status: str | None = Query(default=None),
@@ -1584,7 +1624,7 @@ def create_app() -> FastAPI:
         "/escalations/{escalation_id}",
         response_model=EscalationItem,
         include_in_schema=False,
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def patch_escalation_alias(
         escalation_id: str,
@@ -1596,7 +1636,7 @@ def create_app() -> FastAPI:
         "/audit-logs",
         response_model=AuditLogsResponse,
         include_in_schema=False,
-        dependencies=[Depends(require_supervisor_key)],
+        dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def audit_logs_alias(
         limit: int = Query(default=50, ge=1, le=500),
