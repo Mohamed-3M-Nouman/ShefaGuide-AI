@@ -1,0 +1,530 @@
+"""Tests for Person 1: patient DB (#1), sign up / login / me with JWT (#2), admin error log (#13).
+
+Runs on a temporary SQLite file by default. Set TEST_DATABASE_URL to run on PostgreSQL, e.g.
+postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5433/shefaguide_audit
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import Generator
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import jwt
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.pool import NullPool
+
+from app.api import auth
+from app.core.config import settings
+from app.core.rate_limiter import rate_limiter
+from app.db.crud import create_engine, create_session_factory, list_error_logs, record_error
+from app.db.models import Base, User
+from app.main import create_app
+from app.safety.pii_scrubber import contains_pii
+from app.services import triage_service
+
+TEST_SECRET = "test-jwt-secret-for-pytest-only-0123456789"
+ADMIN_EMAIL = "admin@shefaguide.test"
+ADMIN_PASSWORD = "Admin-Pass-123"
+SUPERVISOR_KEY = "test-supervisor-key"
+
+PATIENT = {
+    "name": "Mona Patient",
+    "email": "Mona@Example.com",
+    "password": "s3cret-pass",
+    "age": 28,
+    "gender": "female",
+    "chronic_conditions": ["سكر", "  ضغط  ", ""],
+    "allergies": ["penicillin"],
+}
+
+
+def _run(coro: Any) -> Any:
+    # asyncio.Runner, not asyncio.run: eval/run_eval.py patches asyncio.run globally on import.
+    with asyncio.Runner() as runner:
+        return runner.run(coro)
+
+
+@pytest.fixture
+def engine(tmp_path: Path) -> Generator[AsyncEngine, None, None]:
+    url = os.getenv("TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 'auth.db'}"
+    # NullPool: the engine is used from several event loops (setup, TestClient, teardown).
+    eng = create_engine(url, poolclass=NullPool)
+
+    async def _reset() -> None:
+        async with eng.begin() as conn:
+            await conn.run_sync(Base.metadata.drop_all)
+            await conn.run_sync(Base.metadata.create_all)
+
+    _run(_reset())
+    yield eng
+    _run(eng.dispose())
+
+
+@pytest.fixture
+def app(engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch) -> FastAPI:
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", TEST_SECRET)
+    monkeypatch.setattr(settings, "ADMIN_EMAIL", ADMIN_EMAIL)
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", ADMIN_PASSWORD)
+    monkeypatch.setattr(settings, "ADMIN_NAME", "Clinic Admin")
+    monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", SUPERVISOR_KEY)
+    rate_limiter.reset()
+    application = create_app()
+    application.state.db_engine = engine  # injected: lifespan skips init, so seed explicitly
+    application.state.sync_audit = True
+    _run(auth.seed_admin_from_env(engine))
+
+    def boom(phone: str = "") -> None:
+        raise RuntimeError(f"LLM provider failed for patient Ahmed, phone {phone}")
+
+    application.add_api_route("/api/v1/_test/boom", boom, methods=["GET"])
+    return application
+
+
+@pytest.fixture
+def client(app: FastAPI) -> Generator[TestClient, None, None]:
+    # headers={} so the conftest default X-Supervisor-Key is NOT sent: auth must come from us.
+    with TestClient(app, headers={}, raise_server_exceptions=False) as test_client:
+        yield test_client
+
+
+def _signup(client: TestClient, **overrides: Any) -> Any:
+    return client.post("/api/v1/auth/signup", json={**PATIENT, **overrides})
+
+
+def _login(client: TestClient, email: str, password: str) -> Any:
+    return client.post("/api/v1/auth/login", json={"email": email, "password": password})
+
+
+def _bearer(token: str) -> dict[str, str]:
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _admin_token(client: TestClient) -> str:
+    response = _login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert response.status_code == 200, response.text
+    return response.json()["access_token"]
+
+
+# --------------------------------------------------------------------------- #1 + #2 sign up
+
+
+def test_signup_returns_contract_and_stores_profile(
+    client: TestClient, engine: AsyncEngine
+) -> None:
+    response = _signup(client, role="admin")  # a client-sent role must be ignored
+    assert response.status_code == 201, response.text
+    body = response.json()
+
+    assert set(body) == {"access_token", "token_type", "role", "user"}
+    assert body["role"] == "patient"
+    assert body["token_type"] == "bearer"
+    user = body["user"]
+    assert isinstance(user["id"], int)
+    assert user == {
+        "id": user["id"],
+        "name": "Mona Patient",
+        "email": "mona@example.com",
+        "age": 28,
+        "gender": "female",
+        "chronic_conditions": ["سكر", "ضغط"],
+        "allergies": ["penicillin"],
+    }
+    claims = jwt.decode(body["access_token"], TEST_SECRET, algorithms=["HS256"])
+    assert claims["sub"] == str(user["id"]) and claims["role"] == "patient"
+
+    async def _row() -> tuple[str, str]:
+        async with create_session_factory(engine)() as session:
+            row = await session.scalar(select(User).where(User.id == user["id"]))
+            return row.password_hash, row.role
+
+    password_hash, role = _run(_row())
+    assert role == "patient"
+    assert password_hash.startswith("$2b$") and PATIENT["password"] not in password_hash
+
+
+def test_signup_duplicate_email_is_409_case_insensitive(client: TestClient) -> None:
+    assert _signup(client).status_code == 201
+    duplicate = _signup(client, email="MONA@example.COM")
+    assert duplicate.status_code == 409
+    assert duplicate.json() == {"detail": "Email is already registered"}
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("password", "pw1"),
+        ("password", "x" * 73),
+        ("email", "not-an-email"),
+        ("gender", "other"),
+        ("age", 200),
+        ("name", " "),
+    ],
+)
+def test_signup_validation_errors_do_not_echo_input(
+    client: TestClient, field: str, value: Any
+) -> None:
+    response = _signup(client, **{field: value})
+    assert response.status_code == 422
+    raw = response.text
+    assert "s3cret-pass" not in raw
+    if field == "password":
+        assert value not in raw
+    assert all("input" not in err for err in response.json()["detail"])
+
+
+def test_signup_profile_is_optional(client: TestClient) -> None:
+    response = client.post(
+        "/api/v1/auth/signup",
+        json={"name": "Omar", "email": "omar@example.com", "password": "another-pass"},
+    )
+    assert response.status_code == 201
+    assert response.json()["user"] | {"id": 0} == {
+        "id": 0,
+        "name": "Omar",
+        "email": "omar@example.com",
+        "age": None,
+        "gender": None,
+        "chronic_conditions": [],
+        "allergies": [],
+    }
+
+
+# --------------------------------------------------------------------------- #2 login / me
+
+
+def test_login_and_me(client: TestClient) -> None:
+    created = _signup(client).json()["user"]
+    response = _login(client, "  MONA@example.com ".strip(), PATIENT["password"])
+    assert response.status_code == 200
+    body = response.json()
+    assert body["role"] == "patient" and body["user"] == created
+
+    me = client.get("/api/v1/auth/me", headers=_bearer(body["access_token"]))
+    assert me.status_code == 200
+    assert me.json() == created
+
+
+def test_login_failures_are_generic(client: TestClient) -> None:
+    _signup(client)
+    wrong_password = _login(client, PATIENT["email"], "wrong-password")
+    unknown_email = _login(client, "nobody@example.com", PATIENT["password"])
+    assert wrong_password.status_code == unknown_email.status_code == 401
+    assert wrong_password.json() == unknown_email.json() == {"detail": "Invalid email or password"}
+
+
+def test_me_rejects_missing_bad_expired_and_forged_tokens(client: TestClient) -> None:
+    user_id = _signup(client).json()["user"]["id"]
+    now = datetime.now(UTC)
+    expired = jwt.encode(
+        {"sub": str(user_id), "role": "patient", "exp": now - timedelta(minutes=1)},
+        TEST_SECRET,
+        algorithm="HS256",
+    )
+    forged = jwt.encode(
+        {"sub": str(user_id), "role": "admin", "exp": now + timedelta(hours=1)},
+        "attacker-secret-attacker-secret-attacker",
+        algorithm="HS256",
+    )
+    unknown_user = jwt.encode(
+        {"sub": "999999", "role": "patient", "exp": now + timedelta(hours=1)},
+        TEST_SECRET,
+        algorithm="HS256",
+    )
+    assert client.get("/api/v1/auth/me").status_code == 401
+    for token in ("garbage", expired, forged, unknown_user):
+        assert client.get("/api/v1/auth/me", headers=_bearer(token)).status_code == 401
+
+
+def test_auth_returns_503_without_database(app: FastAPI) -> None:
+    app.state.db_engine = None
+    with TestClient(app, headers={}, raise_server_exceptions=False) as test_client:
+        assert _signup(test_client).status_code == 503
+        assert _login(test_client, PATIENT["email"], PATIENT["password"]).status_code == 503
+
+
+# --------------------------------------------------------------------------- admin bootstrap
+
+
+def test_admin_bootstrap_login_has_admin_role(client: TestClient) -> None:
+    response = _login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
+    assert response.status_code == 200
+    assert response.json()["role"] == "admin"
+    assert response.json()["user"]["name"] == "Clinic Admin"
+
+
+def test_admin_bootstrap_is_idempotent(client: TestClient, engine: AsyncEngine) -> None:
+    assert _run(auth.seed_admin_from_env(engine)) is True  # second run: no duplicate
+
+    async def _count() -> int:
+        async with create_session_factory(engine)() as session:
+            return len((await session.scalars(select(User))).all())
+
+    assert _run(_count()) == 1
+    assert _login(client, ADMIN_EMAIL, ADMIN_PASSWORD).json()["role"] == "admin"
+
+
+def test_admin_bootstrap_takes_over_existing_account(
+    client: TestClient, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A patient who registered ADMIN_EMAIL first must NOT become admin with their own password."""
+    _signup(client)
+    _set_user_fields(engine, PATIENT["email"], is_active=False)
+    monkeypatch.setattr(settings, "ADMIN_EMAIL", PATIENT["email"])
+    assert _run(auth.seed_admin_from_env(engine)) is True
+
+    assert _login(client, PATIENT["email"], PATIENT["password"]).status_code == 401
+    taken_over = _login(client, PATIENT["email"], ADMIN_PASSWORD)
+    assert taken_over.status_code == 200
+    assert taken_over.json()["role"] == "admin"  # active again, with the env password
+
+
+# --------------------------------------------------------------------------- #13 error log
+
+
+def test_admin_errors_requires_admin(client: TestClient) -> None:
+    patient_token = _signup(client).json()["access_token"]
+    assert client.get("/api/v1/admin/errors").status_code == 401
+    assert (
+        client.get("/api/v1/admin/errors", headers={"X-Supervisor-Key": SUPERVISOR_KEY}).status_code
+        == 401
+    )
+    assert client.get("/api/v1/admin/errors", headers=_bearer(patient_token)).status_code == 403
+    ok = client.get("/api/v1/admin/errors", headers=_bearer(_admin_token(client)))
+    assert ok.status_code == 200
+    assert ok.json() == []
+
+
+def test_unhandled_error_is_logged_scrubbed_and_listed(client: TestClient) -> None:
+    crash = client.get("/api/v1/_test/boom", params={"phone": "01012345678"})
+    assert crash.status_code == 500
+    assert crash.json() == {"detail": "Internal Server Error"}
+
+    response = client.get("/api/v1/admin/errors", headers=_bearer(_admin_token(client)))
+    assert response.status_code == 200
+    items = response.json()
+    assert len(items) == 1
+    item = items[0]
+    assert set(item) == {
+        "id",
+        "timestamp",
+        "endpoint",
+        "error_type",
+        "message",
+        "session_id",
+        "source",
+    }
+    assert isinstance(item["id"], int)
+    assert item["endpoint"] == "/api/v1/_test/boom"
+    assert item["error_type"] == "RuntimeError"
+    assert item["source"] == "server"
+    assert item["timestamp"].endswith("Z")
+    datetime.fromisoformat(item["timestamp"].replace("Z", "+00:00"))
+    assert "01012345678" not in item["message"]
+    assert "[REDACTED]" in item["message"]
+    assert not contains_pii(item["message"])
+
+
+def test_record_error_helper_for_model_errors(client: TestClient, engine: AsyncEngine) -> None:
+    assert _run(record_error(None, error_type="X", message="y")) is False
+    stored = _run(
+        record_error(
+            engine,
+            error_type="LLMTimeoutError",
+            message="MedGemma timed out for 29001011234567 / user@mail.com",
+            endpoint="/api/v1/triage",
+            session_id="sess_abc12345",
+            source="model",
+        )
+    )
+    assert stored is True
+    _run(record_error(engine, error_type="ValueError", message="server side", source="server"))
+
+    admin = _bearer(_admin_token(client))
+    model_only = client.get("/api/v1/admin/errors", params={"source": "model"}, headers=admin)
+    assert [e["error_type"] for e in model_only.json()] == ["LLMTimeoutError"]
+    message = model_only.json()[0]["message"]
+    assert "29001011234567" not in message and "user@mail.com" not in message
+    assert len(client.get("/api/v1/admin/errors", headers=admin).json()) == 2
+
+    async def _raw_rows() -> list[str]:
+        async with engine.connect() as conn:
+            rows = (await conn.execute(text("SELECT message, session_id FROM error_logs"))).all()
+            return [str(value) for row in rows for value in row if value is not None]
+
+    assert not any(contains_pii(value) for value in _run(_raw_rows()))
+
+    async def _listed() -> int:
+        async with create_session_factory(engine)() as session:
+            return len(await list_error_logs(session, limit=1))
+
+    assert _run(_listed()) == 1
+
+
+# --------------------------------------------------------------------------- supervisor routes
+
+
+def test_supervisor_routes_accept_admin_jwt(client: TestClient) -> None:
+    patient_token = _signup(client).json()["access_token"]
+    admin_token = _admin_token(client)
+
+    assert client.get("/api/v1/audit-logs").status_code == 401
+    assert client.get("/api/v1/audit-logs", headers=_bearer(patient_token)).status_code == 401
+    assert client.get("/api/v1/audit-logs", headers=_bearer(admin_token)).status_code == 200
+    assert client.get("/api/v1/escalations", headers=_bearer(admin_token)).status_code == 200
+    assert (
+        client.get("/api/v1/audit-logs", headers={"X-Supervisor-Key": SUPERVISOR_KEY}).status_code
+        == 200
+    )
+    sse = client.get(
+        "/api/v1/escalations/stream",
+        params={"once": "true", "replay_recent": "false", "access_token": admin_token},
+    )
+    assert sse.status_code == 200
+
+
+# --------------------------------------------------------------------------- review hardening
+
+
+def _set_user_fields(engine: AsyncEngine, email: str, **fields: Any) -> None:
+    async def _update() -> None:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await session.scalar(select(User).where(User.email == email.lower()))
+            for key, value in fields.items():
+                setattr(user, key, value)
+
+    _run(_update())
+
+
+def test_deactivated_or_demoted_admin_token_is_rejected(
+    client: TestClient, engine: AsyncEngine
+) -> None:
+    admin = _bearer(_admin_token(client))
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 200
+
+    _set_user_fields(engine, ADMIN_EMAIL, is_active=False)
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 401
+    assert client.get("/api/v1/audit-logs", headers=admin).status_code == 401
+    assert client.get("/api/v1/admin/errors", headers=admin).status_code == 401
+
+    _set_user_fields(engine, ADMIN_EMAIL, is_active=True, role="patient")
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 401
+    assert client.get("/api/v1/admin/errors", headers=admin).status_code == 403
+
+
+def test_access_token_query_only_works_on_sse_stream(client: TestClient) -> None:
+    token = _admin_token(client)
+    assert client.get("/api/v1/audit-logs", params={"access_token": token}).status_code == 401
+    assert client.get("/api/v1/escalations", params={"access_token": token}).status_code == 401
+    sse = client.get(
+        "/api/v1/escalations/stream",
+        params={"once": "true", "replay_recent": "false", "access_token": token},
+    )
+    assert sse.status_code == 200
+
+
+def test_blank_supervisor_key_requires_admin_jwt_when_jwt_configured(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", "")
+    patient = _bearer(_signup(client).json()["access_token"])
+    admin = _bearer(_admin_token(client))
+    assert client.get("/api/v1/escalations").status_code == 401
+    assert client.get("/api/v1/escalations", headers=patient).status_code == 401
+    assert client.get("/api/v1/escalations", headers=admin).status_code == 200
+
+    # Local dev with neither secret configured keeps the previous open behaviour.
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", "")
+    assert client.get("/api/v1/escalations").status_code == 200
+
+
+def test_auth_returns_503_when_database_dies_after_startup(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    dead = create_engine("postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none", poolclass=NullPool)
+    app.state.db_engine = dead
+    token = auth.create_access_token(1, "patient")
+    try:
+        with TestClient(app, headers={}, raise_server_exceptions=False) as test_client:
+            assert _signup(test_client).status_code == 503
+            assert _login(test_client, PATIENT["email"], PATIENT["password"]).status_code == 503
+            me = test_client.get("/api/v1/auth/me", headers=_bearer(token))
+            assert me.status_code == 503
+            assert me.json() == {"detail": "Account database is unavailable"}
+    finally:
+        _run(dead.dispose())
+
+
+def test_overlong_password_login_is_401_not_500(client: TestClient) -> None:
+    _signup(client)
+    assert auth.verify_password("x" * 100, auth.hash_password("short-pass")) is False
+    assert _login(client, PATIENT["email"], "x" * 100).status_code == 401
+
+
+def test_triage_pipeline_failure_is_logged_as_model_error(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _crash(*_args: Any, **_kwargs: Any) -> Any:
+        raise TimeoutError("Gemini verifier timed out for 01012345678")
+
+    monkeypatch.setattr(triage_service, "process_triage", _crash)
+    triage = client.post(
+        "/api/v1/triage",
+        json={"session_id": "sess_model_err1", "user_input": "عندي صداع", "input_mode": "text"},
+    )
+    assert triage.status_code == 200  # the patient still gets the safe fallback
+    voice = client.post(
+        "/api/v1/voice/triage",
+        json={"session_id": "sess_model_err2", "fallback_text": "عندي كحة"},
+    )
+    assert voice.status_code == 200
+
+    errors = client.get(
+        "/api/v1/admin/errors", params={"source": "model"}, headers=_bearer(_admin_token(client))
+    ).json()
+    by_endpoint = {e["endpoint"]: e for e in errors}
+    assert set(by_endpoint) == {"/api/v1/triage", "/api/v1/voice/triage"}
+    for item in errors:
+        assert item["error_type"] == "TimeoutError" and item["source"] == "model"
+        assert "01012345678" not in item["message"] and "[REDACTED]" in item["message"]
+    assert by_endpoint["/api/v1/triage"]["session_id"] == "sess_model_err1"
+
+
+def test_error_log_drops_sql_and_scrubs_every_column(engine: AsyncEngine) -> None:
+    message = (
+        "(asyncpg.exceptions.UniqueViolationError) duplicate key\n"
+        "[SQL: INSERT INTO users (name, email) VALUES ($1, $2)]\n"
+        "[parameters: ('Mona Ahmed', 'mona@example.com')]\n"
+        "(Background on this error at: https://sqlalche.me/e/20/gkpj)"
+    )
+    assert _run(
+        record_error(
+            engine,
+            error_type="IntegrityError 01012345678",
+            message=message,
+            endpoint="/api/v1/x/01012345678",
+            session_id="sess_abc12345",
+            source="model 01012345678",
+        )
+    )
+
+    async def _raw() -> tuple[Any, ...]:
+        async with engine.connect() as conn:
+            return (
+                await conn.execute(
+                    text("SELECT error_type, message, endpoint, session_id, source FROM error_logs")
+                )
+            ).one()
+
+    error_type, stored_message, endpoint, _session_id, source = _run(_raw())
+    assert stored_message == "(asyncpg.exceptions.UniqueViolationError) duplicate key"
+    assert "Mona" not in stored_message and "mona@example.com" not in stored_message
+    for value in (error_type, endpoint, source):
+        assert "01012345678" not in value and not contains_pii(value)
