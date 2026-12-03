@@ -190,9 +190,9 @@ def test_tier1_429_quota_error_falls_back_to_sovereigneg(
     assert spec.recommended_specialty_ar == expected_specialty.recommended_specialty_ar
     assert spec.selected_doc_ids == ["NHS-GI-001"]
 
-    # Verify Tier 1 config (fast 8.0s timeout; no retries)
+    # Verify Tier 1 config (15.0s timeout satisfying Gemini >= 10s minimum deadline; no retries)
     assert len(captured_gemini_kwargs) == 1
-    assert captured_gemini_kwargs[0]["timeout"] == 8.0
+    assert captured_gemini_kwargs[0]["timeout"] == 15.0
     assert captured_gemini_kwargs[0]["max_retries"] == 0
 
     # Verify Tier 2 SovereignEG OpenAI-compatible config

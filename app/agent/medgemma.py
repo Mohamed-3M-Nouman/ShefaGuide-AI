@@ -31,12 +31,12 @@ logger = logging.getLogger("shefaguide.agent.medgemma")
 
 DEFAULT_MEDGEMMA_MODEL: str = "google/medgemma-1.5-4b-it"
 DEFAULT_MEDGEMMA_TIMEOUT_SECONDS: float = 1.8
-DEFAULT_MEDGEMMA_MAX_TOKENS: int = 220
+DEFAULT_MEDGEMMA_MAX_TOKENS: int = 1024
 
 _MIN_TIMEOUT_SECONDS: float = 0.2
 _MAX_TIMEOUT_SECONDS: float = 30.0
 _MIN_MAX_TOKENS: int = 64
-_MAX_MAX_TOKENS: int = 512
+_MAX_MAX_TOKENS: int = 2048
 
 _DISABLED_VALUES: frozenset[str] = frozenset({"0", "false", "no", "off"})
 _PLACEHOLDER_PREFIXES: tuple[str, ...] = ("your_", "your-", "<your", "placeholder", "changeme")
@@ -82,9 +82,24 @@ _THOUGHT_BLOCK_RE: re.Pattern[str] = re.compile(
     r"<(?:thought|thinking)>.*?</(?:thought|thinking)>|<unused94>.*?<unused95>",
     re.DOTALL | re.IGNORECASE,
 )
-_CODE_FENCE_RE: re.Pattern[str] = re.compile(
-    r"^\s*```(?:json)?\s*(.*?)\s*```\s*$",
+_LEADING_THOUGHT_RE: re.Pattern[str] = re.compile(
+    r"^\s*(?:<unused94>\s*)?thought\b[:\s]*",
+    re.IGNORECASE,
+)
+_DANGLING_THOUGHT_TOKEN_RE: re.Pattern[str] = re.compile(
+    r"<unused94>|<unused95>|</?(?:thought|thinking)>",
+    re.IGNORECASE,
+)
+_FENCED_BLOCK_RE: re.Pattern[str] = re.compile(
+    r"```(?:json)?\s*(.*?)\s*```",
     re.DOTALL | re.IGNORECASE,
+)
+_THOUGHT_DIAG_RE: re.Pattern[str] = re.compile(
+    r"<(?:thought|thinking)>|<unused94>|^\s*thought\b",
+    re.IGNORECASE,
+)
+_MEDGEMMA_PREFERRED_KEYS: frozenset[str] = frozenset(
+    {"assessed_urgency", "recommended_specialty_en", "clinical_reasoning_en"}
 )
 
 MEDGEMMA_SYSTEM_PROMPT: str = (
@@ -420,18 +435,97 @@ def build_medgemma_messages(
     ]
 
 
+def _scan_json_dicts(text: str) -> list[dict[str, Any]]:
+    """Scan text for balanced JSON object dicts outside string literals, tolerating unmatched `{`."""
+    candidates: list[dict[str, Any]] = []
+    pos = 0
+    length = len(text)
+
+    while pos < length:
+        start_idx = text.find("{", pos)
+        if start_idx == -1:
+            break
+
+        depth = 0
+        in_string = False
+        escape_next = False
+        matched_end = -1
+
+        for idx in range(start_idx, length):
+            ch = text[idx]
+            if in_string:
+                if escape_next:
+                    escape_next = False
+                elif ch == "\\":
+                    escape_next = True
+                elif ch == '"':
+                    in_string = False
+                continue
+
+            if ch == '"':
+                in_string = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    matched_end = idx
+                    break
+
+        if matched_end == -1:
+            # Unclosed `{` in prose/thought text; advance past it and keep scanning.
+            pos = start_idx + 1
+            continue
+
+        candidate = text[start_idx : matched_end + 1]
+        try:
+            parsed = json.loads(candidate)
+            if isinstance(parsed, dict):
+                candidates.append(parsed)
+                pos = matched_end + 1
+                continue
+        except json.JSONDecodeError:
+            pass
+        pos = start_idx + 1
+
+    return candidates
+
+
+def _pick_best_json_dict(candidates: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Prefer the final clinical MedGemma JSON dict when a thinking preamble has toy objects."""
+    if not candidates:
+        return None
+    for item in reversed(candidates):
+        if any(key in item for key in _MEDGEMMA_PREFERRED_KEYS):
+            return item
+    return candidates[-1]
+
+
 def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
-    """Extract a JSON object from raw model output, tolerating thought blocks and code fences."""
+    """Extract a JSON object from raw output, stripping thought blocks, preambles, and fences."""
     if not isinstance(raw_text, str):
         return None
 
     cleaned = _THOUGHT_BLOCK_RE.sub("", raw_text).strip()
+    cleaned = _LEADING_THOUGHT_RE.sub("", cleaned).strip()
+    cleaned = _DANGLING_THOUGHT_TOKEN_RE.sub("", cleaned).strip()
     if not cleaned:
         return None
 
-    fence_match = _CODE_FENCE_RE.match(cleaned)
-    if fence_match:
-        cleaned = fence_match.group(1).strip()
+    # Prefer fenced code blocks (last to first) when a thinking preamble precedes ```json ... ```.
+    for block in reversed(_FENCED_BLOCK_RE.findall(cleaned)):
+        block_text = block.strip()
+        if not block_text:
+            continue
+        try:
+            direct_block = json.loads(block_text)
+            if isinstance(direct_block, dict):
+                return direct_block
+        except json.JSONDecodeError:
+            pass
+        picked_block = _pick_best_json_dict(_scan_json_dicts(block_text))
+        if picked_block is not None:
+            return picked_block
 
     try:
         direct = json.loads(cleaned)
@@ -440,41 +534,7 @@ def _extract_json_object(raw_text: str) -> dict[str, Any] | None:
     except json.JSONDecodeError:
         pass
 
-    # Fallback: scan for the first balanced JSON object outside string literals.
-    start_idx = -1
-    depth = 0
-    in_string = False
-    escape_next = False
-
-    for idx, ch in enumerate(cleaned):
-        if in_string:
-            if escape_next:
-                escape_next = False
-            elif ch == "\\":
-                escape_next = True
-            elif ch == '"':
-                in_string = False
-            continue
-
-        if ch == '"':
-            if start_idx != -1:
-                in_string = True
-        elif ch == "{":
-            if start_idx == -1:
-                start_idx = idx
-            depth += 1
-        elif ch == "}" and start_idx != -1:
-            depth -= 1
-            if depth == 0:
-                candidate = cleaned[start_idx : idx + 1]
-                try:
-                    parsed = json.loads(candidate)
-                    if isinstance(parsed, dict):
-                        return parsed
-                except json.JSONDecodeError:
-                    start_idx = -1
-                    depth = 0
-    return None
+    return _pick_best_json_dict(_scan_json_dicts(cleaned))
 
 
 def _filter_valid_doc_ids(
@@ -563,6 +623,45 @@ def _extract_message_content(response_json: dict[str, Any]) -> str | None:
     return None
 
 
+def _extract_finish_reason(response_json: dict[str, Any]) -> str | None:
+    choices = response_json.get("choices")
+    if isinstance(choices, list) and choices and isinstance(choices[0], dict):
+        finish_reason = choices[0].get("finish_reason")
+        if isinstance(finish_reason, str) and finish_reason.strip():
+            return finish_reason.strip()
+    return None
+
+
+def _format_validation_failure(
+    exc: Exception,
+    *,
+    raw_content: str | None = None,
+    finish_reason: str | None = None,
+) -> str:
+    """Format a Zero-PHI diagnostic summary for parse/validation failures."""
+    if isinstance(exc, ValidationError):
+        field_errors: list[str] = []
+        for err in exc.errors()[:6]:
+            loc = ".".join(str(part) for part in err.get("loc", ())) or "<root>"
+            err_type = str(err.get("type", "invalid"))
+            field_errors.append(f"{loc}:{err_type}")
+        return f"fields=[{', '.join(field_errors)}]"
+    if isinstance(exc, json.JSONDecodeError):
+        return f"invalid_http_json pos={exc.pos}"
+    if isinstance(exc, ValueError):
+        if raw_content is None or not raw_content.strip():
+            return f"reason=empty_content finish_reason={finish_reason or 'unknown'}"
+        has_thought = bool(_THOUGHT_DIAG_RE.search(raw_content))
+        has_brace = "{" in raw_content
+        has_fence = "```" in raw_content
+        return (
+            f"reason=no_valid_json_object len={len(raw_content)} "
+            f"finish_reason={finish_reason or 'unknown'} "
+            f"thought={has_thought} brace={has_brace} fence={has_fence}"
+        )
+    return f"reason={type(exc).__name__}"
+
+
 def run_medgemma_analysis(
     scrubbed_input: str,
     *,
@@ -604,9 +703,12 @@ def run_medgemma_analysis(
         "messages": messages,
         "temperature": 0.1,
         "max_tokens": config.max_tokens,
+        "response_format": {"type": "json_object"},
     }
 
     start_ts = time.perf_counter()
+    raw_content: str | None = None
+    finish_reason: str | None = None
     try:
         if http_client is not None:
             if isinstance(http_client, httpx.Client):
@@ -643,6 +745,7 @@ def run_medgemma_analysis(
         if not isinstance(response_json, dict):
             raise ValueError("MedGemma response payload must be a JSON object.")
 
+        finish_reason = _extract_finish_reason(response_json)
         raw_content = _extract_message_content(response_json)
         if not raw_content:
             raise ValueError("MedGemma response missing choices[0].message.content.")
@@ -679,7 +782,16 @@ def run_medgemma_analysis(
         return None
     except (json.JSONDecodeError, ValidationError, ValueError, KeyError, IndexError, TypeError) as exc:
         _MEDGEMMA_CB.record_failure()
-        logger.warning("MedGemma output parse/validation failed (%s); falling back.", type(exc).__name__)
+        detail = _format_validation_failure(
+            exc,
+            raw_content=raw_content,
+            finish_reason=finish_reason,
+        )
+        logger.warning(
+            "MedGemma output parse/validation failed (%s: %s); falling back.",
+            type(exc).__name__,
+            detail,
+        )
         return None
     except Exception as exc:  # pragma: no cover - defensive fail-safe
         _MEDGEMMA_CB.record_failure()
