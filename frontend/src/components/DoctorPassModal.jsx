@@ -220,11 +220,11 @@ function DoctorPassModalContent({
       role="dialog"
       aria-modal="true"
       aria-labelledby="modal-title"
-      className="fixed inset-0 z-50 flex items-center justify-center overflow-y-auto bg-slate-900/70 p-4 backdrop-blur-xs print:static print:p-0 print:bg-transparent"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-4 backdrop-blur-xs print:static print:block print:p-0 print:bg-transparent"
     >
-      <div className="relative my-8 w-full max-w-3xl rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-slate-700 print:my-0 print:max-w-none print:rounded-none print:shadow-none print:ring-0">
+      <div className="relative flex max-h-[calc(100dvh-1.5rem)] sm:max-h-[calc(100dvh-2rem)] w-full max-w-3xl flex-col overflow-hidden rounded-2xl bg-white shadow-2xl ring-1 ring-slate-900/10 dark:bg-slate-900 dark:ring-slate-700 print:max-h-none print:overflow-visible print:max-w-none print:rounded-none print:shadow-none print:ring-0">
         {/* Modal Action Bar (Hidden on print) */}
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-700 print:hidden">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 px-6 py-4 dark:border-slate-700 print:hidden">
           <div className="flex items-center gap-2">
             <span className="flex h-3 w-3 rounded-full bg-[#0D9488] animate-pulse" />
             <h2
@@ -255,7 +255,7 @@ function DoctorPassModalContent({
         {/* Printable Pass Body */}
         <div
           id="printable-doctor-pass"
-          className="p-6 sm:p-8 space-y-5 text-slate-800 bg-white rounded-b-2xl print:p-6"
+          className="min-h-0 flex-1 overflow-y-auto p-6 sm:p-8 space-y-5 text-slate-800 bg-white rounded-b-2xl print:flex-none print:overflow-visible print:p-6"
         >
           {/* Header */}
           <div className="flex flex-wrap items-start justify-between gap-4 border-b-2 border-[#0D9488] pb-4">
