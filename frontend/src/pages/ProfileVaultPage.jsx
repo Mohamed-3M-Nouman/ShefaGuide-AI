@@ -29,7 +29,8 @@ const GOVERNORATES = [
 
 export default function ProfileVaultPage() {
   const navigate = useNavigate();
-  const { patientVault, updatePatientVault, clearPatientVault } = useApp();
+  const { patientVault, updatePatientVault, clearPatientVault, authUser } = useApp();
+  const isRegisteredPatient = authUser?.role === "patient";
   const [savedNotice, setSavedNotice] = useState(false);
 
   function toggleCondition(condition) {
@@ -65,17 +66,16 @@ export default function ProfileVaultPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-black">
-                    الخزنة الصحية المؤقتة (Zero-PHI In-Memory Vault)
+                    الملف الصحي للمريض
                   </h1>
                   <span className="rounded-full bg-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200">
-                    RAM فقط
+                    {isRegisteredPatient ? "حساب مريض" : "RAM فقط"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs sm:text-sm leading-6 opacity-90">
-                  هذه البيانات الاختيارية تبقى حصراً في ذاكرة التشغيل المؤقتة
-                  (RAM) للجلسة الحالية لمساعدتك في عرض سياق مختصر على بطاقة
-                  الطبيب. <strong>لا تُحفظ على الخوادم ولا في ذاكرة المتصفح الدائمة</strong>{" "}
-                  وتُمسح تلقائياً فور تحديث أو إغلاق التبويب.
+                  {isRegisteredPatient
+                    ? "تم تحميل العمر والنوع والحالات المزمنة والحساسية الأساسية من ملف حسابك. التعديلات التي تجريها هنا تُستخدم في جلسة المتصفح الحالية فقط؛ لا يتم إرسال تحديثات الملف إلى الخادم لأن واجهة تحديث الملف الطبي غير متاحة في الـBackend الحالي."
+                    : "هذه البيانات الاختيارية تبقى في ذاكرة التشغيل المؤقتة (RAM) للجلسة الحالية لمساعدتك في عرض سياق مختصر على بطاقة الطبيب، ولا تُحفظ في التخزين الدائم للمتصفح."}
                 </p>
               </div>
             </div>
@@ -206,7 +206,7 @@ export default function ProfileVaultPage() {
 
           {savedNotice && (
             <p className="rounded-xl bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-              ✓ تم تحديث الذاكرة المؤقتة للجلسة بنجاح.
+              ✓ تم تحديث بيانات الجلسة الحالية بنجاح.
             </p>
           )}
 

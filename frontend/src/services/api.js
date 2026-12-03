@@ -8,6 +8,70 @@ const API_BASE_URL = (
 ).replace(/\/+$/, "");
 
 const SUPERVISOR_STORAGE_KEY = "shefaguide_supervisor_key";
+const AUTH_TOKEN_STORAGE_KEY = "shefaguide_access_token";
+
+export function getAuthToken() {
+  try {
+    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || "";
+  } catch {
+    return "";
+  }
+}
+
+export function setAuthToken(token) {
+  try {
+    if (token) window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+    else window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+  } catch (error) {
+    console.warn("Unable to store the authentication token for this tab:", error);
+  }
+}
+
+export function clearAuthToken() {
+  setAuthToken("");
+}
+
+async function authRequest(path, options = {}) {
+  const response = await fetch(`${API_BASE_URL}${path}`, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...(options.body ? { "Content-Type": "application/json" } : {}),
+      ...options.headers,
+    },
+  });
+  const data = await response.json().catch(() => null);
+  if (!response.ok) {
+    const error = new Error(
+      formatErrorDetail(data, `تعذر إكمال الطلب (${response.status})`)
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return data;
+}
+
+export function signupPatient(payload) {
+  return authRequest("/api/v1/auth/signup", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function loginUser(payload) {
+  return authRequest("/api/v1/auth/login", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function fetchCurrentUser() {
+  const token = getAuthToken();
+  if (!token) return Promise.reject(new Error("No active session"));
+  return authRequest("/api/v1/auth/me", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
 
 export function getSupervisorKey() {
   try {
@@ -38,7 +102,15 @@ export function clearSupervisorKey() {
 
 function getSupervisorHeaders(extra = {}) {
   const key = getSupervisorKey();
-  return key ? { ...extra, "X-Supervisor-Key": key } : { ...extra };
+  const token = getAuthToken();
+  return {
+    ...extra,
+    ...(token
+      ? { Authorization: `Bearer ${token}` }
+      : key
+        ? { "X-Supervisor-Key": key }
+        : {}),
+  };
 }
 
 /**
@@ -89,6 +161,7 @@ export async function sendTriageRequest({
   session_id,
   user_input,
   input_mode = "text",
+  patient_profile = null,
   signal,
 }) {
   const response = await fetch(`${API_BASE_URL}/api/v1/triage`, {
@@ -101,6 +174,7 @@ export async function sendTriageRequest({
       session_id,
       user_input,
       input_mode,
+      ...(patient_profile ? { patient_profile } : {}),
     }),
     signal,
   });
@@ -269,6 +343,32 @@ export async function fetchAuditLogs({ limit = 50, escalated_only = false } = {}
 }
 
 /**
+ * Fetch server/model error records. This endpoint is protected by admin JWT only.
+ * @param {{ limit?: number, source?: string }} params
+ */
+export async function fetchAdminErrors({ limit = 100, source } = {}) {
+  const url = new URL(`${API_BASE_URL}/api/v1/admin/errors`);
+  if (limit) url.searchParams.set("limit", String(limit));
+  if (source) url.searchParams.set("source", source);
+  const token = getAuthToken();
+  const response = await fetch(url.toString(), {
+    headers: {
+      Accept: "application/json",
+      ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    },
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    const error = new Error(
+      formatErrorDetail(errorData, `تعذر جلب سجل الأخطاء (${response.status})`)
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+/**
  * Create an EventSource connection for real-time emergency escalations stream.
  * @param {{ replayRecent?: boolean }} [options]
  */
@@ -277,7 +377,12 @@ export function createEscalationEventSource({ replayRecent = false } = {}) {
   const url = new URL("/api/v1/escalations/stream", base);
   url.searchParams.set("replay_recent", replayRecent ? "true" : "false");
   const key = getSupervisorKey();
-  if (key) {
+  const token = getAuthToken();
+  if (token) {
+    // Native EventSource cannot set Authorization headers; the backend accepts
+    // the admin JWT in this query parameter for this SSE endpoint only.
+    url.searchParams.set("access_token", token);
+  } else if (key) {
     url.searchParams.set("supervisor_key", key);
   }
   return new EventSource(url.toString());
