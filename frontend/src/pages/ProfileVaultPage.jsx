@@ -33,11 +33,16 @@ export default function ProfileVaultPage() {
   const isRegisteredPatient = authUser?.role === "patient";
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const customConditions = (patientVault.chronicConditions || []).filter(
+    (c) => !CHRONIC_OPTIONS.includes(c)
+  );
+
   function toggleCondition(condition) {
-    const exists = patientVault.chronicConditions.includes(condition);
+    const current = patientVault.chronicConditions || [];
+    const exists = current.includes(condition);
     const next = exists
-      ? patientVault.chronicConditions.filter((c) => c !== condition)
-      : [...patientVault.chronicConditions, condition];
+      ? current.filter((c) => c !== condition)
+      : [...current, condition];
     updatePatientVault({ chronicConditions: next });
     setSavedNotice(false);
   }
@@ -164,7 +169,7 @@ export default function ProfileVaultPage() {
             </span>
             <div className="flex flex-wrap gap-2">
               {CHRONIC_OPTIONS.map((item) => {
-                const selected = patientVault.chronicConditions.includes(item);
+                const selected = (patientVault.chronicConditions || []).includes(item);
                 return (
                   <button
                     key={item}
@@ -180,6 +185,17 @@ export default function ProfileVaultPage() {
                   </button>
                 );
               })}
+              {customConditions.map((item, idx) => (
+                <button
+                  key={`custom-${item}-${idx}`}
+                  type="button"
+                  onClick={() => toggleCondition(item)}
+                  aria-label={`إزالة ${item}`}
+                  className="rounded-full border border-[#0D9488] bg-[#0D9488] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-teal-700 cursor-pointer"
+                >
+                  {`✓ ${item} ✕`}
+                </button>
+              ))}
             </div>
           </div>
 

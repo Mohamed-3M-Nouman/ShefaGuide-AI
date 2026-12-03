@@ -2,7 +2,6 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { AppContext } from "./appContext";
 import {
   clearAuthToken,
-  clearSupervisorKey,
   fetchCurrentUser,
   getAuthToken,
   loginUser,
@@ -54,11 +53,20 @@ function readValidatedTokenRole() {
     const payloadPart = token.split(".")[1];
     if (!payloadPart) return null;
     const base64 = payloadPart.replace(/-/g, "+").replace(/_/g, "/");
-    const payload = JSON.parse(window.atob(base64));
+    const padded = base64.padEnd(Math.ceil(base64.length / 4) * 4, "=");
+    const payload = JSON.parse(window.atob(padded));
     return payload.role === "admin" ? "admin" : payload.role === "patient" ? "patient" : null;
   } catch {
     return null;
   }
+}
+
+function normalizeArabicDigits(value) {
+  return String(value || "").replace(/[\u0660-\u0669\u06F0-\u06F9]/g, (ch) => {
+    const code = ch.charCodeAt(0);
+    if (code >= 0x0660 && code <= 0x0669) return String(code - 0x0660);
+    return String(code - 0x06f0);
+  });
 }
 
 function toAuthUser(user, role) {
@@ -93,6 +101,7 @@ export default function AppProvider({ children }) {
     triageData: null,
     patientComplaint: "",
     patientContext: null,
+    chatHistory: [],
   });
 
   useEffect(() => {
@@ -149,28 +158,15 @@ export default function AppProvider({ children }) {
   }, []);
 
   const login = useCallback(async (credentials) => {
-    setAuthStatus("loading");
-    try {
-      return applyAuthResponse(await loginUser(credentials));
-    } catch (error) {
-      setAuthStatus(getAuthToken() ? "authenticated" : "guest");
-      throw error;
-    }
+    return applyAuthResponse(await loginUser(credentials));
   }, [applyAuthResponse]);
 
   const signup = useCallback(async (payload) => {
-    setAuthStatus("loading");
-    try {
-      return applyAuthResponse(await signupPatient(payload));
-    } catch (error) {
-      setAuthStatus(getAuthToken() ? "authenticated" : "guest");
-      throw error;
-    }
+    return applyAuthResponse(await signupPatient(payload));
   }, [applyAuthResponse]);
 
   const logout = useCallback(() => {
     clearAuthToken();
-    clearSupervisorKey();
     setAuthUser(INITIAL_GUEST_AUTH);
     setPatientVault(INITIAL_VAULT);
     setAuthStatus("guest");
@@ -183,6 +179,7 @@ export default function AppProvider({ children }) {
       triageData: null,
       patientComplaint: "",
       patientContext: null,
+      chatHistory: [],
     });
   }, []);
 
@@ -199,7 +196,10 @@ export default function AppProvider({ children }) {
   }, []);
 
   const patientProfilePayload = useMemo(() => {
-    const ageValue = Number.parseInt(String(patientVault.age || "").match(/\\d+/)?.[0] || "", 10);
+    const normalizedAge = normalizeArabicDigits(patientVault.age);
+    const ageValue = Number.parseInt(normalizedAge.match(/\d+/)?.[0] || "", 10);
+    const validAge =
+      Number.isInteger(ageValue) && ageValue >= 0 && ageValue <= 130 ? ageValue : null;
     const gender =
       patientVault.gender === "ذكر" || patientVault.gender === "male"
         ? "male"
@@ -207,7 +207,7 @@ export default function AppProvider({ children }) {
           ? "female"
           : null;
     const profile = {
-      age: Number.isFinite(ageValue) ? ageValue : null,
+      age: validAge,
       gender,
       chronic_conditions: splitProfileList(patientVault.chronicConditions),
       allergies: splitProfileList(patientVault.allergies),
@@ -241,7 +241,12 @@ export default function AppProvider({ children }) {
     );
   }, []);
 
-  const recordSavedPass = useCallback(({ triageData, patientComplaint }) => {
+  const activeSession = useMemo(
+    () => sessions.find((session) => session.id === currentSessionId) || sessions[0],
+    [sessions, currentSessionId]
+  );
+
+  const recordSavedPass = useCallback(({ triageData, patientComplaint, chatHistory }) => {
     if (!triageData) return;
     const newPass = {
       passId: "pass-" + crypto.randomUUID().slice(0, 8),
@@ -250,9 +255,12 @@ export default function AppProvider({ children }) {
       patientComplaint: patientComplaint || "",
       triageData,
       patientVaultSnapshot: { ...patientVault },
+      chatHistory: Array.isArray(chatHistory) ? chatHistory : activeSession?.messages || [],
     };
     setSavedPasses((prev) => [newPass, ...prev]);
-  }, [currentSessionId, patientVault]);
+  }, [activeSession, currentSessionId, patientVault]);
+
+  const clearSavedPasses = useCallback(() => setSavedPasses([]), []);
 
   const loadSamplePasses = useCallback(() => {
     const sampleComplaints = [
@@ -275,14 +283,20 @@ export default function AppProvider({ children }) {
     });
   }, [patientVault]);
 
-  const openDoctorPass = useCallback((triageData, patientComplaint, customVaultSnapshot) => {
-    setModalState({
-      isOpen: true,
-      triageData,
-      patientComplaint: patientComplaint || "",
-      patientContext: customVaultSnapshot || patientVault,
-    });
-  }, [patientVault]);
+  const openDoctorPass = useCallback(
+    (triageData, patientComplaint, customVaultSnapshot, customChatHistory) => {
+      setModalState({
+        isOpen: true,
+        triageData,
+        patientComplaint: patientComplaint || "",
+        patientContext: customVaultSnapshot || patientVault,
+        chatHistory: Array.isArray(customChatHistory)
+          ? customChatHistory
+          : activeSession?.messages || [],
+      });
+    },
+    [activeSession, patientVault]
+  );
 
   const closeDoctorPass = useCallback(() => {
     setModalState((prev) => ({ ...prev, isOpen: false }));
@@ -291,11 +305,6 @@ export default function AppProvider({ children }) {
   const wipeAllMemory = useCallback(() => {
     logout();
   }, [logout]);
-
-  const activeSession = useMemo(
-    () => sessions.find((session) => session.id === currentSessionId) || sessions[0],
-    [sessions, currentSessionId]
-  );
 
   const value = useMemo(() => ({
     theme,
@@ -318,6 +327,7 @@ export default function AppProvider({ children }) {
     appendMessageToSession,
     savedPasses,
     recordSavedPass,
+    clearSavedPasses,
     loadSamplePasses,
     modalState,
     openDoctorPass,
@@ -327,7 +337,7 @@ export default function AppProvider({ children }) {
     theme, toggleTheme, authUser, authStatus, login, signup, logout, continueAsGuest,
     patientVault, patientProfilePayload, updatePatientVault, clearPatientVault,
     sessions, activeSession, currentSessionId, createNewSession, selectSession,
-    appendMessageToSession, savedPasses, recordSavedPass, loadSamplePasses,
+    appendMessageToSession, savedPasses, recordSavedPass, clearSavedPasses, loadSamplePasses,
     modalState, openDoctorPass, closeDoctorPass, wipeAllMemory,
   ]);
 

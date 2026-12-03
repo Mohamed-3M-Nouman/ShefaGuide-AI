@@ -22,7 +22,7 @@ const BADGE_MAP = {
 };
 
 export default function HistoryArchivePage() {
-  const { savedPasses, openDoctorPass, loadSamplePasses, wipeAllMemory } =
+  const { savedPasses, openDoctorPass, loadSamplePasses, clearSavedPasses } =
     useApp();
   const [urgencyFilter, setUrgencyFilter] = useState("all");
 
@@ -56,7 +56,7 @@ export default function HistoryArchivePage() {
             {savedPasses.length > 0 && (
               <button
                 type="button"
-                onClick={wipeAllMemory}
+                onClick={clearSavedPasses}
                 className="rounded-xl border border-rose-300 bg-rose-50 px-3.5 py-2 text-xs font-bold text-rose-700 hover:bg-rose-100 dark:border-rose-800 dark:bg-rose-950/50 dark:text-rose-200 cursor-pointer"
               >
                 🗑️ مسح الأرشيف فوراً
@@ -165,7 +165,8 @@ export default function HistoryArchivePage() {
                         openDoctorPass(
                           item.triageData,
                           item.patientComplaint,
-                          item.patientVaultSnapshot
+                          item.patientVaultSnapshot,
+                          item.chatHistory
                         )
                       }
                       className="rounded-xl bg-[#0D9488] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 transition-colors cursor-pointer"

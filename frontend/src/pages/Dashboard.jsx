@@ -57,7 +57,8 @@ export default function Dashboard() {
 
   const [isLoadingEscalations, setIsLoadingEscalations] = useState(true);
   const [isLoadingAudit, setIsLoadingAudit] = useState(true);
-  const [errorMessage, setErrorMessage] = useState(null);
+  const [escalationsError, setEscalationsError] = useState(null);
+  const [auditError, setAuditError] = useState(null);
   const [isAuthError, setIsAuthError] = useState(false);
   const [liveAlert, setLiveAlert] = useState(null);
   const [isConnectedSSE, setIsConnectedSSE] = useState(false);
@@ -66,21 +67,41 @@ export default function Dashboard() {
   const alertDismissTimeoutRef = useRef(null);
   const audioCtxRef = useRef(null);
   const filterRef = useRef(escalationFilter);
+  const authErrorSectionsRef = useRef({
+    escalations: false,
+    audit: false,
+    errors: false,
+  });
 
   useEffect(() => {
     filterRef.current = escalationFilter;
   }, [escalationFilter]);
 
-  const handleApiError = useCallback((err, fallbackMsg) => {
-    if (err?.status === 401) {
+  const clearSectionError = useCallback((sectionKey, setSectionError) => {
+    setSectionError(null);
+    authErrorSectionsRef.current[sectionKey] = false;
+    setIsAuthError(Object.values(authErrorSectionsRef.current).some(Boolean));
+  }, []);
+
+  const handleApiError = useCallback((err, fallbackMsg, sectionKey, setSectionError) => {
+    const isAuth = err?.status === 401 || err?.status === 403;
+    const msg = isAuth
+      ? err?.status === 403
+        ? "ليس لديك صلاحية المشرف للوصول إلى هذه البيانات (403)."
+        : "انتهت صلاحية جلسة المشرف أو لا يوجد رمز JWT صالح. سجّل الدخول مرة أخرى."
+      : err?.message || fallbackMsg;
+
+    if (sectionKey) {
+      authErrorSectionsRef.current[sectionKey] = isAuth;
+      setIsAuthError(Object.values(authErrorSectionsRef.current).some(Boolean));
+    } else if (isAuth) {
       setIsAuthError(true);
-      setErrorMessage(
-        "انتهت صلاحية جلسة المشرف أو لا يوجد رمز JWT صالح. سجّل الدخول مرة أخرى."
-      );
-      return;
     }
-    setIsAuthError(false);
-    setErrorMessage(err?.message || fallbackMsg);
+
+    if (setSectionError) {
+      setSectionError(msg);
+    }
+    return msg;
   }, []);
 
   // Reusable Web AudioContext emergency chime (avoids hitting browser 6-context cap)
@@ -125,151 +146,133 @@ export default function Dashboard() {
   }, []);
 
   const loadEscalations = useCallback(
-    async (filterValue = filterRef.current) => {
+    async (filterValue = filterRef.current, { isCancelled } = {}) => {
       setIsLoadingEscalations(true);
       try {
         const filterParam = filterValue === "all" ? undefined : filterValue;
         const escData = await fetchEscalations({ status: filterParam, limit: 50 });
+        if (isCancelled?.()) return null;
         setEscalations(escData.items || []);
         setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-        setErrorMessage(null);
-        setIsAuthError(false);
+        clearSectionError("escalations", setEscalationsError);
         return escData;
       } catch (err) {
-        handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.",
+          "escalations",
+          setEscalationsError
+        );
         return null;
       } finally {
-        setIsLoadingEscalations(false);
+        if (!isCancelled?.()) {
+          setIsLoadingEscalations(false);
+        }
       }
     },
-    [handleApiError]
+    [clearSectionError, handleApiError]
   );
 
-  const loadAuditLogs = useCallback(async () => {
-    setIsLoadingAudit(true);
-    try {
-      const auditData = await fetchAuditLogs({ limit: 50 });
-      setAuditLogs(auditData.items || []);
-      setMetrics({
-        total_count: auditData.total_count ?? 0,
-        escalated_count: auditData.escalated_count ?? 0,
-        avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-      });
-      setErrorMessage(null);
-      setIsAuthError(false);
-      return auditData;
-    } catch (err) {
-      handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
-      return null;
-    } finally {
-      setIsLoadingAudit(false);
-    }
-  }, [handleApiError]);
+  const loadAuditLogs = useCallback(
+    async ({ isCancelled } = {}) => {
+      setIsLoadingAudit(true);
+      try {
+        const auditData = await fetchAuditLogs({ limit: 50 });
+        if (isCancelled?.()) return null;
+        setAuditLogs(auditData.items || []);
+        setMetrics({
+          total_count: auditData.total_count ?? 0,
+          escalated_count: auditData.escalated_count ?? 0,
+          avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
+        });
+        clearSectionError("audit", setAuditError);
+        return auditData;
+      } catch (err) {
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب سجلات التدقيق.",
+          "audit",
+          setAuditError
+        );
+        return null;
+      } finally {
+        if (!isCancelled?.()) {
+          setIsLoadingAudit(false);
+        }
+      }
+    },
+    [clearSectionError, handleApiError]
+  );
 
-  const loadAdminErrorLogs = useCallback(async () => {
-    setIsLoadingErrors(true);
-    setErrorsError(null);
-    try {
-      const records = await fetchAdminErrors({ limit: 100 });
-      setAdminErrors(Array.isArray(records) ? records : []);
-      return records;
-    } catch (err) {
-      setErrorsError(err?.message || "تعذر تحميل سجل الأخطاء.");
-      handleApiError(err, "تعذر الاتصال بالخادم لجلب سجل الأخطاء.");
-      return null;
-    } finally {
-      setIsLoadingErrors(false);
-    }
-  }, [handleApiError]);
+  const loadAdminErrorLogs = useCallback(
+    async ({ isCancelled } = {}) => {
+      setIsLoadingErrors(true);
+      try {
+        const records = await fetchAdminErrors({ limit: 100 });
+        if (isCancelled?.()) return null;
+        setAdminErrors(Array.isArray(records) ? records : []);
+        clearSectionError("errors", setErrorsError);
+        return records;
+      } catch (err) {
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب سجل الأخطاء.",
+          "errors",
+          setErrorsError
+        );
+        return null;
+      } finally {
+        if (!isCancelled?.()) {
+          setIsLoadingErrors(false);
+        }
+      }
+    },
+    [clearSectionError, handleApiError]
+  );
 
   const reloadAllData = useCallback(async () => {
-    await Promise.all([
+    await Promise.allSettled([
       loadEscalations(filterRef.current),
       loadAuditLogs(),
       loadAdminErrorLogs(),
     ]);
   }, [loadEscalations, loadAuditLogs, loadAdminErrorLogs]);
 
-  // Initial audit load & reload when committed supervisor key changes
+  // Initial audit logs load
   useEffect(() => {
     let ignore = false;
-    async function run() {
-      setIsLoadingAudit(true);
-      try {
-        const auditData = await fetchAuditLogs({ limit: 50 });
-        if (!ignore) {
-          setAuditLogs(auditData.items || []);
-          setMetrics({
-            total_count: auditData.total_count ?? 0,
-            escalated_count: auditData.escalated_count ?? 0,
-            avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-          });
-          setErrorMessage(null);
-          setIsAuthError(false);
-        }
-      } catch (err) {
-        if (!ignore) {
-          handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
-        }
-      } finally {
-        if (!ignore) setIsLoadingAudit(false);
-      }
-    }
-    run();
+    queueMicrotask(() => {
+      if (!ignore) loadAuditLogs({ isCancelled: () => ignore });
+    });
     return () => {
       ignore = true;
     };
-  }, [handleApiError]);
+  }, [loadAuditLogs]);
 
   // Admin-only error log: this endpoint accepts the authenticated admin JWT.
   useEffect(() => {
     let ignore = false;
-    async function run() {
-      setIsLoadingErrors(true);
-      setErrorsError(null);
-      try {
-        const records = await fetchAdminErrors({ limit: 100 });
-        if (!ignore) setAdminErrors(Array.isArray(records) ? records : []);
-      } catch (err) {
-        if (!ignore) {
-          setErrorsError(err?.message || "تعذر تحميل سجل الأخطاء.");
-          handleApiError(err, "تعذر الاتصال بالخادم لجلب سجل الأخطاء.");
-        }
-      } finally {
-        if (!ignore) setIsLoadingErrors(false);
-      }
-    }
-    run();
-    return () => { ignore = true; };
-  }, [handleApiError]);
-
-  // Load escalations independently when filter or committed supervisor key changes
-  useEffect(() => {
-    let ignore = false;
-    async function run() {
-      setIsLoadingEscalations(true);
-      try {
-        const filterParam = escalationFilter === "all" ? undefined : escalationFilter;
-        const escData = await fetchEscalations({ status: filterParam, limit: 50 });
-        if (!ignore) {
-          setEscalations(escData.items || []);
-          setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-          setErrorMessage(null);
-          setIsAuthError(false);
-        }
-      } catch (err) {
-        if (!ignore) {
-          handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
-        }
-      } finally {
-        if (!ignore) setIsLoadingEscalations(false);
-      }
-    }
-    run();
+    queueMicrotask(() => {
+      if (!ignore) loadAdminErrorLogs({ isCancelled: () => ignore });
+    });
     return () => {
       ignore = true;
     };
-  }, [escalationFilter, handleApiError]);
+  }, [loadAdminErrorLogs]);
+
+  // Load escalations independently when status filter changes
+  useEffect(() => {
+    let ignore = false;
+    queueMicrotask(() => {
+      if (!ignore) loadEscalations(escalationFilter, { isCancelled: () => ignore });
+    });
+    return () => {
+      ignore = true;
+    };
+  }, [escalationFilter, loadEscalations]);
 
   // Real-time SSE subscription uses the authenticated admin JWT.
   useEffect(() => {
@@ -313,26 +316,25 @@ export default function Dashboard() {
 
           const currentFilter = filterRef.current;
           const filterParam = currentFilter === "all" ? undefined : currentFilter;
-          Promise.all([
+          Promise.allSettled([
             fetchEscalations({ status: filterParam, limit: 50 }),
             fetchAuditLogs({ limit: 50 }),
             fetchAdminErrors({ limit: 100 }),
-          ])
-            .then(([escData, auditData, errorData]) => {
-              if (ignore) return;
+          ]).then(([escResult, auditResult, errorResult]) => {
+            if (ignore) return;
+
+            if (escResult.status === "fulfilled") {
+              const escData = escResult.value;
               setEscalations(escData.items || []);
               setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-              setAuditLogs(auditData.items || []);
-              setMetrics({
-                total_count: auditData.total_count ?? 0,
-                escalated_count: auditData.escalated_count ?? 0,
-                avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-              });
-              setAdminErrors(Array.isArray(errorData) ? errorData : []);
-              setErrorsError(null);
-            })
-            .catch(() => {
-              if (ignore) return;
+              clearSectionError("escalations", setEscalationsError);
+            } else {
+              handleApiError(
+                escResult.reason,
+                "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.",
+                "escalations",
+                setEscalationsError
+              );
               const incomingId = raw.id || raw.event_id;
               setEscalations((prev) => {
                 if (
@@ -358,7 +360,39 @@ export default function Dashboard() {
                   ...prev,
                 ];
               });
-            });
+            }
+
+            if (auditResult.status === "fulfilled") {
+              const auditData = auditResult.value;
+              setAuditLogs(auditData.items || []);
+              setMetrics({
+                total_count: auditData.total_count ?? 0,
+                escalated_count: auditData.escalated_count ?? 0,
+                avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
+              });
+              clearSectionError("audit", setAuditError);
+            } else {
+              handleApiError(
+                auditResult.reason,
+                "تعذر الاتصال بالخادم لجلب سجلات التدقيق.",
+                "audit",
+                setAuditError
+              );
+            }
+
+            if (errorResult.status === "fulfilled") {
+              const errorData = errorResult.value;
+              setAdminErrors(Array.isArray(errorData) ? errorData : []);
+              clearSectionError("errors", setErrorsError);
+            } else {
+              handleApiError(
+                errorResult.reason,
+                "تعذر تحميل سجل الأخطاء.",
+                "errors",
+                setErrorsError
+              );
+            }
+          });
         } catch (parseErr) {
           console.warn("SSE JSON parse error:", parseErr);
         }
@@ -413,7 +447,7 @@ export default function Dashboard() {
         clearTimeout(alertDismissTimeoutRef.current);
       }
     };
-  }, [playEmergencyTone]);
+  }, [playEmergencyTone, clearSectionError, handleApiError]);
 
   async function handleStatusChange(escalationId, newStatus) {
     setUpdatingIds((prev) => {
@@ -421,7 +455,7 @@ export default function Dashboard() {
       next.add(escalationId);
       return next;
     });
-    setErrorMessage(null);
+    clearSectionError("escalations", setEscalationsError);
     try {
       const updated = await patchEscalationStatus(escalationId, newStatus);
       const resolvedStatus = updated.status || newStatus;
@@ -447,7 +481,12 @@ export default function Dashboard() {
         });
       });
     } catch (err) {
-      handleApiError(err, "فشل في تحديث حالة البلاغ.");
+      handleApiError(
+        err,
+        "فشل في تحديث حالة البلاغ.",
+        "escalations",
+        setEscalationsError
+      );
     } finally {
       setUpdatingIds((prev) => {
         const next = new Set(prev);
@@ -459,6 +498,9 @@ export default function Dashboard() {
 
   const isBusy = isLoadingEscalations || isLoadingAudit || isLoadingErrors;
   const avgLatencyNumeric = Number(metrics.avg_latency_ms ?? 0);
+  const uniqueActiveErrors = Array.from(
+    new Set([escalationsError, auditError, errorsError].filter(Boolean))
+  );
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC] p-4 sm:p-6 dark:bg-[#0F172A]">
@@ -558,16 +600,20 @@ export default function Dashboard() {
           </div>
         )}
 
-        {errorMessage && (
+        {uniqueActiveErrors.length > 0 && (
           <div
             role="alert"
-            className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold ${
+            className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold space-y-1 ${
               isAuthError
                 ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
                 : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200"
             }`}
           >
-            {isAuthError ? "🔐" : "⚠️"} {errorMessage}
+            {uniqueActiveErrors.map((msg, idx) => (
+              <p key={idx}>
+                {isAuthError ? "🔐" : "⚠️"} {msg}
+              </p>
+            ))}
           </div>
         )}
 
@@ -666,6 +712,12 @@ export default function Dashboard() {
               ))}
             </div>
           </div>
+
+          {escalationsError && (
+            <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {escalationsError}
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[850px] text-start text-xs sm:text-sm">
@@ -831,6 +883,12 @@ export default function Dashboard() {
               .
             </p>
           </div>
+
+          {auditError && (
+            <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {auditError}
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[920px] text-start text-xs sm:text-sm">

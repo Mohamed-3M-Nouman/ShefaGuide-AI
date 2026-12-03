@@ -43,6 +43,7 @@ export default function AuthPage() {
 
   async function handleSubmit(event) {
     event.preventDefault();
+    if (isSubmitting) return;
     setFormNotice("");
     if (!email.trim() || !password) {
       setFormNotice("يرجى إدخال البريد الإلكتروني وكلمة المرور.");

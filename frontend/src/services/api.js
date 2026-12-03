@@ -7,7 +7,6 @@ const API_BASE_URL = (
   import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"
 ).replace(/\/+$/, "");
 
-const SUPERVISOR_STORAGE_KEY = "shefaguide_supervisor_key";
 const AUTH_TOKEN_STORAGE_KEY = "shefaguide_access_token";
 
 export function getAuthToken() {
@@ -73,43 +72,11 @@ export function fetchCurrentUser() {
   });
 }
 
-export function getSupervisorKey() {
-  try {
-    const saved = window.localStorage.getItem(SUPERVISOR_STORAGE_KEY);
-    if (saved && saved.trim()) return saved.trim();
-  } catch (err) {
-    console.warn("Unable to read supervisor key from localStorage:", err);
-  }
-  return "";
-}
-
-export function setSupervisorKey(key) {
-  try {
-    if (key && key.trim()) window.localStorage.setItem(SUPERVISOR_STORAGE_KEY, key.trim());
-    else window.localStorage.removeItem(SUPERVISOR_STORAGE_KEY);
-  } catch (err) {
-    console.warn("Unable to persist supervisor key to localStorage:", err);
-  }
-}
-
-export function clearSupervisorKey() {
-  try {
-    window.localStorage.removeItem(SUPERVISOR_STORAGE_KEY);
-  } catch (err) {
-    console.warn("Unable to clear supervisor key from localStorage:", err);
-  }
-}
-
 function getSupervisorHeaders(extra = {}) {
-  const key = getSupervisorKey();
   const token = getAuthToken();
   return {
     ...extra,
-    ...(token
-      ? { Authorization: `Bearer ${token}` }
-      : key
-        ? { "X-Supervisor-Key": key }
-        : {}),
+    ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
 }
 
@@ -183,6 +150,40 @@ export async function sendTriageRequest({
     const errorData = await response.json().catch(() => null);
     throw new Error(
       formatErrorDetail(errorData, `خطأ في الخادم (رمز الحالة: ${response.status})`)
+    );
+  }
+
+  return await response.json();
+}
+
+/**
+ * Generate structured AI clinical summary for the Doctor Pre-Visit Pass.
+ * @param {{ session_id?: string|null, chat_history?: Array<object|string>, patient_profile?: object|null }} [payload]
+ * @param {{ signal?: AbortSignal }} [options]
+ */
+export async function fetchDoctorSummary(
+  { session_id = null, chat_history = [], patient_profile = null } = {},
+  { signal } = {}
+) {
+  const base = API_BASE_URL || window.location.origin;
+  const response = await fetch(`${base}/api/v1/triage/summary`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify({
+      session_id,
+      chat_history,
+      patient_profile,
+    }),
+    signal,
+  });
+
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(
+      formatErrorDetail(errorData, `تعذر توليد ملخص الطبيب (رمز الحالة: ${response.status})`)
     );
   }
 
@@ -347,7 +348,8 @@ export async function fetchAuditLogs({ limit = 50, escalated_only = false } = {}
  * @param {{ limit?: number, source?: string }} params
  */
 export async function fetchAdminErrors({ limit = 100, source } = {}) {
-  const url = new URL(`${API_BASE_URL}/api/v1/admin/errors`);
+  const base = API_BASE_URL || window.location.origin;
+  const url = new URL("/api/v1/admin/errors", base);
   if (limit) url.searchParams.set("limit", String(limit));
   if (source) url.searchParams.set("source", source);
   const token = getAuthToken();
@@ -376,14 +378,11 @@ export function createEscalationEventSource({ replayRecent = false } = {}) {
   const base = API_BASE_URL || window.location.origin;
   const url = new URL("/api/v1/escalations/stream", base);
   url.searchParams.set("replay_recent", replayRecent ? "true" : "false");
-  const key = getSupervisorKey();
   const token = getAuthToken();
   if (token) {
     // Native EventSource cannot set Authorization headers; the backend accepts
     // the admin JWT in this query parameter for this SSE endpoint only.
     url.searchParams.set("access_token", token);
-  } else if (key) {
-    url.searchParams.set("supervisor_key", key);
   }
   return new EventSource(url.toString());
 }

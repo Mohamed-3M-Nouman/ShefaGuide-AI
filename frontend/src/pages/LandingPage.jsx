@@ -60,7 +60,7 @@ const URGENCY_LEVELS = [
 ];
 
 export default function LandingPage() {
-  const { continueAsGuest, authUser, authStatus } = useApp();
+  const { authUser, authStatus } = useApp();
   const isPatient = authStatus === "authenticated" && authUser?.role === "patient";
 
   return (
@@ -108,7 +108,6 @@ export default function LandingPage() {
                 ) : (
                   <Link
                     to="/triage"
-                    onClick={continueAsGuest}
                     className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-all hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 sm:text-base dark:focus-visible:ring-teal-900"
                   >
                     <span>🩺</span>
@@ -156,20 +155,36 @@ export default function LandingPage() {
                 </div>
               </div>
               <div className="mt-4 flex items-center justify-between gap-2 text-[11px]">
-                <Link
-                  to="/profile"
-                  className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
-                >
-                  تجهيز الخزنة المؤقتة ←
-                </Link>
                 {isPatient ? (
-                  <Link to="/profile" className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400">
-                    الملف الطبي ←
-                  </Link>
+                  <>
+                    <Link
+                      to="/triage"
+                      className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
+                    >
+                      مساحة الفرز ←
+                    </Link>
+                    <Link
+                      to="/profile"
+                      className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400"
+                    >
+                      الملف الطبي ←
+                    </Link>
+                  </>
                 ) : (
-                  <Link to="/auth" className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400">
-                    إنشاء حساب ←
-                  </Link>
+                  <>
+                    <Link
+                      to="/profile"
+                      className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
+                    >
+                      تجهيز الخزنة المؤقتة ←
+                    </Link>
+                    <Link
+                      to="/auth"
+                      className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400"
+                    >
+                      إنشاء حساب ←
+                    </Link>
+                  </>
                 )}
               </div>
             </div>
