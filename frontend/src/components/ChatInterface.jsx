@@ -28,6 +28,15 @@ const SUGGESTION_CHIPS = [
   },
 ];
 
+function getAudioExtension(mimeType) {
+  const normalized = String(mimeType || "audio/webm").toLowerCase();
+  if (normalized.includes("mp4") || normalized.includes("m4a")) return "mp4";
+  if (normalized.includes("ogg")) return "ogg";
+  if (normalized.includes("wav")) return "wav";
+  if (normalized.includes("mpeg") || normalized.includes("mp3")) return "mp3";
+  return "webm";
+}
+
 export default function ChatInterface() {
   const {
     sessions,
@@ -38,6 +47,7 @@ export default function ChatInterface() {
     appendMessageToSession,
     recordSavedPass,
     patientVault,
+    patientProfilePayload,
     savedPasses,
   } = useApp();
 
@@ -117,11 +127,22 @@ export default function ChatInterface() {
     }
   }
 
+  function handleSelectSession(sessionId) {
+    abortControllerRef.current?.abort();
+    abortControllerRef.current = null;
+    setIsLoading(false);
+    setNetworkError(null);
+    setAudioError(null);
+    selectSession(sessionId);
+  }
+
   async function submitTriageText(rawText) {
     const text = (rawText || "").trim();
     if (!text || isLoading) return;
 
     const targetSessionId = activeSessionId;
+    const priorMessages =
+      sessions.find((sess) => sess.id === targetSessionId)?.messages || [];
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -151,26 +172,32 @@ export default function ChatInterface() {
         session_id: targetSessionId,
         user_input: text,
         input_mode: "text",
+        patient_profile: patientProfilePayload,
         signal: controller.signal,
       });
 
-      if (activeSessionIdRef.current !== targetSessionId) return;
+      if (controller.signal.aborted || activeSessionIdRef.current !== targetSessionId) return;
 
-      appendMessageToSession(targetSessionId, {
+      const assistantMessage = {
         id: crypto.randomUUID(),
         role: "assistant",
         data: response,
         originalInput: text,
-      });
+      };
+      appendMessageToSession(targetSessionId, assistantMessage);
       const isFinalTurn =
         response?.urgency_level === 4 ||
         response?.escalation_triggered === true ||
         !response?.clarifying_questions?.length;
       if (isFinalTurn) {
-        recordSavedPass({ triageData: response, patientComplaint: text });
+        recordSavedPass({
+          triageData: response,
+          patientComplaint: text,
+          chatHistory: [...priorMessages, userMessage, assistantMessage],
+        });
       }
     } catch (err) {
-      if (err?.name === "AbortError") return;
+      if (err?.name === "AbortError" || controller.signal.aborted) return;
       if (activeSessionIdRef.current !== targetSessionId) return;
 
       console.warn("Triage live connection error:", err);
@@ -183,17 +210,26 @@ export default function ChatInterface() {
         session_id: targetSessionId,
       };
 
-      appendMessageToSession(targetSessionId, {
+      const fallbackMessage = {
         id: crypto.randomUUID(),
         role: "assistant",
         data: fallbackData,
         isFallback: true,
         originalInput: text,
+      };
+      appendMessageToSession(targetSessionId, fallbackMessage);
+      recordSavedPass({
+        triageData: fallbackData,
+        patientComplaint: text,
+        chatHistory: [...priorMessages, userMessage, fallbackMessage],
       });
-      recordSavedPass({ triageData: fallbackData, patientComplaint: text });
     } finally {
-      if (activeSessionIdRef.current === targetSessionId) {
+      if (
+        abortControllerRef.current === controller &&
+        activeSessionIdRef.current === targetSessionId
+      ) {
         setIsLoading(false);
+        abortControllerRef.current = null;
       }
     }
   }
@@ -220,12 +256,22 @@ export default function ChatInterface() {
         throw new Error("المتصفح لا يدعم تسجيل الصوت.");
       }
 
+      if (typeof MediaRecorder === "undefined") {
+        throw new Error("المتصفح لا يدعم تسجيل الصوت.");
+      }
+
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const mediaRecorder = new MediaRecorder(stream, {
-        mimeType: MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
-          ? "audio/webm;codecs=opus"
-          : "audio/webm",
-      });
+      let recorderOptions;
+      if (typeof MediaRecorder.isTypeSupported === "function") {
+        if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
+          recorderOptions = { mimeType: "audio/webm;codecs=opus" };
+        } else if (MediaRecorder.isTypeSupported("audio/webm")) {
+          recorderOptions = { mimeType: "audio/webm" };
+        }
+      }
+      const mediaRecorder = recorderOptions
+        ? new MediaRecorder(stream, recorderOptions)
+        : new MediaRecorder(stream);
 
       mediaRecorderRef.current = mediaRecorder;
 
@@ -237,8 +283,9 @@ export default function ChatInterface() {
 
       mediaRecorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
+        const resolvedMimeType = mediaRecorder.mimeType || "audio/webm";
         const audioBlob = new Blob(audioChunksRef.current, {
-          type: "audio/webm",
+          type: resolvedMimeType,
         });
 
         if (audioBlob.size > 0) {
@@ -313,6 +360,8 @@ export default function ChatInterface() {
 
   async function processRecordedAudio(audioBlob, fallbackText) {
     const targetSessionId = activeSessionId;
+    const priorMessages =
+      sessions.find((sess) => sess.id === targetSessionId)?.messages || [];
     abortControllerRef.current?.abort();
     const controller = new AbortController();
     abortControllerRef.current = controller;
@@ -322,53 +371,73 @@ export default function ChatInterface() {
 
     const reader = new FileReader();
     reader.onloadend = async () => {
+      if (
+        controller.signal.aborted ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
+        return;
+      }
+
       const base64Data = reader.result;
       const cleanFallback = fallbackText.trim();
       const userText = cleanFallback || "🎙️ [تسجيل صوتي للمريض]";
+      const audioExt = getAudioExtension(audioBlob?.type || "audio/webm");
 
-      appendMessageToSession(
-        targetSessionId,
-        {
-          id: crypto.randomUUID(),
-          role: "user",
-          text: userText,
-          isVoice: true,
-          time: new Date().toLocaleTimeString("ar-EG", {
-            hour: "2-digit",
-            minute: "2-digit",
-          }),
-        },
-        userText
-      );
+      const userMessage = {
+        id: crypto.randomUUID(),
+        role: "user",
+        text: userText,
+        isVoice: true,
+        time: new Date().toLocaleTimeString("ar-EG", {
+          hour: "2-digit",
+          minute: "2-digit",
+        }),
+      };
+      appendMessageToSession(targetSessionId, userMessage, userText);
 
       try {
         const result = await sendVoiceTriage({
           session_id: targetSessionId,
           audio_base64: base64Data,
-          filename: "patient_voice.webm",
+          filename: `patient_voice.${audioExt}`,
           language: "ar",
           fallback_text: cleanFallback || null,
           signal: controller.signal,
         });
 
-        if (activeSessionIdRef.current !== targetSessionId) return;
+        if (
+          controller.signal.aborted ||
+          activeSessionIdRef.current !== targetSessionId
+        ) {
+          return;
+        }
 
         const triageData = result.triage || result;
         const complaintText =
           result.transcription?.text || cleanFallback || "تسجيل صوتي للمريض";
 
-        appendMessageToSession(targetSessionId, {
+        const assistantMessage = {
           id: crypto.randomUUID(),
           role: "assistant",
           data: triageData,
           originalInput: complaintText,
-        });
-        recordSavedPass({
-          triageData,
-          patientComplaint: complaintText,
-        });
+          synthesis: result.synthesis || null,
+        };
+        appendMessageToSession(targetSessionId, assistantMessage);
+
+        const isFinalTurn =
+          triageData?.urgency_level === 4 ||
+          triageData?.escalation_triggered === true ||
+          !triageData?.clarifying_questions?.length;
+        if (isFinalTurn) {
+          recordSavedPass({
+            triageData,
+            patientComplaint: complaintText,
+            chatHistory: [...priorMessages, userMessage, assistantMessage],
+          });
+        }
       } catch (err) {
-        if (err?.name === "AbortError") return;
+        if (err?.name === "AbortError" || controller.signal.aborted) return;
         if (activeSessionIdRef.current !== targetSessionId) return;
 
         console.warn("Voice triage connection error:", err);
@@ -381,25 +450,37 @@ export default function ChatInterface() {
           session_id: targetSessionId,
         };
 
-        appendMessageToSession(targetSessionId, {
+        const fallbackMessage = {
           id: crypto.randomUUID(),
           role: "assistant",
           data: fallbackData,
           isFallback: true,
           originalInput: cleanFallback || "تسجيل صوتي",
-        });
+        };
+        appendMessageToSession(targetSessionId, fallbackMessage);
         recordSavedPass({
           triageData: fallbackData,
           patientComplaint: cleanFallback || "تسجيل صوتي",
+          chatHistory: [...priorMessages, userMessage, fallbackMessage],
         });
       } finally {
-        if (activeSessionIdRef.current === targetSessionId) {
+        if (
+          abortControllerRef.current === controller &&
+          activeSessionIdRef.current === targetSessionId
+        ) {
           setIsLoading(false);
+          abortControllerRef.current = null;
         }
       }
     };
 
     reader.onerror = () => {
+      if (
+        controller.signal.aborted ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
+        return;
+      }
       setAudioError("حدث خطأ أثناء قراءة التسجيل الصوتي.");
       setIsLoading(false);
     };
@@ -454,7 +535,7 @@ export default function ChatInterface() {
               <button
                 key={sess.id}
                 type="button"
-                onClick={() => selectSession(sess.id)}
+                onClick={() => handleSelectSession(sess.id)}
                 className={`w-full rounded-xl px-3 py-2.5 text-start transition-colors cursor-pointer ${
                   isCurrent
                     ? "bg-teal-50 text-[#0D9488] border border-teal-200 font-bold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800"
@@ -473,7 +554,7 @@ export default function ChatInterface() {
           })}
         </div>
 
-        {/* Quick Links to Archive, Profile & Dashboard */}
+        {/* Quick Links to Archive & Profile */}
         <div className="border-t border-slate-200 p-3 space-y-1.5 text-xs dark:border-slate-800">
           <Link
             to="/history"
@@ -489,12 +570,6 @@ export default function ChatInterface() {
             className="flex items-center justify-between rounded-xl px-3 py-2 font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800"
           >
             <span>🛡️ الخزنة الصحية المؤقتة</span>
-          </Link>
-          <Link
-            to="/dashboard"
-            className="flex items-center justify-between rounded-xl px-3 py-2 font-semibold text-[#4F46E5] hover:bg-indigo-50 dark:text-indigo-300 dark:hover:bg-indigo-950/40"
-          >
-            <span>🚨 لوحة المشرف (SSE)</span>
           </Link>
         </div>
       </aside>
@@ -685,6 +760,7 @@ export default function ChatInterface() {
                       <TriageCard
                         response={message.data}
                         patientComplaint={message.originalInput}
+                        prefetchedSynthesis={message.synthesis}
                         onSelectClarifyingQuestion={(q) => {
                           setInput((prev) => (prev ? `${prev} — ${q}: ` : `${q}: `));
                           textareaRef.current?.focus();

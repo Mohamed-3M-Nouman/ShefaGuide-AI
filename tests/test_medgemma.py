@@ -107,12 +107,14 @@ def test_disabled_missing_or_placeholder_url_returns_none_without_http_calls(
 
 def test_config_url_normalization_and_bounds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("MEDGEMMA_API_URL", "https://modal.example.run")
+    assert get_medgemma_config().max_tokens == 1024
+
     monkeypatch.setenv("MEDGEMMA_TIMEOUT", "99.0")
-    monkeypatch.setenv("MEDGEMMA_MAX_TOKENS", "2000")
+    monkeypatch.setenv("MEDGEMMA_MAX_TOKENS", "5000")
     cfg = get_medgemma_config()
     assert cfg.api_url == "https://modal.example.run/v1/chat/completions"
     assert cfg.timeout_seconds == 30.0
-    assert cfg.max_tokens == 512
+    assert cfg.max_tokens == 2048
 
     monkeypatch.setenv("MEDGEMMA_API_URL", "https://modal.example.run/v1/")
     monkeypatch.setenv("MEDGEMMA_TIMEOUT", "0.01")
@@ -183,6 +185,33 @@ def test_config_url_normalization_and_bounds(monkeypatch: pytest.MonkeyPatch) ->
             UrgencyLevel.EMERGENCY_ESCALATION,
             SymptomCategory.UNKNOWN,
         ),
+        (
+            """thought
+Let's check {red_flag} and consider {unclosed brace in thought preamble
+Draft note: {"step": "internal_check"}
+```json
+{
+  "assessed_urgency": 2,
+  "symptom_category": "cardiopulmonary",
+  "red_flag_suspected": false,
+  "clinical_hypotheses_internal": ["Possible angina"],
+  "recommended_specialty_en": "Cardiology",
+  "recommended_specialty_ar": "قلب",
+  "rag_supporting_doc_ids": ["WHO-CARDIO-001"],
+  "missing_clinical_info": [],
+  "clinical_reasoning_en": "Chest tightness warrants prompt cardiology evaluation."
+}
+```""",
+            UrgencyLevel.URGENT_SPECIALIST,
+            SymptomCategory.CARDIOPULMONARY,
+        ),
+        (
+            """<unused94>thought
+Evaluating symptom onset carefully before producing JSON.
+{"assessed_urgency": 1, "symptom_category": "gastrointestinal", "red_flag_suspected": false, "clinical_hypotheses_internal": ["Gastritis"], "recommended_specialty_en": "Gastroenterology", "recommended_specialty_ar": "جهاز هضمي", "rag_supporting_doc_ids": [], "missing_clinical_info": [], "clinical_reasoning_en": "Mild stable epigastric symptoms appropriate for outpatient GI clinic."}""",
+            UrgencyLevel.ROUTINE_SPECIALIST,
+            SymptomCategory.GASTROINTESTINAL,
+        ),
     ],
 )
 def test_valid_and_wrapped_json_responses_parse_with_enum_coercion(
@@ -201,7 +230,8 @@ def test_valid_and_wrapped_json_responses_parse_with_enum_coercion(
         body = json.loads(request.content.decode("utf-8"))
         assert body["model"] == "google/medgemma-1.5-4b-it"
         assert body["temperature"] == 0.1
-        assert body["max_tokens"] == 220
+        assert body["max_tokens"] == 1024
+        assert body["response_format"] == {"type": "json_object"}
         return httpx.Response(200, json=_openai_payload(raw_content))
 
     client = httpx.Client(transport=httpx.MockTransport(handler))
@@ -395,3 +425,59 @@ def test_circuit_breaker_opens_after_two_failures_and_immediately_on_auth_error(
     mode = "ok"
     assert run_medgemma_analysis("مغص بسيط", http_client=client) is None
     assert call_count == 4
+
+
+def test_validation_failure_logs_concise_zero_phi_details(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setenv("MEDGEMMA_API_URL", "https://medgemma.example.com/v1")
+
+    # 1. Missing Pydantic fields -> logs ValidationError + field names, never patient PHI
+    missing_fields_payload = _openai_payload(json.dumps({"assessed_urgency": 2}))
+    client_val = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=missing_fields_payload))
+    )
+    with caplog.at_level(logging.WARNING, logger="shefaguide.agent.medgemma"):
+        res1 = run_medgemma_analysis(
+            "اسمي محمد ورقمي 01012345678 وعندي ألم في صدري",
+            http_client=client_val,
+        )
+    assert res1 is None
+    assert "ValidationError" in caplog.text
+    assert "recommended_specialty_en:missing" in caplog.text
+    assert "clinical_reasoning_en:missing" in caplog.text
+    assert "01012345678" not in caplog.text
+    assert "ألم في صدري" not in caplog.text
+
+    caplog.clear()
+    reset_medgemma_circuit_breaker()
+
+    # 2. Truncated thinking output with no JSON -> logs structural metadata, never raw text
+    truncated_payload = {
+        "id": "chatcmpl-trunc",
+        "object": "chat.completion",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": "thought\nAnalyzing patient symptoms..."},
+                "finish_reason": "length",
+            }
+        ],
+    }
+    client_trunc = httpx.Client(
+        transport=httpx.MockTransport(lambda req: httpx.Response(200, json=truncated_payload))
+    )
+    with caplog.at_level(logging.WARNING, logger="shefaguide.agent.medgemma"):
+        res2 = run_medgemma_analysis(
+            "اسمي محمد ورقمي 01012345678 وعندي دوخة شديدة",
+            http_client=client_trunc,
+        )
+    assert res2 is None
+    assert "ValueError" in caplog.text
+    assert "reason=no_valid_json_object" in caplog.text
+    assert "finish_reason=length" in caplog.text
+    assert "thought=True" in caplog.text
+    assert "Analyzing patient symptoms" not in caplog.text
+    assert "01012345678" not in caplog.text
+    assert "دوخة شديدة" not in caplog.text

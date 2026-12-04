@@ -297,6 +297,53 @@ def test_voice_tts_no_beep_fallback_and_disclaimer_compliance(
     assert DEFAULT_DISCLAIMER_AR in err_res.spoken_text_ar
 
 
+def test_gemini_tts_sends_only_arabic_transcript_without_prompt_leakage(
+    async_runner: asyncio.Runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Gemini TTS payload contains only the spoken Arabic text (never system instructions)."""
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "fake_gemini_tts_key_123")
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "edge-or-browser-fallback")
+
+    captured_payloads: list[dict[str, Any]] = []
+    sample_pcm = b"\x00\x01" * 160
+    mock_resp = MagicMock()
+    mock_resp.status_code = 200
+    mock_resp.json.return_value = {
+        "candidates": [
+            {
+                "content": {
+                    "parts": [
+                        {"inlineData": {"data": base64.b64encode(sample_pcm).decode("ascii")}}
+                    ]
+                }
+            }
+        ]
+    }
+
+    async def _fake_post(self: Any, url: str, json: dict[str, Any], **kwargs: Any) -> MagicMock:
+        captured_payloads.append(json)
+        return mock_resp
+
+    adapter = VoiceAdapter()
+    with patch("httpx.AsyncClient.post", new=_fake_post):
+        res = async_runner.run(
+            adapter.synthesize_speech("سلامتك ألف سلامة، الأفضل تروح لدكتور باطنة.", include_disclaimer=False)
+        )
+
+    assert res.success is True
+    assert res.provider == "gemini-tts"
+    assert res.mime_type == "audio/wav"
+    assert len(captured_payloads) == 1
+    sent = captured_payloads[0]
+    assert "systemInstruction" not in sent
+    sent_text = sent["contents"][0]["parts"][0]["text"]
+    assert "سلامتك ألف سلامة" in sent_text
+    assert "Speak the following" not in sent_text
+    assert "CRITICAL PRONUNCIATION RULES" not in sent_text
+    assert "Read the exact words" not in sent_text
+
+
 # ===========================================================================
 # 2. LangSmith Configuration & Zero-PHI Graph Guard
 # ===========================================================================

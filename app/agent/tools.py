@@ -1,6 +1,6 @@
 """3-Tier Resilient Structured-Output Agent Tools for ShefaGuide AI (FR-07 & FR-09).
 
-Tier 1 (Primary): Google Gemini (`ChatGoogleGenerativeAI`, timeout=8.0s, max_retries=0)
+Tier 1 (Primary): Google Gemini (`ChatGoogleGenerativeAI`, timeout=15.0s, max_retries=0)
 Tier 2 (Secondary Fallback): SovereignEG OpenAI-Compatible API (`ChatOpenAI`, timeout=8.0s, max_retries=0)
 Tier 3 (Safe Deterministic Fallback): Slang-aware rule/corpus router guaranteeing SLO-07 (0% exceptions)
 """
@@ -397,7 +397,7 @@ def _build_default_gemini_llm() -> Any | None:
             model=settings.GEMINI_MODEL,
             google_api_key=sig[0],
             temperature=0.2,
-            timeout=8.0,
+            timeout=15.0,
             max_retries=0,
         )
         with _LLM_CACHE_LOCK:

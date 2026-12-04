@@ -243,7 +243,12 @@ def test_me_rejects_missing_bad_expired_and_forged_tokens(client: TestClient) ->
         assert client.get("/api/v1/auth/me", headers=_bearer(token)).status_code == 401
 
 
-def test_auth_returns_503_without_database(app: FastAPI) -> None:
+def test_auth_returns_503_without_database(
+    app: FastAPI, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        settings, "DATABASE_URL", "postgresql+asyncpg://invalid:invalid@127.0.0.1:1/unreachable"
+    )
     app.state.db_engine = None
     with TestClient(app, headers={}, raise_server_exceptions=False) as test_client:
         assert _signup(test_client).status_code == 503
@@ -528,3 +533,86 @@ def test_error_log_drops_sql_and_scrubs_every_column(engine: AsyncEngine) -> Non
     assert "Mona" not in stored_message and "mona@example.com" not in stored_message
     for value in (error_type, endpoint, source):
         assert "01012345678" not in value and not contains_pii(value)
+
+
+def test_prepare_async_engine_args_normalizes_neon_url() -> None:
+    from app.db.crud import DEFAULT_DATABASE_URL, _prepare_async_engine_args
+
+    assert (
+        DEFAULT_DATABASE_URL
+        == "postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5432/shefaguide_audit"
+    )
+    clean_url, engine_kwargs = _prepare_async_engine_args(
+        "postgresql://user:pass@ep-demo.aws.neon.tech/neondb?sslmode=require&channel_binding=require",
+        {},
+    )
+    assert clean_url == "postgresql+asyncpg://user:pass@ep-demo.aws.neon.tech/neondb"
+    assert engine_kwargs["pool_pre_ping"] is True
+    assert engine_kwargs["connect_args"] == {"ssl": "require"}
+
+
+def test_ensure_db_engine_disposes_on_failure(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from app.db import crud as db_crud
+
+    disposed = False
+
+    class _FakeEngine:
+        async def dispose(self) -> None:
+            nonlocal disposed
+            disposed = True
+
+    async def _boom(_engine: Any) -> None:
+        raise ConnectionRefusedError("DB still booting")
+
+    monkeypatch.setattr(db_crud, "create_engine", lambda _url: _FakeEngine())
+    monkeypatch.setattr(db_crud, "init_db", _boom)
+
+    state = SimpleNamespace(db_engine=None)
+    result = _run(auth.ensure_db_engine(state))
+    assert result is None
+    assert state.db_engine is None
+    assert disposed is True
+
+
+def test_auth_lazily_recovers_after_startup_db_failure(
+    engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db import crud as db_crud
+
+    monkeypatch.setattr(settings, "JWT_SECRET_KEY", TEST_SECRET)
+    monkeypatch.setattr(settings, "ADMIN_EMAIL", ADMIN_EMAIL)
+    monkeypatch.setattr(settings, "ADMIN_PASSWORD", ADMIN_PASSWORD)
+    monkeypatch.setattr(settings, "ADMIN_NAME", "Clinic Admin")
+    rate_limiter.reset()
+
+    attempts = 0
+    create_calls = 0
+
+    def _fake_create_engine(_url: str) -> Any:
+        nonlocal create_calls
+        create_calls += 1
+        return engine
+
+    async def _flaky_init_db(target_engine: AsyncEngine) -> None:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise ConnectionRefusedError("DB starting up")
+        async with target_engine.begin() as conn:
+            await conn.run_sync(Base.metadata.create_all)
+
+    monkeypatch.setattr(db_crud, "create_engine", _fake_create_engine)
+    monkeypatch.setattr(db_crud, "init_db", _flaky_init_db)
+
+    application = create_app()
+    with TestClient(application, headers={}, raise_server_exceptions=False) as test_client:
+        # Startup failed once, so db_engine is None until DB recovers on a subsequent request.
+        assert getattr(application.state, "db_engine", None) is None
+        res = _signup(test_client)
+        assert res.status_code == 201, res.text
+        assert application.state.db_engine is engine
+        assert create_calls == 2
+        # Admin bootstrap also ran during lazy recovery.
+        assert _login(test_client, ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 200

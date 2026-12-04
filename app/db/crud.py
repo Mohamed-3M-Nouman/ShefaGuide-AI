@@ -20,6 +20,7 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy import case, func, select
@@ -46,7 +47,13 @@ from app.schemas.triage import SymptomCategory, UrgencyLevel
 
 logger = logging.getLogger("shefaguide.db")
 
-DEFAULT_DATABASE_URL: str = "postgresql+asyncpg://shefaguide:shefaguide@localhost:5432/shefaguide"
+DEFAULT_DATABASE_URL: str = (
+    "postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5432/shefaguide_audit"
+)
+
+_ASYNCPG_SSL_MODES: frozenset[str] = frozenset(
+    {"disable", "allow", "prefer", "require", "verify-ca", "verify-full"}
+)
 
 
 class PHILeakError(RuntimeError):
@@ -60,9 +67,54 @@ def get_database_url() -> str:
     return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
 
 
+def _prepare_async_engine_args(
+    raw_url: str, kwargs: dict[str, Any]
+) -> tuple[str, dict[str, Any]]:
+    """Normalize PostgreSQL URLs and libpq query params for SQLAlchemy + asyncpg."""
+    engine_kwargs = dict(kwargs)
+    engine_kwargs.setdefault("pool_pre_ping", True)
+
+    parsed = urlsplit(raw_url)
+    scheme = parsed.scheme
+    if scheme in ("postgres", "postgresql"):
+        scheme = "postgresql+asyncpg"
+
+    if scheme != "postgresql+asyncpg":
+        return raw_url, engine_kwargs
+
+    ssl_mode: str | None = None
+    filtered_query: list[tuple[str, str]] = []
+    for key, val in parse_qsl(parsed.query, keep_blank_values=True):
+        lowered = key.lower()
+        if lowered == "sslmode":
+            ssl_mode = val.strip().lower()
+            continue
+        if lowered == "channel_binding":
+            continue
+        filtered_query.append((key, val))
+
+    clean_url = urlunsplit(
+        (scheme, parsed.netloc, parsed.path, urlencode(filtered_query), parsed.fragment)
+    )
+
+    if ssl_mode:
+        connect_args = dict(engine_kwargs.get("connect_args") or {})
+        if "ssl" not in connect_args:
+            if ssl_mode == "disable":
+                connect_args["ssl"] = False
+            elif ssl_mode in _ASYNCPG_SSL_MODES:
+                connect_args["ssl"] = ssl_mode
+            else:
+                connect_args["ssl"] = "require"
+        engine_kwargs["connect_args"] = connect_args
+
+    return clean_url, engine_kwargs
+
+
 def create_engine(url: str | None = None, **kwargs: Any) -> AsyncEngine:
     """Create the async engine (asyncpg for PostgreSQL)."""
-    return create_async_engine(url or get_database_url(), pool_pre_ping=True, **kwargs)
+    target_url, engine_kwargs = _prepare_async_engine_args(url or get_database_url(), kwargs)
+    return create_async_engine(target_url, **engine_kwargs)
 
 
 def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSession]:

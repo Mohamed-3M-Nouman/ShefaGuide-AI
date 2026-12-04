@@ -29,14 +29,20 @@ const GOVERNORATES = [
 
 export default function ProfileVaultPage() {
   const navigate = useNavigate();
-  const { patientVault, updatePatientVault, clearPatientVault } = useApp();
+  const { patientVault, updatePatientVault, clearPatientVault, authUser } = useApp();
+  const isRegisteredPatient = authUser?.role === "patient";
   const [savedNotice, setSavedNotice] = useState(false);
 
+  const customConditions = (patientVault.chronicConditions || []).filter(
+    (c) => !CHRONIC_OPTIONS.includes(c)
+  );
+
   function toggleCondition(condition) {
-    const exists = patientVault.chronicConditions.includes(condition);
+    const current = patientVault.chronicConditions || [];
+    const exists = current.includes(condition);
     const next = exists
-      ? patientVault.chronicConditions.filter((c) => c !== condition)
-      : [...patientVault.chronicConditions, condition];
+      ? current.filter((c) => c !== condition)
+      : [...current, condition];
     updatePatientVault({ chronicConditions: next });
     setSavedNotice(false);
   }
@@ -65,17 +71,16 @@ export default function ProfileVaultPage() {
               <div>
                 <div className="flex flex-wrap items-center gap-2">
                   <h1 className="text-lg sm:text-xl font-black">
-                    الخزنة الصحية المؤقتة (Zero-PHI In-Memory Vault)
+                    الملف الصحي للمريض
                   </h1>
                   <span className="rounded-full bg-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200">
-                    RAM فقط
+                    {isRegisteredPatient ? "حساب مريض" : "RAM فقط"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs sm:text-sm leading-6 opacity-90">
-                  هذه البيانات الاختيارية تبقى حصراً في ذاكرة التشغيل المؤقتة
-                  (RAM) للجلسة الحالية لمساعدتك في عرض سياق مختصر على بطاقة
-                  الطبيب. <strong>لا تُحفظ على الخوادم ولا في ذاكرة المتصفح الدائمة</strong>{" "}
-                  وتُمسح تلقائياً فور تحديث أو إغلاق التبويب.
+                  {isRegisteredPatient
+                    ? "تم تحميل العمر والنوع والحالات المزمنة والحساسية الأساسية من ملف حسابك. التعديلات التي تجريها هنا تُستخدم في جلسة المتصفح الحالية فقط؛ لا يتم إرسال تحديثات الملف إلى الخادم لأن واجهة تحديث الملف الطبي غير متاحة في الـBackend الحالي."
+                    : "هذه البيانات الاختيارية تبقى في ذاكرة التشغيل المؤقتة (RAM) للجلسة الحالية لمساعدتك في عرض سياق مختصر على بطاقة الطبيب، ولا تُحفظ في التخزين الدائم للمتصفح."}
                 </p>
               </div>
             </div>
@@ -164,7 +169,7 @@ export default function ProfileVaultPage() {
             </span>
             <div className="flex flex-wrap gap-2">
               {CHRONIC_OPTIONS.map((item) => {
-                const selected = patientVault.chronicConditions.includes(item);
+                const selected = (patientVault.chronicConditions || []).includes(item);
                 return (
                   <button
                     key={item}
@@ -180,6 +185,17 @@ export default function ProfileVaultPage() {
                   </button>
                 );
               })}
+              {customConditions.map((item, idx) => (
+                <button
+                  key={`custom-${item}-${idx}`}
+                  type="button"
+                  onClick={() => toggleCondition(item)}
+                  aria-label={`إزالة ${item}`}
+                  className="rounded-full border border-[#0D9488] bg-[#0D9488] px-3.5 py-1.5 text-xs font-bold text-white shadow-xs transition-colors hover:bg-teal-700 cursor-pointer"
+                >
+                  {`✓ ${item} ✕`}
+                </button>
+              ))}
             </div>
           </div>
 
@@ -206,7 +222,7 @@ export default function ProfileVaultPage() {
 
           {savedNotice && (
             <p className="rounded-xl bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-              ✓ تم تحديث الذاكرة المؤقتة للجلسة بنجاح.
+              ✓ تم تحديث بيانات الجلسة الحالية بنجاح.
             </p>
           )}
 

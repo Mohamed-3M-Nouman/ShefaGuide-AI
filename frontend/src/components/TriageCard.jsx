@@ -58,6 +58,7 @@ function base64ToBlobUrl(base64, mimeType) {
 export default function TriageCard({
   response,
   patientComplaint,
+  prefetchedSynthesis = null,
   onSelectClarifyingQuestion,
 }) {
   const { openDoctorPass } = useApp();
@@ -167,10 +168,28 @@ export default function TriageCard({
     audio.preload = "auto";
     audioRef.current = audio;
     try {
-      const synthResult = await synthesizeVoice({ session_id: session_id || "client-voice", text: bodyText, include_disclaimer: false, signal: controller.signal });
+      let audioBase64;
+      let mimeType;
+      if (prefetchedSynthesis?.success && prefetchedSynthesis?.audio_base64) {
+        audioBase64 = prefetchedSynthesis.audio_base64;
+        mimeType = prefetchedSynthesis.mime_type || "audio/wav";
+      } else {
+        const synthResult = await synthesizeVoice({
+          session_id: session_id || "client-voice",
+          text: bodyText,
+          include_disclaimer: true,
+          signal: controller.signal,
+        });
+        if (controller.signal.aborted) return;
+        if (!synthResult?.success || !synthResult?.audio_base64) {
+          throw new Error(synthResult?.error_reason_ar || "فشل توليد الصوت");
+        }
+        audioBase64 = synthResult.audio_base64;
+        mimeType = synthResult.mime_type || "audio/mpeg";
+      }
+
       if (controller.signal.aborted) return;
-      if (!synthResult?.success || !synthResult?.audio_base64) throw new Error(synthResult?.error_reason_ar || "فشل توليد الصوت");
-      const audioUrl = base64ToBlobUrl(synthResult.audio_base64, synthResult.mime_type || "audio/mpeg");
+      const audioUrl = base64ToBlobUrl(audioBase64, mimeType);
       objectUrlRef.current = audioUrl;
       audio.src = audioUrl;
       const cleanupObjectUrl = () => { if (objectUrlRef.current === audioUrl) { URL.revokeObjectURL(audioUrl); objectUrlRef.current = null; } };

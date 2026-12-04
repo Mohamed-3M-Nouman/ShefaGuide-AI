@@ -1,11 +1,10 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { Fragment, useState, useEffect, useCallback, useRef, useMemo } from "react";
 import {
   fetchEscalations,
   patchEscalationStatus,
   fetchAuditLogs,
+  fetchAdminErrors,
   createEscalationEventSource,
-  getSupervisorKey,
-  setSupervisorKey,
 } from "../services/api";
 
 const CATEGORY_LABELS_AR = {
@@ -40,13 +39,43 @@ function formatDate(isoString) {
   }
 }
 
+function getUrgencyBadgeClass(urgencyLevel) {
+  if (urgencyLevel === 4) {
+    return "bg-red-100 text-red-800 dark:bg-red-950/80 dark:text-red-200 border border-red-200 dark:border-red-900";
+  }
+  if (urgencyLevel === 3) {
+    return "bg-orange-100 text-orange-800 dark:bg-orange-950/80 dark:text-orange-200 border border-orange-200 dark:border-orange-900";
+  }
+  if (urgencyLevel === 2) {
+    return "bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-200 border border-sky-200 dark:border-sky-900";
+  }
+  return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-900";
+}
+
+function getAuditDocRefs(log) {
+  if (Array.isArray(log?.retrieved_docs) && log.retrieved_docs.length > 0) {
+    return log.retrieved_docs;
+  }
+  const ids = Array.isArray(log?.retrieved_doc_ids) ? log.retrieved_doc_ids : [];
+  return ids.map((docId) => ({
+    doc_id: docId,
+    url: `https://www.who.int/health-topics/primary-health-care`,
+    title: docId,
+    source: "",
+  }));
+}
+
 export default function Dashboard() {
   const [escalations, setEscalations] = useState([]);
   const [escalationsCount, setEscalationsCount] = useState(0);
-  const [escalationFilter, setEscalationFilter] = useState("all");
+  const [escalationFilter] = useState("all");
   const [updatingIds, setUpdatingIds] = useState(() => new Set());
 
   const [auditLogs, setAuditLogs] = useState([]);
+  const [expandedSessions, setExpandedSessions] = useState(() => ({}));
+  const [adminErrors, setAdminErrors] = useState([]);
+  const [isLoadingErrors, setIsLoadingErrors] = useState(true);
+  const [errorsError, setErrorsError] = useState(null);
   const [metrics, setMetrics] = useState({
     total_count: 0,
     escalated_count: 0,
@@ -55,34 +84,51 @@ export default function Dashboard() {
 
   const [isLoadingEscalations, setIsLoadingEscalations] = useState(true);
   const [isLoadingAudit, setIsLoadingAudit] = useState(true);
-  const [errorMessage, setErrorMessage] = useState(null);
+  const [escalationsError, setEscalationsError] = useState(null);
+  const [auditError, setAuditError] = useState(null);
   const [isAuthError, setIsAuthError] = useState(false);
   const [liveAlert, setLiveAlert] = useState(null);
   const [isConnectedSSE, setIsConnectedSSE] = useState(false);
-
-  const [supervisorKeyInput, setSupervisorKeyInput] = useState(() => getSupervisorKey());
-  const [activeSupervisorKey, setActiveSupervisorKey] = useState(() => getSupervisorKey());
-  const [showSupervisorKey, setShowSupervisorKey] = useState(false);
 
   const eventSourceRef = useRef(null);
   const alertDismissTimeoutRef = useRef(null);
   const audioCtxRef = useRef(null);
   const filterRef = useRef(escalationFilter);
+  const authErrorSectionsRef = useRef({
+    escalations: false,
+    audit: false,
+    errors: false,
+  });
 
   useEffect(() => {
     filterRef.current = escalationFilter;
   }, [escalationFilter]);
 
-  const handleApiError = useCallback((err, fallbackMsg) => {
-    if (err?.status === 401) {
+  const clearSectionError = useCallback((sectionKey, setSectionError) => {
+    setSectionError(null);
+    authErrorSectionsRef.current[sectionKey] = false;
+    setIsAuthError(Object.values(authErrorSectionsRef.current).some(Boolean));
+  }, []);
+
+  const handleApiError = useCallback((err, fallbackMsg, sectionKey, setSectionError) => {
+    const isAuth = err?.status === 401 || err?.status === 403;
+    const msg = isAuth
+      ? err?.status === 403
+        ? "ليس لديك صلاحية المشرف للوصول إلى هذه البيانات (403)."
+        : "انتهت صلاحية جلسة المشرف أو لا يوجد رمز JWT صالح. سجّل الدخول مرة أخرى."
+      : err?.message || fallbackMsg;
+
+    if (sectionKey) {
+      authErrorSectionsRef.current[sectionKey] = isAuth;
+      setIsAuthError(Object.values(authErrorSectionsRef.current).some(Boolean));
+    } else if (isAuth) {
       setIsAuthError(true);
-      setErrorMessage(
-        "مفتاح المشرف غير صحيح أو غير مُدخل (401) — يرجى إدخال المفتاح والضغط على تطبيق."
-      );
-      return;
     }
-    setIsAuthError(false);
-    setErrorMessage(err?.message || fallbackMsg);
+
+    if (setSectionError) {
+      setSectionError(msg);
+    }
+    return msg;
   }, []);
 
   // Reusable Web AudioContext emergency chime (avoids hitting browser 6-context cap)
@@ -127,111 +173,135 @@ export default function Dashboard() {
   }, []);
 
   const loadEscalations = useCallback(
-    async (filterValue = filterRef.current) => {
+    async (filterValue = filterRef.current, { isCancelled } = {}) => {
       setIsLoadingEscalations(true);
       try {
         const filterParam = filterValue === "all" ? undefined : filterValue;
         const escData = await fetchEscalations({ status: filterParam, limit: 50 });
+        if (isCancelled?.()) return null;
         setEscalations(escData.items || []);
         setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-        setErrorMessage(null);
-        setIsAuthError(false);
+        clearSectionError("escalations", setEscalationsError);
         return escData;
       } catch (err) {
-        handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.",
+          "escalations",
+          setEscalationsError
+        );
         return null;
       } finally {
-        setIsLoadingEscalations(false);
+        if (!isCancelled?.()) {
+          setIsLoadingEscalations(false);
+        }
       }
     },
-    [handleApiError]
+    [clearSectionError, handleApiError]
   );
 
-  const loadAuditLogs = useCallback(async () => {
-    setIsLoadingAudit(true);
-    try {
-      const auditData = await fetchAuditLogs({ limit: 50 });
-      setAuditLogs(auditData.items || []);
-      setMetrics({
-        total_count: auditData.total_count ?? 0,
-        escalated_count: auditData.escalated_count ?? 0,
-        avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-      });
-      setErrorMessage(null);
-      setIsAuthError(false);
-      return auditData;
-    } catch (err) {
-      handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
-      return null;
-    } finally {
-      setIsLoadingAudit(false);
-    }
-  }, [handleApiError]);
-
-  const reloadAllData = useCallback(async () => {
-    await Promise.all([loadEscalations(filterRef.current), loadAuditLogs()]);
-  }, [loadEscalations, loadAuditLogs]);
-
-  // Initial audit load & reload when committed supervisor key changes
-  useEffect(() => {
-    let ignore = false;
-    async function run() {
+  const loadAuditLogs = useCallback(
+    async ({ isCancelled } = {}) => {
       setIsLoadingAudit(true);
       try {
         const auditData = await fetchAuditLogs({ limit: 50 });
-        if (!ignore) {
-          setAuditLogs(auditData.items || []);
-          setMetrics({
-            total_count: auditData.total_count ?? 0,
-            escalated_count: auditData.escalated_count ?? 0,
-            avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-          });
-          setErrorMessage(null);
-          setIsAuthError(false);
-        }
+        if (isCancelled?.()) return null;
+        setAuditLogs(auditData.items || []);
+        setMetrics({
+          total_count: auditData.total_count ?? 0,
+          escalated_count: auditData.escalated_count ?? 0,
+          avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
+        });
+        clearSectionError("audit", setAuditError);
+        return auditData;
       } catch (err) {
-        if (!ignore) {
-          handleApiError(err, "تعذر الاتصال بالخادم لجلب سجلات التدقيق.");
-        }
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب سجلات التدقيق.",
+          "audit",
+          setAuditError
+        );
+        return null;
       } finally {
-        if (!ignore) setIsLoadingAudit(false);
+        if (!isCancelled?.()) {
+          setIsLoadingAudit(false);
+        }
       }
-    }
-    run();
-    return () => {
-      ignore = true;
-    };
-  }, [activeSupervisorKey, handleApiError]);
+    },
+    [clearSectionError, handleApiError]
+  );
 
-  // Load escalations independently when filter or committed supervisor key changes
+  const loadAdminErrorLogs = useCallback(
+    async ({ isCancelled } = {}) => {
+      setIsLoadingErrors(true);
+      try {
+        const records = await fetchAdminErrors({ limit: 100 });
+        if (isCancelled?.()) return null;
+        setAdminErrors(Array.isArray(records) ? records : []);
+        clearSectionError("errors", setErrorsError);
+        return records;
+      } catch (err) {
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر الاتصال بالخادم لجلب سجل الأخطاء.",
+          "errors",
+          setErrorsError
+        );
+        return null;
+      } finally {
+        if (!isCancelled?.()) {
+          setIsLoadingErrors(false);
+        }
+      }
+    },
+    [clearSectionError, handleApiError]
+  );
+
+  const reloadAllData = useCallback(async () => {
+    await Promise.allSettled([
+      loadEscalations(filterRef.current),
+      loadAuditLogs(),
+      loadAdminErrorLogs(),
+    ]);
+  }, [loadEscalations, loadAuditLogs, loadAdminErrorLogs]);
+
+  // Initial audit logs load
   useEffect(() => {
     let ignore = false;
-    async function run() {
-      setIsLoadingEscalations(true);
-      try {
-        const filterParam = escalationFilter === "all" ? undefined : escalationFilter;
-        const escData = await fetchEscalations({ status: filterParam, limit: 50 });
-        if (!ignore) {
-          setEscalations(escData.items || []);
-          setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-          setErrorMessage(null);
-          setIsAuthError(false);
-        }
-      } catch (err) {
-        if (!ignore) {
-          handleApiError(err, "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.");
-        }
-      } finally {
-        if (!ignore) setIsLoadingEscalations(false);
-      }
-    }
-    run();
+    queueMicrotask(() => {
+      if (!ignore) loadAuditLogs({ isCancelled: () => ignore });
+    });
     return () => {
       ignore = true;
     };
-  }, [escalationFilter, activeSupervisorKey, handleApiError]);
+  }, [loadAuditLogs]);
 
-  // Real-time SSE subscription (reconnects ONLY when activeSupervisorKey changes; no filter tear-downs)
+  // Admin-only error log: this endpoint accepts the authenticated admin JWT.
+  useEffect(() => {
+    let ignore = false;
+    queueMicrotask(() => {
+      if (!ignore) loadAdminErrorLogs({ isCancelled: () => ignore });
+    });
+    return () => {
+      ignore = true;
+    };
+  }, [loadAdminErrorLogs]);
+
+  // Load escalations independently when status filter changes
+  useEffect(() => {
+    let ignore = false;
+    queueMicrotask(() => {
+      if (!ignore) loadEscalations(escalationFilter, { isCancelled: () => ignore });
+    });
+    return () => {
+      ignore = true;
+    };
+  }, [escalationFilter, loadEscalations]);
+
+  // Real-time SSE subscription uses the authenticated admin JWT.
   useEffect(() => {
     let ignore = false;
     let es;
@@ -273,23 +343,25 @@ export default function Dashboard() {
 
           const currentFilter = filterRef.current;
           const filterParam = currentFilter === "all" ? undefined : currentFilter;
-          Promise.all([
+          Promise.allSettled([
             fetchEscalations({ status: filterParam, limit: 50 }),
             fetchAuditLogs({ limit: 50 }),
-          ])
-            .then(([escData, auditData]) => {
-              if (ignore) return;
+            fetchAdminErrors({ limit: 100 }),
+          ]).then(([escResult, auditResult, errorResult]) => {
+            if (ignore) return;
+
+            if (escResult.status === "fulfilled") {
+              const escData = escResult.value;
               setEscalations(escData.items || []);
               setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
-              setAuditLogs(auditData.items || []);
-              setMetrics({
-                total_count: auditData.total_count ?? 0,
-                escalated_count: auditData.escalated_count ?? 0,
-                avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
-              });
-            })
-            .catch(() => {
-              if (ignore) return;
+              clearSectionError("escalations", setEscalationsError);
+            } else {
+              handleApiError(
+                escResult.reason,
+                "تعذر الاتصال بالخادم لجلب بلاغات الطوارئ.",
+                "escalations",
+                setEscalationsError
+              );
               const incomingId = raw.id || raw.event_id;
               setEscalations((prev) => {
                 if (
@@ -315,7 +387,39 @@ export default function Dashboard() {
                   ...prev,
                 ];
               });
-            });
+            }
+
+            if (auditResult.status === "fulfilled") {
+              const auditData = auditResult.value;
+              setAuditLogs(auditData.items || []);
+              setMetrics({
+                total_count: auditData.total_count ?? 0,
+                escalated_count: auditData.escalated_count ?? 0,
+                avg_latency_ms: Number(auditData.avg_latency_ms ?? 0),
+              });
+              clearSectionError("audit", setAuditError);
+            } else {
+              handleApiError(
+                auditResult.reason,
+                "تعذر الاتصال بالخادم لجلب سجلات التدقيق.",
+                "audit",
+                setAuditError
+              );
+            }
+
+            if (errorResult.status === "fulfilled") {
+              const errorData = errorResult.value;
+              setAdminErrors(Array.isArray(errorData) ? errorData : []);
+              clearSectionError("errors", setErrorsError);
+            } else {
+              handleApiError(
+                errorResult.reason,
+                "تعذر تحميل سجل الأخطاء.",
+                "errors",
+                setErrorsError
+              );
+            }
+          });
         } catch (parseErr) {
           console.warn("SSE JSON parse error:", parseErr);
         }
@@ -370,14 +474,7 @@ export default function Dashboard() {
         clearTimeout(alertDismissTimeoutRef.current);
       }
     };
-  }, [activeSupervisorKey, playEmergencyTone]);
-
-  function handleApplySupervisorKey(e) {
-    if (e) e.preventDefault();
-    const trimmed = supervisorKeyInput.trim();
-    setSupervisorKey(trimmed);
-    setActiveSupervisorKey(trimmed);
-  }
+  }, [playEmergencyTone, clearSectionError, handleApiError]);
 
   async function handleStatusChange(escalationId, newStatus) {
     setUpdatingIds((prev) => {
@@ -385,7 +482,7 @@ export default function Dashboard() {
       next.add(escalationId);
       return next;
     });
-    setErrorMessage(null);
+    clearSectionError("escalations", setEscalationsError);
     try {
       const updated = await patchEscalationStatus(escalationId, newStatus);
       const resolvedStatus = updated.status || newStatus;
@@ -411,7 +508,12 @@ export default function Dashboard() {
         });
       });
     } catch (err) {
-      handleApiError(err, "فشل في تحديث حالة البلاغ.");
+      handleApiError(
+        err,
+        "فشل في تحديث حالة البلاغ.",
+        "escalations",
+        setEscalationsError
+      );
     } finally {
       setUpdatingIds((prev) => {
         const next = new Set(prev);
@@ -421,8 +523,131 @@ export default function Dashboard() {
     }
   }
 
-  const isBusy = isLoadingEscalations || isLoadingAudit;
+  const isBusy = isLoadingEscalations || isLoadingAudit || isLoadingErrors;
   const avgLatencyNumeric = Number(metrics.avg_latency_ms ?? 0);
+  const uniqueActiveErrors = Array.from(
+    new Set([escalationsError, auditError, errorsError].filter(Boolean))
+  );
+
+  const groupedAuditSessions = useMemo(() => {
+    const map = new Map();
+    for (const log of auditLogs) {
+      const sid = log.session_id || log.id;
+      if (!map.has(sid)) {
+        map.set(sid, []);
+      }
+      map.get(sid).push(log);
+    }
+
+    const groups = [];
+    for (const [sessionId, logs] of map.entries()) {
+      const sortedAsc = [...logs].sort((a, b) => {
+        const ta = a.created_at ? new Date(a.created_at).getTime() : 0;
+        const tb = b.created_at ? new Date(b.created_at).getTime() : 0;
+        return ta - tb;
+      });
+      const latestLog = sortedAsc[sortedAsc.length - 1];
+      const hasEscalation = sortedAsc.some((l) => Boolean(l.escalation_triggered));
+
+      const uniqueDocsMap = new Map();
+      for (const l of sortedAsc) {
+        for (const doc of getAuditDocRefs(l)) {
+          if (doc?.doc_id && !uniqueDocsMap.has(doc.doc_id)) {
+            uniqueDocsMap.set(doc.doc_id, doc);
+          }
+        }
+      }
+
+      const validLatencies = sortedAsc
+        .map((l) => Number(l.latency_ms))
+        .filter((n) => Number.isFinite(n));
+      const avgSessionLatency =
+        validLatencies.length > 0
+          ? validLatencies.reduce((acc, v) => acc + v, 0) / validLatencies.length
+          : null;
+
+      groups.push({
+        session_id: sessionId,
+        logs: sortedAsc,
+        latestLog,
+        hasEscalation,
+        uniqueDocs: Array.from(uniqueDocsMap.values()),
+        avgLatencyMs: avgSessionLatency,
+        latestTimeMs: latestLog?.created_at
+          ? new Date(latestLog.created_at).getTime()
+          : 0,
+      });
+    }
+
+    return groups.sort((a, b) => b.latestTimeMs - a.latestTimeMs);
+  }, [auditLogs]);
+
+  const allAuditExpanded =
+    groupedAuditSessions.length > 0 &&
+    groupedAuditSessions.every((g) => Boolean(expandedSessions[g.session_id]));
+
+  const toggleSessionExpand = useCallback((sessionId) => {
+    setExpandedSessions((prev) => ({
+      ...prev,
+      [sessionId]: !prev[sessionId],
+    }));
+  }, []);
+
+  const toggleExpandAllSessions = useCallback(() => {
+    setExpandedSessions((prev) => {
+      const currentlyAll =
+        groupedAuditSessions.length > 0 &&
+        groupedAuditSessions.every((g) => Boolean(prev[g.session_id]));
+      if (currentlyAll) return {};
+      const next = {};
+      for (const g of groupedAuditSessions) {
+        next[g.session_id] = true;
+      }
+      return next;
+    });
+  }, [groupedAuditSessions]);
+
+  const renderDocLinks = (docs, maxVisible = null) => {
+    if (!docs || docs.length === 0) {
+      return <span className="text-slate-400 text-xs">—</span>;
+    }
+    const visible = maxVisible ? docs.slice(0, maxVisible) : docs;
+    const remaining = maxVisible ? Math.max(0, docs.length - maxVisible) : 0;
+
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {visible.map((doc) => (
+          <a
+            key={doc.doc_id}
+            href={doc.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            title={
+              doc.title
+                ? `${doc.title}${doc.source ? ` (${doc.source})` : ""} — اضغط لفتح المصدر`
+                : `فتح المصدر ${doc.doc_id}`
+            }
+            dir="ltr"
+            className="font-en inline-flex items-center gap-1 rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-[#0D9488] transition-colors hover:border-[#0D9488] hover:bg-teal-100 dark:border-teal-800 dark:bg-teal-950/70 dark:text-teal-300 dark:hover:border-teal-500 dark:hover:bg-teal-900/70"
+          >
+            <span>{doc.doc_id}</span>
+            <span aria-hidden="true" className="text-[10px] opacity-75">
+              ↗
+            </span>
+          </a>
+        ))}
+        {remaining > 0 && (
+          <span
+            dir="ltr"
+            className="font-en inline-flex items-center rounded-md border border-slate-200 bg-slate-100 px-1.5 py-0.5 text-[10px] font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+          >
+            +{remaining}
+          </span>
+        )}
+      </div>
+    );
+  };
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC] p-4 sm:p-6 dark:bg-[#0F172A]">
@@ -456,41 +681,19 @@ export default function Dashboard() {
             </p>
           </div>
 
-          <form onSubmit={handleApplySupervisorKey} className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center rounded-xl border border-slate-300 bg-white dark:border-slate-700 dark:bg-slate-900 overflow-hidden">
-              <input
-                type={showSupervisorKey ? "text" : "password"}
-                dir="ltr"
-                value={supervisorKeyInput}
-                onChange={(e) => setSupervisorKeyInput(e.target.value)}
-                placeholder="X-Supervisor-Key"
-                aria-label="X-Supervisor-Key"
-                className="font-en bg-transparent px-3 py-2 text-xs text-slate-700 outline-none dark:text-slate-200 w-44"
-              />
-              <button
-                type="button"
-                onClick={() => setShowSupervisorKey((prev) => !prev)}
-                aria-label={showSupervisorKey ? "إخفاء المفتاح" : "إظهار المفتاح"}
-                className="px-2 py-2 text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 cursor-pointer"
-              >
-                {showSupervisorKey ? "🙈" : "👁️"}
-              </button>
-            </div>
-            <button
-              type="submit"
-              className="rounded-xl bg-[#0D9488] px-3.5 py-2 text-xs font-bold text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
-            >
-              تطبيق
-            </button>
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+              مصادقة المشرف عبر JWT
+            </span>
             <button
               type="button"
               onClick={reloadAllData}
               disabled={isBusy}
-              className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+              className="flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs font-bold text-slate-700 shadow-xs transition-colors hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800"
             >
               <span>{isBusy ? "جاري التحديث..." : "🔄 تحديث البيانات"}</span>
             </button>
-          </form>
+          </div>
         </header>
 
         {/* Live SSE Alert Banner */}
@@ -544,16 +747,20 @@ export default function Dashboard() {
           </div>
         )}
 
-        {errorMessage && (
+        {uniqueActiveErrors.length > 0 && (
           <div
             role="alert"
-            className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold ${
+            className={`rounded-2xl border p-4 text-xs sm:text-sm font-semibold space-y-1 ${
               isAuthError
                 ? "border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
                 : "border-rose-200 bg-rose-50 text-rose-800 dark:border-rose-900 dark:bg-rose-950/60 dark:text-rose-200"
             }`}
           >
-            {isAuthError ? "🔐" : "⚠️"} {errorMessage}
+            {uniqueActiveErrors.map((msg, idx) => (
+              <p key={idx}>
+                {isAuthError ? "🔐" : "⚠️"} {msg}
+              </p>
+            ))}
           </div>
         )}
 
@@ -629,29 +836,13 @@ export default function Dashboard() {
                 {escalationsCount}
               </p>
             </div>
-
-            <div className="flex flex-wrap items-center gap-1.5 rounded-xl bg-slate-100 p-1 text-xs font-semibold dark:bg-slate-800">
-              {[
-                { id: "all", label: "الكل", activeCls: "bg-white text-slate-900 dark:bg-slate-900 dark:text-white" },
-                { id: "pending", label: "قيد الانتظار (Pending)", activeCls: "bg-[#DC2626] text-white" },
-                { id: "acknowledged", label: "تم الاستلام (Acknowledged)", activeCls: "bg-[#0284C7] text-white" },
-                { id: "resolved", label: "تم الحل (Resolved)", activeCls: "bg-[#16A34A] text-white" },
-              ].map((btn) => (
-                <button
-                  key={btn.id}
-                  type="button"
-                  onClick={() => setEscalationFilter(btn.id)}
-                  className={`rounded-lg px-3 py-1.5 transition-colors cursor-pointer ${
-                    escalationFilter === btn.id
-                      ? `${btn.activeCls} shadow-xs`
-                      : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
-                  }`}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
           </div>
+
+          {escalationsError && (
+            <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {escalationsError}
+            </div>
+          )}
 
           <div className="overflow-x-auto">
             <table className="w-full min-w-[850px] text-start text-xs sm:text-sm">
@@ -802,31 +993,54 @@ export default function Dashboard() {
 
         {/* Section 2: Zero-PHI Scrubbed Audit Logs Table */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
-          <div className="border-b border-slate-200 p-4 sm:p-5 dark:border-slate-800">
-            <div className="flex items-center gap-2">
-              <span className="h-3 w-3 rounded-full bg-[#0D9488]" />
-              <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
-                سجل التدقيق السريري المطهر (Zero-PHI Scrubbed Audit Trail)
-              </h2>
+          <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 p-4 sm:p-5 dark:border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="h-3 w-3 rounded-full bg-[#0D9488]" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  سجل التدقيق السريري المطهر (Zero-PHI Scrubbed Audit Trail)
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                إثبات عدم تسريب أي أرقام هواتف أو أسماء مرضى عبر استبدالها آلياً بعلامة التطهير{" "}
+                <code className="font-en rounded bg-slate-100 px-1.5 py-0.5 text-[#0D9488] dark:bg-slate-800">
+                  [REDACTED]
+                </code>
+                .
+              </p>
             </div>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              إثبات عدم تسريب أي أرقام هواتف أو أسماء مرضى عبر استبدالها آلياً بعلامة التطهير{" "}
-              <code className="font-en rounded bg-slate-100 px-1.5 py-0.5 text-[#0D9488] dark:bg-slate-800">
-                [REDACTED]
-              </code>
-              .
-            </p>
+
+            {groupedAuditSessions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2.5">
+                <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
+                  {groupedAuditSessions.length} جلسة • {auditLogs.length} سجل
+                </span>
+                <button
+                  type="button"
+                  onClick={toggleExpandAllSessions}
+                  className="rounded-xl border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 dark:hover:bg-slate-700 cursor-pointer"
+                >
+                  {allAuditExpanded ? "طي الكل ▲" : "توسيع الكل ▼"}
+                </button>
+              </div>
+            )}
           </div>
 
+          {auditError && (
+            <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {auditError}
+            </div>
+          )}
+
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[920px] text-start text-xs sm:text-sm">
-              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+            <table className="w-full min-w-[960px] text-start text-xs sm:text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50/90 text-slate-600 dark:border-slate-800 dark:bg-slate-800/70 dark:text-slate-300">
                 <tr>
                   <th scope="col" className="p-3.5 text-start font-bold">
                     الجلسة
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
-                    الشكوى المطهرة (Zero-PHI Input)
+                    آخر شكوى مطهرة (Zero-PHI Input)
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
                     المستوى
@@ -838,10 +1052,10 @@ export default function Dashboard() {
                     المصادر المرجعية
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
-                    الزمن (Latency)
+                    متوسط الزمن
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
-                    التوقيت
+                    آخر تحديث
                   </th>
                 </tr>
               </thead>
@@ -855,7 +1069,7 @@ export default function Dashboard() {
                       جاري تحميل سجلات التدقيق...
                     </td>
                   </tr>
-                ) : auditLogs.length === 0 ? (
+                ) : groupedAuditSessions.length === 0 ? (
                   <tr>
                     <td
                       colSpan={7}
@@ -865,74 +1079,244 @@ export default function Dashboard() {
                     </td>
                   </tr>
                 ) : (
-                  auditLogs.map((log) => {
-                    const hasLatency =
-                      log.latency_ms !== null &&
-                      log.latency_ms !== undefined &&
-                      Number.isFinite(Number(log.latency_ms));
+                  groupedAuditSessions.map((group) => {
+                    const isExpanded = Boolean(expandedSessions[group.session_id]);
+                    const latest = group.latestLog;
+                    const hasAvgLatency =
+                      group.avgLatencyMs !== null &&
+                      Number.isFinite(group.avgLatencyMs);
+
                     return (
-                      <tr
-                        key={log.id}
-                        className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40 transition-colors align-middle"
-                      >
-                        <td className="font-en whitespace-nowrap p-3.5 text-slate-700 dark:text-slate-200">
-                          <bdi>{log.session_id}</bdi>
-                        </td>
-                        <td className="p-3.5 max-w-md">
-                          <p className="rounded-lg border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800 leading-relaxed whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200">
-                            {log.scrubbed_input}
-                          </p>
-                        </td>
-                        <td className="whitespace-nowrap p-3.5">
-                          <span
-                            className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${
-                              log.urgency_level === 4
-                                ? "bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-200"
-                                : log.urgency_level === 2
-                                ? "bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-200"
-                                : log.urgency_level === 3
-                                ? "bg-orange-100 text-orange-800 dark:bg-orange-950 dark:text-orange-200"
-                                : "bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200"
-                            }`}
-                          >
-                            مستوى {log.urgency_level}
-                          </span>
-                        </td>
-                        <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200">
-                          {log.recommended_specialty || "—"}
-                        </td>
-                        <td className="p-3.5">
-                          <div className="flex flex-wrap gap-1 max-w-[160px]">
-                            {(log.retrieved_doc_ids || []).length > 0 ? (
-                              log.retrieved_doc_ids.map((docId) => (
-                                <span
-                                  key={docId}
-                                  dir="ltr"
-                                  className="font-en rounded bg-teal-50 px-1.5 py-0.5 text-[10px] font-bold text-[#0D9488] border border-teal-200 dark:bg-teal-950 dark:border-teal-800 dark:text-teal-300"
-                                >
-                                  {docId}
+                      <Fragment key={group.session_id}>
+                        <tr
+                          onClick={() => toggleSessionExpand(group.session_id)}
+                          aria-expanded={isExpanded}
+                          className={`cursor-pointer transition-colors align-middle ${
+                            isExpanded
+                              ? "bg-teal-50/40 dark:bg-teal-950/20"
+                              : "hover:bg-slate-50/80 dark:hover:bg-slate-800/40"
+                          }`}
+                        >
+                          <td className="whitespace-nowrap p-3.5 text-slate-700 dark:text-slate-200">
+                            <div className="flex items-center gap-2.5">
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleSessionExpand(group.session_id);
+                                }}
+                                aria-label={
+                                  isExpanded
+                                    ? `طي تفاصيل الجلسة ${group.session_id}`
+                                    : `توسيع تفاصيل الجلسة ${group.session_id}`
+                                }
+                                className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border text-xs transition-transform ${
+                                  isExpanded
+                                    ? "border-[#0D9488] bg-[#0D9488] text-white"
+                                    : "border-slate-200 bg-slate-50 text-slate-600 hover:border-slate-300 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300"
+                                }`}
+                              >
+                                {isExpanded ? "▾" : "▸"}
+                              </button>
+                              <div className="flex flex-col gap-1">
+                                <span className="font-en font-bold text-slate-800 dark:text-slate-100">
+                                  <bdi>{group.session_id}</bdi>
                                 </span>
-                              ))
-                            ) : (
-                              <span className="text-slate-400 text-xs">—</span>
-                            )}
-                          </div>
-                        </td>
-                        <td className="font-en whitespace-nowrap p-3.5 text-slate-600 dark:text-slate-300">
-                          {hasLatency ? (
-                            <span dir="ltr" className="inline-block">
-                              {Number(log.latency_ms).toFixed(1)} ms
+                                <div className="flex items-center gap-1.5">
+                                  <span className="inline-flex items-center rounded-md bg-slate-100 px-1.5 py-0.5 text-[11px] font-bold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                                    {group.logs.length}{" "}
+                                    {group.logs.length === 1 ? "تفاعل" : "تفاعلات"}
+                                  </span>
+                                  {group.hasEscalation && (
+                                    <span className="inline-flex items-center rounded-md bg-red-50 px-1.5 py-0.5 text-[10px] font-bold text-red-700 border border-red-200 dark:bg-red-950/60 dark:border-red-900 dark:text-red-300">
+                                      تصعيد طارئ
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          </td>
+                          <td className="p-3.5 max-w-sm">
+                            <p
+                              title={latest.scrubbed_input}
+                              className="line-clamp-2 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3 py-2 text-xs text-slate-800 leading-relaxed dark:border-slate-700/80 dark:bg-slate-800/70 dark:text-slate-200"
+                            >
+                              {latest.scrubbed_input}
+                            </p>
+                          </td>
+                          <td className="whitespace-nowrap p-3.5">
+                            <span
+                              className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${getUrgencyBadgeClass(
+                                latest.urgency_level
+                              )}`}
+                            >
+                              مستوى {latest.urgency_level}
                             </span>
-                          ) : (
-                            "—"
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
-                          {formatDate(log.created_at)}
-                        </td>
-                      </tr>
+                          </td>
+                          <td className="p-3.5 max-w-[210px] text-xs font-medium text-slate-800 dark:text-slate-200">
+                            {latest.recommended_specialty || "—"}
+                          </td>
+                          <td className="p-3.5 max-w-[260px]">
+                            {renderDocLinks(group.uniqueDocs, 3)}
+                          </td>
+                          <td className="font-en whitespace-nowrap p-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                            {hasAvgLatency ? (
+                              <span dir="ltr" className="inline-block">
+                                {group.avgLatencyMs.toFixed(1)} ms
+                              </span>
+                            ) : (
+                              "—"
+                            )}
+                          </td>
+                          <td className="whitespace-nowrap p-3.5 text-xs text-slate-500 dark:text-slate-400">
+                            {formatDate(latest.created_at)}
+                          </td>
+                        </tr>
+
+                        {isExpanded && (
+                          <tr className="bg-slate-50/70 dark:bg-slate-950/50">
+                            <td colSpan={7} className="p-4 sm:p-5">
+                              <div className="rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900/90">
+                                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5 dark:border-slate-800">
+                                  <div className="flex items-center gap-2 text-xs font-bold text-slate-700 dark:text-slate-200">
+                                    <span className="h-2 w-2 rounded-full bg-[#0D9488]" />
+                                    <span>سجل تفاعلات الجلسة:</span>
+                                    <code className="font-en rounded bg-slate-100 px-2 py-0.5 text-[#0D9488] dark:bg-slate-800">
+                                      {group.session_id}
+                                    </code>
+                                  </div>
+                                  <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                                    إجمالي التفاعلات: {group.logs.length}
+                                  </span>
+                                </div>
+
+                                <div className="space-y-3">
+                                  {group.logs.map((turn, idx) => {
+                                    const turnHasLatency =
+                                      turn.latency_ms !== null &&
+                                      turn.latency_ms !== undefined &&
+                                      Number.isFinite(Number(turn.latency_ms));
+                                    const turnDocs = getAuditDocRefs(turn);
+
+                                    return (
+                                      <div
+                                        key={turn.id}
+                                        className="rounded-xl border border-slate-200/90 bg-slate-50/60 p-3.5 dark:border-slate-800 dark:bg-slate-800/40"
+                                      >
+                                        <div className="flex flex-wrap items-center justify-between gap-2 mb-2.5">
+                                          <div className="flex flex-wrap items-center gap-2">
+                                            <span className="font-en rounded-lg bg-slate-200/80 px-2 py-0.5 text-[11px] font-extrabold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
+                                              #{idx + 1}
+                                            </span>
+                                            <span
+                                              className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold ${getUrgencyBadgeClass(
+                                                turn.urgency_level
+                                              )}`}
+                                            >
+                                              مستوى {turn.urgency_level}
+                                            </span>
+                                            {turn.escalation_triggered && (
+                                              <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950 dark:text-red-200">
+                                                🚨 تصعيد طارئ
+                                              </span>
+                                            )}
+                                            <span className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+                                              {turn.recommended_specialty || "—"}
+                                            </span>
+                                          </div>
+                                          <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
+                                            {turnHasLatency && (
+                                              <span dir="ltr" className="font-en font-semibold">
+                                                ⚡ {Number(turn.latency_ms).toFixed(1)} ms
+                                              </span>
+                                            )}
+                                            <span>{formatDate(turn.created_at)}</span>
+                                          </div>
+                                        </div>
+
+                                        <p className="rounded-lg border border-slate-200 bg-white p-2.5 text-xs text-slate-800 leading-relaxed whitespace-pre-wrap dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200">
+                                          {turn.scrubbed_input}
+                                        </p>
+
+                                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                                          <span className="text-[11px] font-bold text-slate-500 dark:text-slate-400">
+                                            المصادر المرجعية:
+                                          </span>
+                                          {renderDocLinks(turnDocs)}
+                                        </div>
+                                      </div>
+                                    );
+                                  })}
+                                </div>
+                              </div>
+                            </td>
+                          </tr>
+                        )}
+                      </Fragment>
                     );
                   })
+                )}
+              </tbody>
+            </table>
+          </div>
+        </section>
+
+        {/* Section 3: Admin JWT-protected error logs */}
+        <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 p-4 sm:p-5 dark:border-slate-800">
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="h-3 w-3 rounded-full bg-rose-500" />
+                <h2 className="text-base sm:text-lg font-bold text-slate-900 dark:text-white">
+                  سجل أخطاء النظام والنماذج (Admin Errors)
+                </h2>
+              </div>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                سجلات الأخطاء الفعلية من الخادم، متاحة للمشرف الموثّق فقط.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={loadAdminErrorLogs}
+              disabled={isLoadingErrors}
+              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
+            >
+              {isLoadingErrors ? "جارٍ التحديث..." : "تحديث سجل الأخطاء"}
+            </button>
+          </div>
+          {errorsError && (
+            <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
+              {errorsError}
+            </div>
+          )}
+          <div className="overflow-x-auto">
+            <table className="w-full min-w-[850px] text-start text-xs sm:text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-800 dark:bg-slate-800/60 dark:text-slate-300">
+                <tr>
+                  <th scope="col" className="p-3.5 text-start font-bold">الوقت</th>
+                  <th scope="col" className="p-3.5 text-start font-bold">النوع</th>
+                  <th scope="col" className="p-3.5 text-start font-bold">المصدر</th>
+                  <th scope="col" className="p-3.5 text-start font-bold">المسار</th>
+                  <th scope="col" className="p-3.5 text-start font-bold">الرسالة</th>
+                  <th scope="col" className="p-3.5 text-start font-bold">الجلسة</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-200 dark:divide-slate-800">
+                {isLoadingErrors && adminErrors.length === 0 ? (
+                  <tr><td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">جارٍ تحميل سجل الأخطاء...</td></tr>
+                ) : adminErrors.length === 0 ? (
+                  <tr><td colSpan={6} className="p-8 text-center text-slate-500 dark:text-slate-400">لا توجد سجلات أخطاء متاحة حاليًا.</td></tr>
+                ) : (
+                  adminErrors.map((item) => (
+                    <tr key={item.id} className="align-top hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <td className="whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">{formatDate(item.timestamp)}</td>
+                      <td className="p-3.5"><span className="rounded-md bg-rose-50 px-2 py-1 font-en font-bold text-rose-800 dark:bg-rose-950/50 dark:text-rose-200">{item.error_type || "—"}</span></td>
+                      <td className="p-3.5">{item.source || "server"}</td>
+                      <td className="p-3.5 font-en text-slate-600 dark:text-slate-300"><bdi>{item.endpoint || "—"}</bdi></td>
+                      <td className="max-w-lg whitespace-pre-wrap break-words p-3.5 text-slate-700 dark:text-slate-200">{item.message || "—"}</td>
+                      <td className="p-3.5 font-en text-slate-500 dark:text-slate-400"><bdi>{item.session_id || "—"}</bdi></td>
+                    </tr>
+                  ))
                 )}
               </tbody>
             </table>

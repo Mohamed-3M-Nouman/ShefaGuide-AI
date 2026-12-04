@@ -22,8 +22,8 @@ const FEATURES = [
   },
   {
     icon: "🔒",
-    title: "خصوصية كاملة Zero-PHI",
-    desc: "لا يتم تخزين أي بيانات على جهازك أو خوادم دائمة — تُمسح الجلسة تلقائياً فور إغلاق الصفحة.",
+    title: "خصوصية وحماية البيانات",
+    desc: "تُدار بيانات الحساب والملف الطبي عبر واجهات مصادقة محمية، وتبقى تفاصيل الجلسة المؤقتة في ذاكرة التطبيق.",
     accent: "from-emerald-500/15 to-teal-500/10 border-emerald-200 dark:border-emerald-800/60",
   },
 ];
@@ -60,13 +60,14 @@ const URGENCY_LEVELS = [
 ];
 
 export default function LandingPage() {
-  const { continueAsGuest } = useApp();
+  const { authUser, authStatus } = useApp();
+  const isPatient = authStatus === "authenticated" && authUser?.role === "patient";
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC] dark:bg-[#0F172A]">
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12 space-y-12">
         {/* Hero Section */}
-        <section className="relative overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm dark:border-slate-800 dark:bg-slate-900">
+        <section className="relative isolate overflow-hidden rounded-3xl border border-slate-200 bg-white p-6 shadow-sm sm:p-10 lg:p-12 dark:border-slate-800 dark:bg-slate-900">
           <div className="pointer-events-none absolute -top-24 -left-24 h-64 w-64 rounded-full bg-[#0D9488]/10 blur-3xl" />
           <div className="pointer-events-none absolute -bottom-24 -right-24 h-64 w-64 rounded-full bg-[#4F46E5]/10 blur-3xl" />
 
@@ -80,7 +81,7 @@ export default function LandingPage() {
                 </span>
               </div>
 
-              <h1 className="text-3xl sm:text-4xl lg:text-5xl font-black leading-tight text-slate-900 dark:text-white">
+              <h1 className="text-3xl font-black leading-[1.25] text-slate-900 dark:text-white sm:text-4xl lg:text-5xl xl:text-6xl">
                 توجيه طبي فوري وآمن
                 <span className="block bg-gradient-to-l from-[#0D9488] to-[#4F46E5] bg-clip-text text-transparent">
                   قبل زيارتك للطبيب
@@ -90,29 +91,36 @@ export default function LandingPage() {
               <p className="text-sm sm:text-base leading-8 text-slate-600 dark:text-slate-300">
                 اشرح ما تشعر به كتابةً أو بصوتك بالعامية المصرية، وسيقوم{" "}
                 <strong className="text-slate-900 dark:text-white">شفاء جايد</strong>{" "}
-                برصد علامات الخطورة فوراً، وتحديد التخصص الطبي الأنسب مدعوماً بمصادر
-                طبية موثوقة، مع إصدار{" "}
-                <strong>بطاقة عرض للطبيب جاهزة للطباعة (PDF)</strong> دون حفظ أي
-                بيانات شخصية.
+                برصد علامات الخطورة وتقديم توجيه مبدئي مدعوم بالمصادر الطبية، مع
+                إمكانية تجهيز بطاقة عرض للطبيب. لا يغني النظام عن الفحص الطبي المباشر.
               </p>
 
               {/* Primary & Secondary CTAs */}
               <div className="flex flex-wrap items-center gap-3 pt-1">
-                <Link
-                  to="/triage"
-                  onClick={continueAsGuest}
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm sm:text-base font-extrabold text-white shadow-md shadow-teal-600/20 hover:bg-teal-700 transition-all"
-                >
-                  <span>🩺</span>
-                  <span>ابدأ الفرز الفوري كزائر (بدون بيانات)</span>
-                </Link>
+                {isPatient ? (
+                  <Link
+                    to="/triage"
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-all hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 sm:text-base dark:focus-visible:ring-teal-900"
+                  >
+                    <span>🩺</span>
+                    <span>متابعة الفرز الطبي</span>
+                  </Link>
+                ) : (
+                  <Link
+                    to="/triage"
+                    className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-all hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 sm:text-base dark:focus-visible:ring-teal-900"
+                  >
+                    <span>🩺</span>
+                    <span>ابدأ الفرز كزائر</span>
+                  </Link>
+                )}
 
                 <Link
-                  to="/auth"
-                  className="inline-flex items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-5 py-3.5 text-sm sm:text-base font-bold text-slate-800 hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 transition-colors"
+                  to={isPatient ? "/profile" : "/auth"}
+                  className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl border border-slate-300 bg-white px-5 py-3.5 text-sm font-bold text-slate-800 transition-colors hover:bg-slate-50 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-indigo-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700 dark:focus-visible:ring-indigo-950"
                 >
                   <span>👤</span>
-                  <span>تسجيل الدخول / حساب شخصي</span>
+                  <span>{isPatient ? "الملف الطبي" : "تسجيل الدخول / إنشاء حساب"}</span>
                 </Link>
               </div>
             </div>
@@ -147,18 +155,37 @@ export default function LandingPage() {
                 </div>
               </div>
               <div className="mt-4 flex items-center justify-between gap-2 text-[11px]">
-                <Link
-                  to="/profile"
-                  className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
-                >
-                  تجهيز الخزنة المؤقتة ←
-                </Link>
-                <Link
-                  to="/dashboard"
-                  className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400"
-                >
-                  لوحة المشرف (SSE) ←
-                </Link>
+                {isPatient ? (
+                  <>
+                    <Link
+                      to="/triage"
+                      className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
+                    >
+                      مساحة الفرز ←
+                    </Link>
+                    <Link
+                      to="/profile"
+                      className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400"
+                    >
+                      الملف الطبي ←
+                    </Link>
+                  </>
+                ) : (
+                  <>
+                    <Link
+                      to="/profile"
+                      className="font-bold text-[#0D9488] hover:underline dark:text-teal-400"
+                    >
+                      تجهيز الخزنة المؤقتة ←
+                    </Link>
+                    <Link
+                      to="/auth"
+                      className="font-bold text-[#4F46E5] hover:underline dark:text-indigo-400"
+                    >
+                      إنشاء حساب ←
+                    </Link>
+                  </>
+                )}
               </div>
             </div>
           </div>

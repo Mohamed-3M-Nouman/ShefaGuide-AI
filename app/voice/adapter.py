@@ -618,17 +618,16 @@ class VoiceAdapter:
         timeout_s: float,
     ) -> tuple[bytes, str, str] | None:
         """Synthesize Egyptian Arabic WAV audio in-memory using Gemini TTS."""
+        spoken_text = (eg_text or "").strip()
+        if not spoken_text:
+            return None
+
         tts_model = (getattr(settings, "GEMINI_TTS_MODEL", "") or "gemini-3.8-flash-lite-tts").strip()
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
-        prompt = (
-            "Speak the following Arabic medical guidance in an authentic, natural Cairene Egyptian Arabic accent (لهجة مصرية قاهرية عامية طبيعية). "
-            "CRITICAL PRONUNCIATION RULES: Do NOT use Modern Standard Arabic (Fusha) case endings or i rab; drop final vowels naturally as Egyptians speak; "
-            "pronounce colloquial Qaf as a glottal stop where natural in Egyptian dialect, and keep a warm, calm, reassuring bedside doctor tone. "
-            "Read the exact words verbatim without adding or removing anything:\n\n"
-            f"{eg_text}"
-        )
+        # Pass only the target Arabic transcript: dedicated `-tts` models treat `contents`
+        # text verbatim (reading prepended prompts aloud) and reject `systemInstruction`.
         payload = {
-            "contents": [{"parts": [{"text": prompt}]}],
+            "contents": [{"parts": [{"text": spoken_text}]}],
             "generationConfig": {
                 "responseModalities": ["AUDIO"],
                 "speechConfig": {"voiceConfig": {"prebuiltVoiceConfig": {"voiceName": "Orus"}}},
@@ -640,7 +639,19 @@ class VoiceAdapter:
         if resp.status_code != 200:
             return None
         data = resp.json()
-        raw_b64 = data["candidates"][0]["content"]["parts"][0]["inlineData"]["data"]
+        raw_b64 = ""
+        for candidate in data.get("candidates") or []:
+            content = candidate.get("content") if isinstance(candidate, dict) else None
+            parts = content.get("parts") if isinstance(content, dict) else None
+            for part in parts or []:
+                inline = part.get("inlineData") if isinstance(part, dict) else None
+                if isinstance(inline, dict) and inline.get("data"):
+                    raw_b64 = str(inline["data"])
+                    break
+            if raw_b64:
+                break
+        if not raw_b64:
+            return None
         pcm = base64.b64decode(raw_b64)
         if not pcm:
             return None

@@ -28,6 +28,7 @@ from app.agent.session_store import SessionRecord, session_store
 from app.agent.summary import _safe_empty_summary, summary_router
 from app.api.auth import (
     bearer_token_from_header,
+    ensure_db_engine,
     is_active_admin_token,
     jwt_auth_configured,
     require_admin,
@@ -39,6 +40,7 @@ from app.core.sse import escalation_broadcaster
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
 from app.schemas.triage import (
     DEFAULT_DISCLAIMER_AR,
+    AuditDocReference,
     AuditLogItem,
     AuditLogsResponse,
     EscalationItem,
@@ -93,8 +95,12 @@ async def require_supervisor_key(
     token = bearer_token_from_header(authorization)
     if token is None and access_token and _is_sse_stream_path(request.url.path):
         token = access_token
-    if token and await is_active_admin_token(token, getattr(request.app.state, "db_engine", None)):
-        return
+    if token:
+        engine = getattr(request.app.state, "db_engine", None)
+        if engine is None:
+            engine = await ensure_db_engine(request.app.state)
+        if await is_active_admin_token(token, engine):
+            return
     expected = (settings.SUPERVISOR_API_KEY or "").strip()
     if not expected:
         if not jwt_auth_configured():
@@ -605,7 +611,6 @@ def create_app() -> FastAPI:
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         from app.agent.tools import log_gemini_startup_status
-        from app.db.crud import create_engine, init_db
 
         configure_langsmith_tracing(settings)
         log_gemini_startup_status()
@@ -639,24 +644,14 @@ def create_app() -> FastAPI:
                 logger.warning("Qdrant auto-ingest skipped on startup: %s", exc)
         injected = getattr(app.state, "db_engine", None) is not None
         if not injected:
-            engine = None
-            try:
-                engine = create_engine(settings.DATABASE_URL)
-                await init_db(engine)
-                app.state.db_engine = engine
-                from app.api.auth import seed_admin_from_env
-
-                await seed_admin_from_env(engine)
-                logger.info("Zero-PHI audit database initialized successfully.")
-            except Exception as exc:
-                logger.warning("Audit DB init deferred / unreachable: %s", exc)
-                app.state.db_engine = None
+            await ensure_db_engine(app.state)
         yield
         if not injected and getattr(app.state, "db_engine", None) is not None:
             try:
                 await app.state.db_engine.dispose()
             except Exception:
                 pass
+            app.state.db_engine = None
 
     app = FastAPI(
         title=settings.APP_NAME,
@@ -1410,29 +1405,43 @@ def create_app() -> FastAPI:
             return AuditLogsResponse(items=[], total_count=0, escalated_count=0, avg_latency_ms=0.0)
         try:
             from app.db.crud import create_session_factory, list_audit_logs
+            from app.services.triage_service import get_default_citation
 
             session_factory = create_session_factory(engine)
             async with session_factory() as session:
                 records, total_cnt, esc_cnt, avg_lat = await list_audit_logs(
                     session, limit=limit, escalated_only=escalated_only
                 )
-                items = [
-                    AuditLogItem(
-                        id=str(r.id),
-                        session_id=r.session_id,
-                        created_at=_format_datetime(r.created_at) or "",
-                        scrubbed_input=r.scrubbed_input,
-                        symptom_category=r.symptom_category,
-                        urgency_level=r.urgency_level,
-                        recommended_specialty=r.recommended_specialty,
-                        retrieved_doc_ids=_safe_str_list(r.retrieved_doc_ids),
-                        escalation_triggered=r.escalation_triggered,
-                        latency_ms=round(float(r.latency_ms), 2)
-                        if r.latency_ms is not None
-                        else None,
+                items = []
+                for r in records:
+                    doc_ids = _safe_str_list(r.retrieved_doc_ids)
+                    doc_refs = [
+                        AuditDocReference(
+                            doc_id=did,
+                            url=cit.url,
+                            title=cit.title,
+                            source=cit.source,
+                        )
+                        for did in doc_ids
+                        for cit in (get_default_citation(did),)
+                    ]
+                    items.append(
+                        AuditLogItem(
+                            id=str(r.id),
+                            session_id=r.session_id,
+                            created_at=_format_datetime(r.created_at) or "",
+                            scrubbed_input=r.scrubbed_input,
+                            symptom_category=r.symptom_category,
+                            urgency_level=r.urgency_level,
+                            recommended_specialty=r.recommended_specialty,
+                            retrieved_doc_ids=doc_ids,
+                            retrieved_docs=doc_refs,
+                            escalation_triggered=r.escalation_triggered,
+                            latency_ms=round(float(r.latency_ms), 2)
+                            if r.latency_ms is not None
+                            else None,
+                        )
                     )
-                    for r in records
-                ]
                 return AuditLogsResponse(
                     items=items,
                     total_count=total_cnt,
