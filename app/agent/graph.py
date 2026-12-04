@@ -43,9 +43,11 @@ from app.safety.pii_scrubber import (
 )
 from app.safety.red_flags import (
     _NEGATION_PREFIX,
+    EMERGENCY_SPECIALTY_LOCK_AR,
     apply_supremacy_rule,
     evaluate_red_flags,
     normalize_arabic,
+    resolve_emergency_specialty_ar,
 )
 from app.safety.validator import ValidationResult, validate_user_input
 from app.schemas.triage import (
@@ -67,11 +69,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent.parent
 SLANG_JSON_PATH: Path = PROJECT_ROOT / "data" / "egyptian_medical_slang.json"
 CORPUS_CHUNKS_PATH: Path = PROJECT_ROOT / "data" / "corpus" / "medical_guidelines_chunks.json"
 
-EMERGENCY_SPECIALTY_AR: str = (
-    "طوارئ المستشفى والعناية المركزة فوراً (قسم القلب والصدر والمخ والأعصاب والسكتة الدماغية "
-    "والعيون والرمد والجهاز الهضمي والمناظير والجراحة العامة وجراحة المخ والأعصاب والعمود الفقري "
-    "وجراحة العظام والكسور والروماتيزم والباطنة والحميات والحساسية والجلدية)"
-)
+EMERGENCY_SPECIALTY_AR: str = EMERGENCY_SPECIALTY_LOCK_AR
 
 REJECTION_SPECIALTY_AR: str = "طبيب مختص (أمراض صدرية / عظام وروماتيزم / أطفال وجهاز هضمي / مخ وأعصاب وأنف وأذن / جلدية وحساسية / عيون / باطنة)"
 
@@ -598,11 +596,17 @@ def mandatory_escalation_node(state: TriageState) -> TriageState:
         UrgencyLevel.EMERGENCY_ESCALATION,
     )
     primary_category = state.get("primary_category", SymptomCategory.CARDIOPULMONARY)
+    specialty = resolve_emergency_specialty_ar(
+        symptom_category=primary_category,
+        red_flags_detected=red_flags,
+        user_input=state.get("scrubbed_input") or state.get("raw_input"),
+        normalized_text=state.get("normalized_input"),
+    )
 
     response = TriageResponse(
         session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
-        recommended_specialty=EMERGENCY_SPECIALTY_AR,
+        recommended_specialty=specialty,
         symptom_category=primary_category,
         rationale_ar=rationale_ar,
         clarifying_questions=[],
@@ -614,7 +618,7 @@ def mandatory_escalation_node(state: TriageState) -> TriageState:
 
     return {
         "final_urgency": final_urgency,
-        "recommended_specialty": EMERGENCY_SPECIALTY_AR,
+        "recommended_specialty": specialty,
         "rationale_ar": rationale_ar,
         "clarifying_questions": [],
         "retrieved_citations": citations,
@@ -1088,7 +1092,12 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
     escalation_triggered = final_urgency == UrgencyLevel.EMERGENCY_ESCALATION
     red_flags_detected = list(state.get("red_flags_detected", []))
     if escalation_triggered:
-        specialty = EMERGENCY_SPECIALTY_AR
+        specialty = resolve_emergency_specialty_ar(
+            symptom_category=category,
+            red_flags_detected=red_flags_detected,
+            user_input=state.get("scrubbed_input") or state.get("raw_input"),
+            normalized_text=state.get("normalized_input"),
+        )
         questions = []
         if "123" not in rationale_ar:
             rationale_ar = (

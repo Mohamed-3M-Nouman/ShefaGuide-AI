@@ -16,7 +16,12 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.agent.medgemma import MedGemmaAnalysis, sanitize_patient_profile
 from app.core.config import settings
 from app.safety.pii_scrubber import REDACTED_TOKEN, scrub_pii
-from app.safety.red_flags import apply_supremacy_rule, normalize_arabic
+from app.safety.red_flags import (
+    EMERGENCY_SPECIALTY_LOCK_AR,
+    apply_supremacy_rule,
+    normalize_arabic,
+    resolve_emergency_specialty_ar,
+)
 from app.schemas.triage import (
     FORBIDDEN_DIAGNOSIS_PATTERNS,
     FORBIDDEN_MEDICATION_PATTERNS,
@@ -34,9 +39,6 @@ except ImportError:  # pragma: no cover
 
 logger = logging.getLogger("shefaguide.agent.verifier")
 
-EMERGENCY_SPECIALTY_LOCK_AR: str = (
-    "الطوارئ الفورية — اتصل بـ 123 أو توجه لأقرب مستشفى طوارئ فوراً"
-)
 DEFAULT_VERIFIER_TIMEOUT_SECONDS: float = 15.0
 
 _MIN_TIMEOUT_SECONDS: float = 0.5
@@ -442,6 +444,7 @@ def audit_and_sanitize_verified_output(
     previously_asked_questions: list[str] | None = None,
     verifier_provider: str = "gemini",
     latency_ms: float = 0.0,
+    user_input: str | None = None,
 ) -> VerifiedTriageOutput:
     """Apply deterministic safety, supremacy, RAG whitelist, and Zero-PHI guardrails."""
     filtered_violations: list[str] = []
@@ -472,7 +475,10 @@ def audit_and_sanitize_verified_output(
 
     # 3. Emergency Specialty Lock & Zero-PHI specialty scrubbing
     if verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
-        recommended_specialty_ar = EMERGENCY_SPECIALTY_LOCK_AR
+        recommended_specialty_ar = resolve_emergency_specialty_ar(
+            symptom_category=symptom_category,
+            user_input=user_input,
+        )
     else:
         scrubbed_specialty = scrub_pii((raw.recommended_specialty_ar or "").strip()).strip()
         recommended_specialty_ar = (
@@ -829,6 +835,7 @@ def run_gemini_verification(
             previously_asked_questions=previously_asked_questions,
             verifier_provider=verifier_provider,
             latency_ms=latency_ms,
+            user_input=scrubbed_input,
         )
     except Exception as exc:
         logger.warning(

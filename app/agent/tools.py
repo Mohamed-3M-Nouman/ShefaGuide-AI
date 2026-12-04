@@ -24,13 +24,12 @@ from app.agent.medgemma import (
 )
 from app.agent.state import TriageState
 from app.agent.verifier import (
-    EMERGENCY_SPECIALTY_LOCK_AR,
     VerifiedTriageOutput,
     audit_and_sanitize_verified_output,
     run_gemini_verification,
 )
 from app.core.config import settings
-from app.safety.red_flags import normalize_arabic
+from app.safety.red_flags import normalize_arabic, resolve_emergency_specialty_ar
 from app.schemas.triage import (
     FORBIDDEN_DIAGNOSIS_PATTERNS,
     FORBIDDEN_MEDICATION_PATTERNS,
@@ -1013,7 +1012,11 @@ def assess_with_agent_tools(
                 questions = list(verified_output.clarifying_questions)[:2]
                 rationale_candidate = verified_output.rationale_ar
                 if final_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
-                    spec_candidate = EMERGENCY_SPECIALTY_LOCK_AR
+                    spec_candidate = resolve_emergency_specialty_ar(
+                        symptom_category=final_category,
+                        red_flags_detected=state.get("red_flags_detected"),
+                        user_input=scrubbed_input or current_turn,
+                    )
                     questions = []
                     if "123" not in rationale_candidate and "طوارئ" not in rationale_candidate:
                         rationale_candidate = (
@@ -1054,7 +1057,11 @@ def assess_with_agent_tools(
             if safe_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
                 return (
                     safe_category,
-                    EMERGENCY_SPECIALTY_LOCK_AR,
+                    resolve_emergency_specialty_ar(
+                        symptom_category=safe_category,
+                        red_flags_detected=state.get("red_flags_detected"),
+                        user_input=scrubbed_input or current_turn,
+                    ),
                     safe_urgency,
                     available_citations,
                     [],
@@ -1120,17 +1127,23 @@ def assess_with_agent_tools(
             for q in combined.clarifying_questions
             if q and q.strip() and q.strip() not in asked_set
         ][:3]
+        combined_specialty = combined.recommended_specialty_ar
         if final_urg == UrgencyLevel.EMERGENCY_ESCALATION:
             filtered_qs = []
+            combined_specialty = resolve_emergency_specialty_ar(
+                symptom_category=combined.symptom_category,
+                red_flags_detected=state.get("red_flags_detected"),
+                user_input=scrubbed_input or current_turn,
+            )
         safe_rationale = sanitize_rationale_ar(
-            combined.rationale_ar, combined.recommended_specialty_ar
+            combined.rationale_ar, combined_specialty
         )
         resolved_citations = _resolve_output_citations(
             list(combined.selected_doc_ids), available_citations
         )
         return (
             combined.symptom_category,
-            combined.recommended_specialty_ar,
+            combined_specialty,
             final_urg,
             resolved_citations,
             filtered_qs,

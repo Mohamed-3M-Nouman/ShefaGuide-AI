@@ -448,7 +448,9 @@ def test_supremacy_rule_across_rule_medgemma_and_verifier(
 
     assert urg == expected_urgency
     if expected_urgency == UrgencyLevel.EMERGENCY_4:
-        assert spec == EMERGENCY_SPECIALTY_LOCK_AR
+        assert spec == f"{EMERGENCY_SPECIALTY_LOCK_AR} (قسم القلب والصدر)"
+        assert "العيون" not in spec
+        assert "العظام" not in spec
         assert qs == []
 
 
