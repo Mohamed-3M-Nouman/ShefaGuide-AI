@@ -38,7 +38,7 @@ import logging
 import secrets
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 import bcrypt
 import jwt
@@ -49,6 +49,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import settings
+from app.db import crud as db_crud
 from app.db.crud import (
     create_session_factory,
     create_user,
@@ -288,8 +289,53 @@ def _auth_response(user: User) -> AuthResponse:
 _bearer = HTTPBearer(auto_error=False)
 
 
-def get_db_engine(request: Request) -> AsyncEngine:
+def _get_db_init_lock(state: Any) -> asyncio.Lock:
+    """Return an asyncio.Lock bound to the currently running event loop."""
+    loop = asyncio.get_running_loop()
+    lock = getattr(state, "db_init_lock", None)
+    lock_loop = getattr(state, "_db_init_lock_loop", None)
+    if lock is None or lock_loop is not loop:
+        lock = asyncio.Lock()
+        state.db_init_lock = lock
+        state._db_init_lock_loop = loop
+    return lock
+
+
+async def ensure_db_engine(state: Any) -> AsyncEngine | None:
+    """Initialize the DB engine, schema, and bootstrap admin under an asyncio.Lock.
+
+    Disposes any partially created engine on failure so failed probes do not leak pools.
+    """
+    engine = getattr(state, "db_engine", None)
+    if engine is not None:
+        return engine
+    async with _get_db_init_lock(state):
+        engine = getattr(state, "db_engine", None)
+        if engine is not None:
+            return engine
+        candidate: AsyncEngine | None = None
+        try:
+            candidate = db_crud.create_engine(settings.DATABASE_URL)
+            await db_crud.init_db(candidate)
+            await seed_admin_from_env(candidate)
+            state.db_engine = candidate
+            logger.info("Zero-PHI audit database initialized successfully.")
+            return candidate
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("Audit DB init deferred / unreachable: %s", exc)
+            if candidate is not None:
+                try:
+                    await candidate.dispose()
+                except Exception:  # noqa: BLE001
+                    pass
+            state.db_engine = None
+            return None
+
+
+async def get_db_engine(request: Request) -> AsyncEngine:
     engine = getattr(request.app.state, "db_engine", None)
+    if engine is None:
+        engine = await ensure_db_engine(request.app.state)
     if engine is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
