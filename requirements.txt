@@ -1,5 +1,7 @@
 # Core API Gateway & Agent Framework
 fastapi>=0.115.0
+# FastAPI 0.165.x calls opentelemetry._logs.get_logger() with positional args; 1.46.0 made `version` keyword-only.
+opentelemetry-api<1.46.0
 uvicorn[standard]>=0.30.0
 pydantic>=2.9.0
 pydantic-settings>=2.5.0
