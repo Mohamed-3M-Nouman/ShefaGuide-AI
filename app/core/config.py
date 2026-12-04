@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import os
 from typing import Any
 
@@ -144,6 +145,32 @@ class Settings(BaseSettings):
     SOVEREIGNEG_MODEL: str = Field(
         default="gemini-3.8-flash",
         description="Default SovereignEG fallback model identifier.",
+    )
+
+    # Stage 1 Clinical Triage Reasoner (Gemma 3 12B on SovereignEG)
+    GEMMA_REASONER_ENABLED: bool = Field(
+        default=True,
+        description="Enable Stage 1 domain-locked Gemma 3 12B clinical triage reasoner.",
+    )
+    GEMMA_REASONER_BASE_URL: str = Field(
+        default="https://backend.sovereigneg.com/v1",
+        description="OpenAI-compatible base URL for Stage 1 Gemma reasoner (falls back to SOVEREIGNEG_BASE_URL).",
+    )
+    GEMMA_REASONER_API_KEY: str = Field(
+        default="",
+        description="Optional Stage 1 Gemma reasoner API key; falls back to SOVEREIGNEG_API_KEY when unset.",
+    )
+    GEMMA_REASONER_MODEL: str = Field(
+        default="gemma-3-12b-it",
+        description="Stage 1 clinical triage reasoner model identifier.",
+    )
+    GEMMA_REASONER_TIMEOUT: float = Field(
+        default=10.0,
+        description="HTTP timeout in seconds for Stage 1 Gemma reasoner (clamped [1.0, 30.0]).",
+    )
+    GEMMA_REASONER_MAX_TOKENS: int = Field(
+        default=512,
+        description="Max completion tokens for Stage 1 Gemma reasoner (clamped [128, 1024]).",
     )
 
     # LangSmith Observability & LangGraph Tracing Settings
@@ -293,6 +320,34 @@ class Settings(BaseSettings):
         description="Maximum characters per TTS synthesis chunk to avoid clipping.",
     )
 
+    @field_validator("GEMMA_REASONER_TIMEOUT", mode="before")
+    @classmethod
+    def clamp_gemma_reasoner_timeout(cls, value: Any) -> float:
+        """Clamp GEMMA_REASONER_TIMEOUT strictly within [1.0, 30.0] seconds."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 10.0
+        try:
+            parsed = float(str(value).strip())
+        except (TypeError, ValueError):
+            return 10.0
+        if parsed != parsed or parsed in (float("inf"), float("-inf")):
+            return 10.0
+        return max(1.0, min(30.0, parsed))
+
+    @field_validator("GEMMA_REASONER_MAX_TOKENS", mode="before")
+    @classmethod
+    def clamp_gemma_reasoner_max_tokens(cls, value: Any) -> int:
+        """Clamp GEMMA_REASONER_MAX_TOKENS strictly within [128, 1024]."""
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return 512
+        try:
+            parsed_float = float(str(value).strip())
+        except (TypeError, ValueError):
+            return 512
+        if not math.isfinite(parsed_float):
+            return 512
+        return max(128, min(1024, int(parsed_float)))
+
     @field_validator("CORS_ORIGINS", "RATE_LIMIT_EXEMPT_PATHS", "VOICE_ALLOWED_FORMATS", mode="before")
     @classmethod
     def assemble_string_lists(cls, value: Any) -> list[str]:
@@ -401,6 +456,12 @@ GEMINI_TTS_MODEL = settings.GEMINI_TTS_MODEL
 SOVEREIGNEG_API_KEY = settings.SOVEREIGNEG_API_KEY
 SOVEREIGNEG_BASE_URL = settings.SOVEREIGNEG_BASE_URL
 SOVEREIGNEG_MODEL = settings.SOVEREIGNEG_MODEL
+GEMMA_REASONER_ENABLED = settings.GEMMA_REASONER_ENABLED
+GEMMA_REASONER_BASE_URL = settings.GEMMA_REASONER_BASE_URL
+GEMMA_REASONER_API_KEY = settings.GEMMA_REASONER_API_KEY
+GEMMA_REASONER_MODEL = settings.GEMMA_REASONER_MODEL
+GEMMA_REASONER_TIMEOUT = settings.GEMMA_REASONER_TIMEOUT
+GEMMA_REASONER_MAX_TOKENS = settings.GEMMA_REASONER_MAX_TOKENS
 LANGCHAIN_TRACING_V2 = settings.LANGCHAIN_TRACING_V2
 LANGCHAIN_API_KEY = settings.LANGCHAIN_API_KEY
 LANGCHAIN_PROJECT = settings.LANGCHAIN_PROJECT

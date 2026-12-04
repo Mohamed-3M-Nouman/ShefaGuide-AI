@@ -107,8 +107,9 @@ def format_conversation_context(record: SessionRecord | None) -> str:
     """Format scrubbed multi-turn Q&A history for LLM/deterministic context awareness."""
     if record is None or not record.conversation_turns:
         return ""
+    clinical_turns = [t for t in record.conversation_turns if not t.get("is_out_of_scope")]
     lines: list[str] = []
-    for idx, turn in enumerate(record.conversation_turns[-6:], start=1):
+    for idx, turn in enumerate(clinical_turns[-6:], start=1):
         u = str(turn.get("user", "")).strip()
         if u:
             lines.append(f"جولة {idx} - المريض: {u}")
@@ -224,6 +225,7 @@ def get_chat_history(record: SessionRecord | None) -> list[dict[str, Any]]:
             "asked_questions": list(t.get("asked_questions", [])),
         }
         for t in record.conversation_turns
+        if not t.get("is_out_of_scope")
     ]
 
 
@@ -293,20 +295,23 @@ class EphemeralSessionStore:
         asked_questions: Iterable[str] | None = None,
         patient_profile: dict[str, Any] | None = None,
         is_greeting: bool = False,
+        is_out_of_scope: bool = False,
     ) -> SessionRecord:
         """Append a scrubbed turn (creating the session on first use) and return a copy of the record.
 
         First clinical message: `clarification_count = 0`. Each later clinical message increments
         it by 1 (or adopts `clarification_count` when a higher explicit value is supplied).
-        When `is_greeting=True`, the turn is recorded in `conversation_turns` and increments
-        `turn_count` monotonically (and merges sanitized `patient_profile`) without mutating
-        clinical `scrubbed_history`, `clarification_count`, or `asked_questions`.
+        When `is_greeting=True` or `is_out_of_scope=True`, the turn is recorded in
+        `conversation_turns` and increments `turn_count` monotonically (and merges sanitized
+        `patient_profile`) without mutating clinical `scrubbed_history`, `clarification_count`,
+        or `asked_questions`.
         """
+        is_non_clinical = bool(is_greeting or is_out_of_scope)
         safe_turn = _guard_scrubbed(scrubbed_turn)
         safe_rationale = _guard_scrubbed(assistant_rationale or "") if assistant_rationale else ""
         safe_questions = (
             []
-            if is_greeting
+            if is_non_clinical
             else [_guard_scrubbed(str(q)) for q in (asked_questions or ()) if str(q).strip()]
         )
         turn_entry: dict[str, Any] = {
@@ -314,6 +319,8 @@ class EphemeralSessionStore:
             "assistant_rationale": safe_rationale,
             "asked_questions": safe_questions,
         }
+        if is_out_of_scope:
+            turn_entry["is_out_of_scope"] = True
         with self._lock:
             now = self._clock()
             self._purge_expired(now)
@@ -321,20 +328,20 @@ class EphemeralSessionStore:
             if record is None:
                 record = SessionRecord(
                     session_id=session_id,
-                    scrubbed_history=[] if is_greeting else [safe_turn],
+                    scrubbed_history=[] if is_non_clinical else [safe_turn],
                     conversation_turns=[turn_entry],
-                    clarification_count=0 if is_greeting else max(0, clarification_count or 0),
+                    clarification_count=0 if is_non_clinical else max(0, clarification_count or 0),
                 )
             else:
                 had_clinical_turns = bool(record.scrubbed_history)
-                if not is_greeting:
+                if not is_non_clinical:
                     record.scrubbed_history.append(safe_turn)
                     if len(record.scrubbed_history) > MAX_HISTORY_TURNS:
                         record.scrubbed_history = record.scrubbed_history[-MAX_HISTORY_TURNS:]
                 record.conversation_turns.append(turn_entry)
                 if len(record.conversation_turns) > MAX_HISTORY_TURNS:
                     record.conversation_turns = record.conversation_turns[-MAX_HISTORY_TURNS:]
-                if not is_greeting:
+                if not is_non_clinical:
                     if had_clinical_turns:
                         record.clarification_count = max(
                             record.clarification_count + 1, clarification_count or 0
@@ -344,7 +351,7 @@ class EphemeralSessionStore:
                             record.clarification_count, clarification_count or 0
                         )
 
-            if not is_greeting:
+            if not is_non_clinical:
                 record.cumulative_negated_red_flags = _merge_unique(
                     record.cumulative_negated_red_flags, negated_red_flags
                 )

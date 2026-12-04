@@ -463,7 +463,7 @@ def test_partial_patient_profile_update_preserves_prior_fields() -> None:
 # ===========================================================================
 
 
-class _MockMedGemmaAnalysis(BaseModel):
+class _MockGemmaAnalysis(BaseModel):
     assessed_urgency: UrgencyLevel
     symptom_category: SymptomCategory
     red_flag_suspected: bool = False
@@ -481,18 +481,20 @@ class _MockVerifiedTriageOutput(BaseModel):
     selected_doc_ids: list[str] = []
 
 
-def test_dual_llm_verifier_sanitizes_forbidden_rationale_and_populates_state() -> None:
-    mg = ModuleType("app.agent.medgemma")
+def test_dual_llm_verifier_sanitizes_forbidden_rationale_and_populates_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    gr = ModuleType("app.agent.gemma_reasoner")
     vf = ModuleType("app.agent.verifier")
 
-    def _run_medgemma_analysis(**kwargs: Any) -> _MockMedGemmaAnalysis:
+    def _run_gemma_triage_analysis(**kwargs: Any) -> _MockGemmaAnalysis:
         assert kwargs.get("patient_profile") == {
             "age": 54,
             "gender": "male",
             "chronic_conditions": ["ضغط مرتفع"],
             "allergies": ["بنسلين"],
         }
-        return _MockMedGemmaAnalysis(
+        return _MockGemmaAnalysis(
             assessed_urgency=UrgencyLevel.URGENT_SPECIALIST,
             symptom_category=SymptomCategory.GASTROINTESTINAL,
             red_flag_suspected=False,
@@ -500,7 +502,7 @@ def test_dual_llm_verifier_sanitizes_forbidden_rationale_and_populates_state() -
         )
 
     def _run_gemini_verification(**kwargs: Any) -> _MockVerifiedTriageOutput:
-        assert isinstance(kwargs.get("medgemma_analysis"), _MockMedGemmaAnalysis)
+        assert isinstance(kwargs.get("gemma_analysis"), _MockGemmaAnalysis)
         return _MockVerifiedTriageOutput(
             verified_urgency=UrgencyLevel.URGENT_SPECIALIST,
             symptom_category=SymptomCategory.GASTROINTESTINAL,
@@ -510,32 +512,30 @@ def test_dual_llm_verifier_sanitizes_forbidden_rationale_and_populates_state() -
             clarifying_questions=["الألم بيزيد بعد الأكل؟"],
         )
 
-    mg.run_medgemma_analysis = _run_medgemma_analysis  # type: ignore[attr-defined]
+    gr.run_gemma_triage_analysis = _run_gemma_triage_analysis  # type: ignore[attr-defined]
+    gr.run_gemma_analysis = _run_gemma_triage_analysis  # type: ignore[attr-defined]
     vf.run_gemini_verification = _run_gemini_verification  # type: ignore[attr-defined]
 
-    sys.modules["app.agent.medgemma"] = mg
-    sys.modules["app.agent.verifier"] = vf
-    try:
-        req = TriageRequest(
-            session_id="sess-reg-dual-llm-sanitize",
-            user_input="عندي حرقان ومغص في المعدة من يومين",
-            patient_profile={
-                "age": 54,
-                "gender": "male",
-                "chronic_conditions": ["ضغط مرتفع"],
-                "allergies": ["بنسلين"],
-            },
-        )
-        st = invoke_triage_graph_state(req)
-        resp = st["response"]
-        assert isinstance(resp, TriageResponse)
-        assert resp.urgency_level == UrgencyLevel.URGENT_SPECIALIST
-        assert "أنت مصاب" not in resp.rationale_ar
-        assert "300 مجم" not in resp.rationale_ar
-        assert isinstance(st.get("medgemma_assessment"), dict)
-        assert st["medgemma_assessment"]["recommended_specialty_ar"] == "باطنة وجهاز هضمي"
-        assert isinstance(st.get("verified_output"), dict)
-        assert st["verified_output"]["verified_urgency"] == int(UrgencyLevel.URGENT_SPECIALIST)
-    finally:
-        sys.modules.pop("app.agent.medgemma", None)
-        sys.modules.pop("app.agent.verifier", None)
+    monkeypatch.setitem(sys.modules, "app.agent.gemma_reasoner", gr)
+    monkeypatch.setitem(sys.modules, "app.agent.verifier", vf)
+
+    req = TriageRequest(
+        session_id="sess-reg-dual-llm-sanitize",
+        user_input="عندي حرقان ومغص في المعدة من يومين",
+        patient_profile={
+            "age": 54,
+            "gender": "male",
+            "chronic_conditions": ["ضغط مرتفع"],
+            "allergies": ["بنسلين"],
+        },
+    )
+    st = invoke_triage_graph_state(req)
+    resp = st["response"]
+    assert isinstance(resp, TriageResponse)
+    assert resp.urgency_level == UrgencyLevel.URGENT_SPECIALIST
+    assert "أنت مصاب" not in resp.rationale_ar
+    assert "300 مجم" not in resp.rationale_ar
+    assert isinstance(st.get("gemma_assessment"), dict)
+    assert st["gemma_assessment"]["recommended_specialty_ar"] == "باطنة وجهاز هضمي"
+    assert isinstance(st.get("verified_output"), dict)
+    assert st["verified_output"]["verified_urgency"] == int(UrgencyLevel.URGENT_SPECIALIST)

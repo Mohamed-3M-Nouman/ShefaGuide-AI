@@ -22,11 +22,12 @@ class TriageState(TypedDict, total=False):
     turn_count: int
     is_first_turn: bool
     chat_history: list[dict[str, Any]]
-    medgemma_assessment: dict[str, Any] | None
+    gemma_assessment: dict[str, Any] | None
     verified_output: dict[str, Any] | None
     scrubbed_input: str
     current_turn_scrubbed: str
     is_greeting_turn: bool
+    is_out_of_scope: bool
     conversation_history: list[str]
     conversation_context: str
     previously_asked_questions: list[str]
