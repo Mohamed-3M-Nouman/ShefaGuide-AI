@@ -360,5 +360,13 @@ def _infer_non_emergency_route(
 async def process_triage(request: TriageRequest) -> TriageResponse:
     """Execute clinical triage via the compiled LangGraph state machine (`app.agent.graph`)."""
     from app.agent.graph import run_triage_agent
+    from app.services.hospitals import extract_coordinates_from_profile, get_nearest_hospitals
 
-    return await run_triage_agent(request)
+    response = await run_triage_agent(request)
+    coords = extract_coordinates_from_profile(request.patient_profile)
+    if coords is not None and not response.nearest_hospitals:
+        lat, lng = coords
+        response = response.model_copy(
+            update={"nearest_hospitals": get_nearest_hospitals(lat, lng, limit=3)}
+        )
+    return response

@@ -1529,6 +1529,26 @@ def create_app() -> FastAPI:
             for row in rows
         ]
 
+    @api_v1_router.get(
+        "/hospitals/nearest",
+        summary="Return the 3 nearest Egyptian hospitals for live GPS coordinates",
+        tags=["Hospitals"],
+    )
+    def nearest_hospitals_endpoint(
+        lat: float = Query(..., ge=-90.0, le=90.0),
+        lng: float = Query(..., ge=-180.0, le=180.0),
+        limit: int = Query(default=3, ge=1, le=10),
+    ) -> dict[str, Any]:
+        from app.services.hospitals import get_nearest_hospitals
+
+        items = get_nearest_hospitals(lat, lng, limit=limit)
+        return {
+            "latitude": lat,
+            "longitude": lng,
+            "count": len(items),
+            "hospitals": [item.model_dump(mode="json") for item in items],
+        }
+
     # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
     api_v1_router.include_router(auth_router, dependencies=[Depends(_enforce_rate_limit)])
 

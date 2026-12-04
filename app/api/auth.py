@@ -44,7 +44,7 @@ import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_serializer
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -56,6 +56,7 @@ from app.db.crud import (
     ensure_admin_user,
     get_user_by_email,
     get_user_by_id,
+    update_user_location,
 )
 from app.db.models import User, UserRole
 
@@ -205,6 +206,8 @@ class PatientProfileIn(BaseModel):
     gender: Literal["male", "female"] | None = None
     chronic_conditions: list[str] = Field(default_factory=list, max_length=50)
     allergies: list[str] = Field(default_factory=list, max_length=50)
+    latitude: float | None = Field(default=None, ge=-90.0, le=90.0)
+    longitude: float | None = Field(default=None, ge=-180.0, le=180.0)
 
     @field_validator("chronic_conditions", "allergies")
     @classmethod
@@ -254,6 +257,8 @@ class UserOut(BaseModel):
     gender: Literal["male", "female"] | None = None
     chronic_conditions: list[str] = Field(default_factory=list)
     allergies: list[str] = Field(default_factory=list)
+    latitude: float | None = None
+    longitude: float | None = None
 
     @classmethod
     def from_user(cls, user: User) -> UserOut:
@@ -266,7 +271,18 @@ class UserOut(BaseModel):
             gender=profile.gender if profile else None,
             chronic_conditions=list(profile.chronic_conditions or []) if profile else [],
             allergies=list(profile.allergies or []) if profile else [],
+            latitude=profile.latitude if profile else None,
+            longitude=profile.longitude if profile else None,
         )
+
+    @model_serializer(mode="wrap")
+    def _serialize(self, handler: Any) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if data.get("latitude") is None:
+            data.pop("latitude", None)
+        if data.get("longitude") is None:
+            data.pop("longitude", None)
+        return data
 
 
 class AuthResponse(BaseModel):
@@ -416,6 +432,8 @@ async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engin
                 gender=body.gender,
                 chronic_conditions=body.chronic_conditions,
                 allergies=body.allergies,
+                latitude=body.latitude,
+                longitude=body.longitude,
             )
     except IntegrityError as exc:  # concurrent sign-up with the same email
         raise HTTPException(
@@ -444,6 +462,37 @@ async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)
 @router.get("/me", response_model=UserOut, summary="The logged-in account and medical profile")
 async def me(user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.from_user(user)
+
+
+class LocationUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+
+
+@router.patch(
+    "/location",
+    response_model=UserOut,
+    summary="Update the logged-in patient's live GPS coordinates",
+)
+async def update_location(
+    body: LocationUpdateRequest,
+    user: User = Depends(get_current_user),
+    engine: AsyncEngine = Depends(get_db_engine),
+) -> UserOut:
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            updated = await update_user_location(
+                session,
+                user.id,
+                latitude=body.latitude,
+                longitude=body.longitude,
+            )
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+    return UserOut.from_user(updated)
+
 
 
 # --------------------------------------------------------------------------- admin bootstrap

@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.services.hospitals import NearestHospital
+
 DEFAULT_DISCLAIMER_AR: str = (
     "تنبيه طبي هام: هذا التقييم مبدئي وإرشادي فقط ولا يغني عن الفحص الطبي المباشر "
     "أو استشارة الطبيب المختص. في حالات الطوارئ يرجى التوجه لأقرب مستشفى أو الاتصال بالإسعاف (123) فوراً."
@@ -135,6 +137,7 @@ class TriageResponse(BaseModel):
     citations: list[SourceCitation] = Field(default_factory=list)
     disclaimer_ar: str = Field(default=DEFAULT_DISCLAIMER_AR)
     escalation_triggered: bool
+    nearest_hospitals: list[NearestHospital] = Field(default_factory=list)
 
     @field_validator("rationale_ar")
     @classmethod

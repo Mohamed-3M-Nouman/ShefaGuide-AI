@@ -386,3 +386,30 @@ export function createEscalationEventSource({ replayRecent = false } = {}) {
   }
   return new EventSource(url.toString());
 }
+
+
+export function updatePatientLocation({ latitude, longitude }) {
+  const token = getAuthToken();
+  if (!token) return Promise.resolve(null);
+  return authRequest("/api/v1/auth/location", {
+    method: "PATCH",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ latitude, longitude }),
+  });
+}
+
+export async function fetchNearestHospitals({ latitude, longitude, limit = 3, signal } = {}) {
+  const base = API_BASE_URL || window.location.origin;
+  const url = new URL("/api/v1/hospitals/nearest", base);
+  url.searchParams.set("lat", String(latitude));
+  url.searchParams.set("lng", String(longitude));
+  url.searchParams.set("limit", String(limit));
+  const response = await fetch(url.toString(), {
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) {
+    throw new Error(`فشل تنفيذ الطلب (${response.status})`);
+  }
+  return response.json();
+}

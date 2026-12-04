@@ -404,6 +404,8 @@ async def create_user(
     gender: str | None = None,
     chronic_conditions: Sequence[str] = (),
     allergies: Sequence[str] = (),
+    latitude: float | None = None,
+    longitude: float | None = None,
 ) -> User:
     """Create an account plus its patient profile. The caller hashes the password.
 
@@ -419,9 +421,30 @@ async def create_user(
             gender=gender,
             chronic_conditions=[c.strip() for c in chronic_conditions if c and c.strip()],
             allergies=[a.strip() for a in allergies if a and a.strip()],
+            latitude=latitude,
+            longitude=longitude,
         ),
     )
     session.add(user)
+    await session.flush()
+    return user
+
+
+async def update_user_location(
+    session: AsyncSession,
+    user_id: int,
+    *,
+    latitude: float | None,
+    longitude: float | None,
+) -> User:
+    """Update the stored GPS coordinates on a user's profile (creating it if absent)."""
+    user = await get_user_by_id(session, user_id)
+    if user is None:
+        raise LookupError(f"User {user_id} not found")
+    if user.profile is None:
+        user.profile = PatientProfile(user_id=user.id)
+    user.profile.latitude = latitude
+    user.profile.longitude = longitude
     await session.flush()
     return user
 
