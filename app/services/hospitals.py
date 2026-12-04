@@ -1,4 +1,4 @@
-﻿"""Nearest Egyptian hospitals lookup using Haversine distance and Zero-PHI verifier helpers."""
+"""Nearest Egyptian hospitals lookup using Haversine distance and Zero-PHI verifier helpers."""
 
 from __future__ import annotations
 

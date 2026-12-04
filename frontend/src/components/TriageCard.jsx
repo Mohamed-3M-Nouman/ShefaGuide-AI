@@ -500,11 +500,12 @@ export default function TriageCard({
       )}
 
       {/* Nearest 3 Hospitals Recommendation Card (GPS-powered) */}
-      {(displayedHospitals.length > 0 ||
-        isEmergency ||
-        String(recommended_specialty || "").includes("مستشفى") ||
-        Number(urgency_level) === 1 ||
-        Number(urgency_level) === 2) && (
+      {!String(recommended_specialty || "").includes("خارج النطاق الطبي") &&
+        (displayedHospitals.length > 0 ||
+          isEmergency ||
+          String(recommended_specialty || "").includes("مستشفى") ||
+          Number(urgency_level) === 1 ||
+          Number(urgency_level) === 2) && (
         <div className="mt-4 rounded-2xl border border-teal-300/80 bg-white/90 p-4 shadow-xs dark:border-teal-800/70 dark:bg-slate-900/85">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">

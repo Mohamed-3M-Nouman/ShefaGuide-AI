@@ -42,11 +42,12 @@ function formatDate(isoString) {
 function resolveEffectiveUrgency(record, forceEscalated = false) {
   const rawLevel = Number(record?.urgency_level ?? 1);
   const specialty = String(record?.recommended_specialty || "");
+  const isHospitalLookup = specialty.includes("أقرب مستشفى");
   const isEmergency =
     Boolean(forceEscalated) ||
     Boolean(record?.escalation_triggered) ||
-    specialty.includes("طوارئ") ||
-    specialty.includes("الإسعاف");
+    (!isHospitalLookup &&
+      (specialty.includes("طوارئ") || specialty.includes("الإسعاف")));
   if (isEmergency && rawLevel < 4) {
     return 4;
   }

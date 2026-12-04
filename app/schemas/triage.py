@@ -16,6 +16,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic_core import PydanticCustomError
 
 from app.services.hospitals import NearestHospital
 
@@ -382,11 +383,24 @@ class NearestHospitalsRequest(BaseModel):
     specialty_hint: str | None = Field(default=None, max_length=200)
     urgency_level: int | None = Field(default=None, ge=1, le=4)
 
+    @field_validator("latitude", "longitude", mode="before")
+    @classmethod
+    def reject_boolean_coordinate(cls, value: Any) -> Any:
+        if isinstance(value, bool):
+            raise PydanticCustomError(
+                "invalid_coordinate_type",
+                "Coordinate must be a finite number, not a boolean.",
+            )
+        return value
+
     @field_validator("latitude", "longitude")
     @classmethod
     def validate_finite_coordinate(cls, value: float) -> float:
         if not math.isfinite(value):
-            raise ValueError("Coordinate must be a finite number.")
+            raise PydanticCustomError(
+                "non_finite_coordinate",
+                "Coordinate must be a finite number.",
+            )
         return value
 
 

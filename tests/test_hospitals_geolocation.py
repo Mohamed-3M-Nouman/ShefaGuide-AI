@@ -163,6 +163,13 @@ def test_post_nearest_hospitals_endpoint_validation_and_rate_limit(monkeypatch: 
     )
     assert bad_extra.status_code == 422
 
+    # Boolean coordinates -> 422 (never coerced to 1.0 / 0.0)
+    bad_bool = client.post(
+        "/api/v1/hospitals/nearest",
+        json={"latitude": True, "longitude": False},
+    )
+    assert bad_bool.status_code == 422
+
     # Rate limit enforcement
     rate_limiter.reset()
     monkeypatch.setattr(rate_limiter, "is_allowed", lambda _ip, path=None: (False, 42))
@@ -460,3 +467,90 @@ def test_verified_triage_output_backward_compatible_default() -> None:
         rationale_ar="ألف سلامة عليك، يرجى متابعة طبيب باطنة.",
     )
     assert out.include_nearest_hospitals is False
+
+
+def test_hospitals_module_has_no_utf8_bom() -> None:
+    """Ensure app/services/hospitals.py has no leading UTF-8 BOM."""
+    from pathlib import Path
+
+    raw = (Path(__file__).resolve().parents[1] / "app" / "services" / "hospitals.py").read_bytes()
+    assert not raw.startswith(b"\xef\xbb\xbf")
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_langgraph_verifier_hospital_ownership_and_zero_phi(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Verify Zero-PHI hospital candidates propagate through LangGraph into Gemini Stage 2
+    and that process_triage honors Gemini's include_nearest_hospitals=False vs True decision."""
+    from app.agent import gemma_reasoner as gr_mod
+    from app.agent import tools as tools_mod
+    from app.rag import retriever as ret_mod
+
+    monkeypatch.setattr(ret_mod, "retrieve_guidelines", lambda *a, **kw: [])
+    monkeypatch.setattr(gr_mod, "has_live_gemma_reasoner_config", lambda: True)
+
+    def _fake_gemma(scrubbed_input: str = "", **_kw: Any) -> GemmaTriageAnalysis:
+        return GemmaTriageAnalysis(
+            out_of_scope=False,
+            assessed_urgency=UrgencyLevel.ROUTINE_SPECIALIST,
+            symptom_category=SymptomCategory.CARDIOPULMONARY,
+            red_flag_suspected=False,
+            recommended_specialty_en="Pulmonology",
+            recommended_specialty_ar="الأمراض الصدرية",
+            rag_supporting_doc_ids=[],
+            missing_clinical_info=[],
+            clinical_reasoning_notes="Mild dry cough.",
+        )
+
+    monkeypatch.setattr(gr_mod, "run_gemma_triage_analysis", _fake_gemma)
+    monkeypatch.setattr(gr_mod, "run_gemma_analysis", _fake_gemma)
+
+    captured_prompts: list[str] = []
+
+    def _make_verifier(include_flag: bool):
+        def _fake_invoke(_schema: Any, prompt: str) -> tuple[dict[str, Any], str]:
+            captured_prompts.append(prompt)
+            return (
+                {
+                    "out_of_scope": False,
+                    "verified_urgency": 1,
+                    "symptom_category": "cardiopulmonary",
+                    "red_flag_suspected": False,
+                    "recommended_specialty_ar": "الأمراض الصدرية",
+                    "rationale_ar": "ألف سلامة عليك! يرجى مراجعة طبيب صدرية للاطمئنان على الكحة.",
+                    "clarifying_questions": [],
+                    "selected_doc_ids": [],
+                    "rag_grounded": True,
+                    "include_nearest_hospitals": include_flag,
+                },
+                "gemini",
+            )
+
+        return _fake_invoke
+
+    # 1. Gemini decides include_nearest_hospitals=False -> 0 hospitals attached
+    monkeypatch.setattr(tools_mod, "_invoke_verifier_via_tools", _make_verifier(False))
+    req_false = TriageRequest(
+        session_id="sess-e2e-hosp-false",
+        user_input="عندي كحة ناشفة من يومين ومفيش ضيق نفس ولا سخونية",
+        patient_profile={"age": 30, "latitude": 30.031542, "longitude": 31.229619},
+    )
+    resp_false = await triage_service.process_triage(req_false)
+    assert len(captured_prompts) == 1
+    assert "Nearest Hospital Tool Candidates" in captured_prompts[0]
+    assert "30.031542" not in captured_prompts[0]
+    assert "31.229619" not in captured_prompts[0]
+    assert resp_false.nearest_hospitals == []
+
+    # 2. Gemini decides include_nearest_hospitals=True -> 3 hospitals attached
+    monkeypatch.setattr(tools_mod, "_invoke_verifier_via_tools", _make_verifier(True))
+    req_true = TriageRequest(
+        session_id="sess-e2e-hosp-true",
+        user_input="عندي كحة ناشفة من يومين ومفيش ضيق نفس ولا سخونية",
+        patient_profile={"age": 30, "latitude": 30.031542, "longitude": 31.229619},
+    )
+    resp_true = await triage_service.process_triage(req_true)
+    assert len(captured_prompts) == 2
+    assert len(resp_true.nearest_hospitals) == 3
+

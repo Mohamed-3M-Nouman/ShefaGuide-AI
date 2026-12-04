@@ -395,7 +395,12 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
             and det_cat == SymptomCategory.UNKNOWN
         ):
             hospitals = (
-                find_nearest_hospitals_tool(coords[0], coords[1], limit=3)
+                find_nearest_hospitals_tool(
+                    coords[0],
+                    coords[1],
+                    specialty_hint=scrubbed_input,
+                    limit=3,
+                )
                 if coords is not None
                 else []
             )
