@@ -46,6 +46,7 @@ from app.schemas.triage import (
     EscalationItem,
     EscalationListResponse,
     EscalationUpdateRequest,
+    NearestHospitalsRequest,
     SymptomCategory,
     SynthesisResult,
     TranscriptionResult,
@@ -1529,22 +1530,25 @@ def create_app() -> FastAPI:
             for row in rows
         ]
 
-    @api_v1_router.get(
+    @api_v1_router.post(
         "/hospitals/nearest",
-        summary="Return the 3 nearest Egyptian hospitals for live GPS coordinates",
+        summary="Return the nearest Egyptian hospitals for ephemeral GPS coordinates (Zero-PHI POST body)",
         tags=["Hospitals"],
+        dependencies=[Depends(_enforce_rate_limit)],
     )
     def nearest_hospitals_endpoint(
-        lat: float = Query(..., ge=-90.0, le=90.0),
-        lng: float = Query(..., ge=-180.0, le=180.0),
-        limit: int = Query(default=3, ge=1, le=10),
+        payload: NearestHospitalsRequest,
     ) -> dict[str, Any]:
-        from app.services.hospitals import get_nearest_hospitals
+        from app.services.hospitals import find_nearest_hospitals_tool
 
-        items = get_nearest_hospitals(lat, lng, limit=limit)
+        items = find_nearest_hospitals_tool(
+            payload.latitude,
+            payload.longitude,
+            urgency_level=payload.urgency_level,
+            specialty_hint=payload.specialty_hint,
+            limit=payload.limit,
+        )
         return {
-            "latitude": lat,
-            "longitude": lng,
             "count": len(items),
             "hospitals": [item.model_dump(mode="json") for item in items],
         }

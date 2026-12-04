@@ -4,28 +4,28 @@ import { useApp } from "../context/appContext";
 
 const URGENCY_STYLES = {
   1: {
-    label: "المستوى 1 • متابعة منزلية",
+    label: "المستوى 1 — إحالة روتينية",
     classes:
       "border-[#16A34A] bg-emerald-50/90 text-emerald-950 dark:bg-emerald-950/35 dark:text-emerald-50",
     badgeClasses:
       "bg-emerald-100 text-emerald-900 border-emerald-300 dark:bg-emerald-900/70 dark:text-emerald-200 dark:border-emerald-700",
   },
   2: {
-    label: "المستوى 2 • زيارة عيادة",
+    label: "المستوى 2 — إحالة عاجلة",
     classes:
       "border-[#0284C7] bg-sky-50/90 text-sky-950 dark:bg-sky-950/35 dark:text-sky-50",
     badgeClasses:
       "bg-sky-100 text-sky-900 border-sky-300 dark:bg-sky-900/70 dark:text-sky-200 dark:border-sky-700",
   },
   3: {
-    label: "المستوى 3 • توجه اليوم أو خلال 24 ساعة",
+    label: "المستوى 3 — حالة غير واضحة — راجع طبيباً الآن",
     classes:
       "border-[#EA580C] bg-orange-50/90 text-orange-950 dark:bg-orange-950/35 dark:text-orange-50",
     badgeClasses:
       "bg-orange-100 text-orange-900 border-orange-300 dark:bg-orange-900/70 dark:text-orange-200 dark:border-orange-700",
   },
   4: {
-    label: "المستوى 4 • طوارئ فورية",
+    label: "المستوى 4 — طوارئ قصوى",
     classes:
       "border-[#DC2626] bg-red-50/95 text-red-950 dark:bg-red-950/40 dark:text-red-50",
     badgeClasses:
@@ -68,6 +68,7 @@ export default function TriageCard({
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
   const [liveHospitals, setLiveHospitals] = useState([]);
   const [isFetchingHospitals, setIsFetchingHospitals] = useState(false);
+  const [geoError, setGeoError] = useState("");
   const audioRef = useRef(null);
   const objectUrlRef = useRef(null);
   const abortControllerRef = useRef(null);
@@ -108,6 +109,11 @@ export default function TriageCard({
   useEffect(() => {
     if (!response) return;
     if (backendHospitals.length > 0) return;
+    const isEligibleForAutoFetch =
+      Number(response?.urgency_level) === 4 ||
+      response?.escalation_triggered === true ||
+      String(response?.recommended_specialty || "").includes("مستشفى");
+    if (!isEligibleForAutoFetch) return;
     const lat = patientVault?.latitude;
     const lng = patientVault?.longitude;
     if (typeof lat !== "number" || typeof lng !== "number") return;
@@ -121,6 +127,8 @@ export default function TriageCard({
           latitude: lat,
           longitude: lng,
           limit: 3,
+          specialty_hint: response?.recommended_specialty || null,
+          urgency_level: Number(response?.urgency_level) || null,
           signal: controller.signal,
         });
       })
@@ -134,10 +142,21 @@ export default function TriageCard({
         if (!controller.signal.aborted) setIsFetchingHospitals(false);
       });
     return () => controller.abort();
-  }, [response, backendHospitals.length, patientVault?.latitude, patientVault?.longitude]);
+  }, [
+    response,
+    backendHospitals.length,
+    patientVault?.latitude,
+    patientVault?.longitude,
+  ]);
 
   function handleLocateAndFindHospitals() {
-    if (typeof navigator === "undefined" || !navigator.geolocation) return;
+    setGeoError("");
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGeoError(
+        "متصفحك الحالي لا يدعم خدمة تحديد الموقع الجغرافي (GPS). يرجى البحث يدوياً عن أقرب مستشفى أو الاتصال بالإسعاف (123) في حالات الطوارئ."
+      );
+      return;
+    }
     setIsFetchingHospitals(true);
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
@@ -145,17 +164,43 @@ export default function TriageCard({
         const longitude = Number(pos.coords.longitude.toFixed(6));
         updatePatientVault({ latitude, longitude });
         try {
-          const data = await fetchNearestHospitals({ latitude, longitude, limit: 3 });
-          if (Array.isArray(data?.hospitals)) {
+          const data = await fetchNearestHospitals({
+            latitude,
+            longitude,
+            limit: 3,
+            specialty_hint: response?.recommended_specialty || null,
+            urgency_level: Number(response?.urgency_level) || null,
+          });
+          if (Array.isArray(data?.hospitals) && data.hospitals.length > 0) {
             setLiveHospitals(data.hospitals);
+            setGeoError("");
+          } else {
+            setGeoError("لم نتمكن من العثور على مستشفيات قريبة حالياً. يرجى المحاولة مرة أخرى.");
           }
-        } catch {
-          // ignore network failure
+        } catch (err) {
+          setGeoError(
+            err?.message || "تعذر الاتصال بالخادم لجلب أقرب المستشفيات حالياً. حاول مرة أخرى."
+          );
         } finally {
           setIsFetchingHospitals(false);
         }
       },
-      () => setIsFetchingHospitals(false),
+      (error) => {
+        setIsFetchingHospitals(false);
+        if (error?.code === 1) {
+          setGeoError(
+            "تم رفض إذن الوصول للموقع الجغرافي. يرجى السماح بإذن الموقع من إعدادات المتصفح ثم الضغط مجدداً على «📍 تحديد موقعي GPS»."
+          );
+        } else if (error?.code === 3) {
+          setGeoError(
+            "انتهت مهلة تحديد موقعك عبر GPS. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى."
+          );
+        } else {
+          setGeoError(
+            "تعذر تحديد موقعك الجغرافي حالياً. يرجى التأكد من تفعيل خدمة الموقع على جهازك والمحاولة مرة أخرى."
+          );
+        }
+      },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
   }
@@ -455,7 +500,11 @@ export default function TriageCard({
       )}
 
       {/* Nearest 3 Hospitals Recommendation Card (GPS-powered) */}
-      {(displayedHospitals.length > 0 || isEmergency) && (
+      {(displayedHospitals.length > 0 ||
+        isEmergency ||
+        String(recommended_specialty || "").includes("مستشفى") ||
+        Number(urgency_level) === 1 ||
+        Number(urgency_level) === 2) && (
         <div className="mt-4 rounded-2xl border border-teal-300/80 bg-white/90 p-4 shadow-xs dark:border-teal-800/70 dark:bg-slate-900/85">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
@@ -470,6 +519,15 @@ export default function TriageCard({
               {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
             </button>
           </div>
+
+          {geoError && (
+            <p
+              role="alert"
+              className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900 dark:border-amber-800/70 dark:bg-amber-950/50 dark:text-amber-200"
+            >
+              {geoError}
+            </p>
+          )}
 
           {displayedHospitals.length > 0 ? (
             <ul className="mt-3 space-y-2.5">

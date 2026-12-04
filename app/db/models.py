@@ -245,12 +245,6 @@ class PatientProfile(Base):
         CheckConstraint(
             "gender IS NULL OR gender IN ('male', 'female')", name="ck_patient_profiles_gender"
         ),
-        CheckConstraint(
-            "latitude IS NULL OR latitude BETWEEN -90.0 AND 90.0", name="ck_patient_profiles_latitude"
-        ),
-        CheckConstraint(
-            "longitude IS NULL OR longitude BETWEEN -180.0 AND 180.0", name="ck_patient_profiles_longitude"
-        ),
     )
 
     user_id: Mapped[int] = mapped_column(
@@ -260,8 +254,6 @@ class PatientProfile(Base):
     gender: Mapped[str | None] = mapped_column(String(16))
     chronic_conditions: Mapped[list[str]] = mapped_column(PlainJSON, nullable=False, default=list)
     allergies: Mapped[list[str]] = mapped_column(PlainJSON, nullable=False, default=list)
-    latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
-    longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )

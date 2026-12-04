@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useCallback } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { useApp } from "../context/appContext";
 
@@ -22,8 +22,9 @@ export default function AuthPage() {
   const [allergies, setAllergies] = useState("");
   const [coords, setCoords] = useState(null);
   const [geoStatus, setGeoStatus] = useState(() =>
-    typeof navigator === "undefined" || !navigator.geolocation ? "unsupported" : "locating"
-  ); // idle | locating | granted | denied | unsupported
+    typeof navigator === "undefined" || !navigator.geolocation ? "unsupported" : "idle"
+  ); // idle | locating | granted | denied | timeout | unavailable | unsupported
+  const [geoErrorMsg, setGeoErrorMsg] = useState("");
   const [formNotice, setFormNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
@@ -35,6 +36,7 @@ export default function AuthPage() {
       };
       setCoords(nextCoords);
       setGeoStatus("granted");
+      setGeoErrorMsg("");
       updatePatientVault(nextCoords);
     },
     [updatePatientVault]
@@ -43,33 +45,29 @@ export default function AuthPage() {
   const requestLocation = useCallback(() => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGeoStatus("unsupported");
+      setGeoErrorMsg("متصفحك الحالي لا يدعم خدمة تحديد الموقع (GPS). يمكنك المتابعة بشكل طبيعي.");
       return;
     }
     setGeoStatus("locating");
+    setGeoErrorMsg("");
     navigator.geolocation.getCurrentPosition(
       applyGeoPosition,
-      () => {
-        setGeoStatus("denied");
+      (error) => {
+        if (error?.code === 1) {
+          setGeoStatus("denied");
+          setGeoErrorMsg(
+            "تم رفض إذن الموقع الجغرافي. يمكنك المتابعة بشكل طبيعي أو تفعيل الإذن من إعدادات المتصفح لاحقاً."
+          );
+        } else if (error?.code === 3) {
+          setGeoStatus("timeout");
+          setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. يمكنك المحاولة مرة أخرى أو المتابعة بدون GPS.");
+        } else {
+          setGeoStatus("unavailable");
+          setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
+        }
       },
       { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
     );
-  }, [applyGeoPosition]);
-
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) return;
-    let cancelled = false;
-    navigator.geolocation.getCurrentPosition(
-      (position) => {
-        if (!cancelled) applyGeoPosition(position);
-      },
-      () => {
-        if (!cancelled) setGeoStatus("denied");
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
-    );
-    return () => {
-      cancelled = true;
-    };
   }, [applyGeoPosition]);
 
   if (authStatus === "loading") {
@@ -124,7 +122,6 @@ export default function AuthPage() {
             gender: gender || null,
             chronic_conditions: splitItems(chronicConditions),
             allergies: splitItems(allergies),
-            ...(coords ? { latitude: coords.latitude, longitude: coords.longitude } : {}),
           });
       setPassword("");
       navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
@@ -234,30 +231,38 @@ export default function AuthPage() {
               <input id="auth-password" className={`${inputClass} font-en`} type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
             </div>
 
-            {/* Smart GPS Location Capture Banner */}
+            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side) */}
             <div className="rounded-2xl border border-teal-200/80 bg-teal-50/60 p-3.5 dark:border-teal-800/60 dark:bg-teal-950/30">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
                   <span>📍</span>
                   <span>
                     {geoStatus === "granted" && coords
-                      ? `تم تحديد موقعك بدقة (${coords.latitude.toFixed(4)}, ${coords.longitude.toFixed(4)})`
+                      ? "تم تحديد موقعك الجغرافي محلياً بنجاح (يُستخدم فقط لترشيح أقرب المستشفيات)"
                       : geoStatus === "locating"
                       ? "جاري تحديد موقعك الجغرافي (GPS)..."
-                      : geoStatus === "denied"
-                      ? "تم رفض إذن الموقع الجغرافي (يمكنك المتابعة أو تحديث الموقع)"
-                      : "تفعيل الموقع الجغرافي GPS (لترشيح أقرب 3 مستشفيات)"}
+                      : geoStatus === "unsupported"
+                      ? "متصفحك لا يدعم خدمة الموقع الجغرافي GPS"
+                      : "اختياري: حدد موقعك الجغرافي لترشيح أقرب 3 مستشفيات عند الحاجة"}
                   </span>
                 </div>
                 <button
                   type="button"
                   onClick={requestLocation}
-                  disabled={geoStatus === "locating"}
+                  disabled={geoStatus === "locating" || geoStatus === "unsupported"}
                   className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
                 >
-                  {geoStatus === "granted" ? "تحديث الموقع" : "تحديد موقعي الآن"}
+                  {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
                 </button>
               </div>
+              {geoErrorMsg && (
+                <p
+                  role="status"
+                  className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                >
+                  {geoErrorMsg}
+                </p>
+              )}
             </div>
 
             {formNotice && (

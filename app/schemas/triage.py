@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from datetime import datetime
 from enum import Enum, IntEnum
@@ -368,6 +369,25 @@ class VoiceTriageRequest(BaseModel):
     fallback_text: str | None = Field(
         default=None, description="Optional text fallback when audio is absent or STT times out."
     )
+
+
+class NearestHospitalsRequest(BaseModel):
+    """Strict POST body for nearest-hospital lookup so raw GPS never enters URL access logs."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    latitude: float = Field(..., ge=-90.0, le=90.0)
+    longitude: float = Field(..., ge=-180.0, le=180.0)
+    limit: int = Field(default=3, ge=1, le=10)
+    specialty_hint: str | None = Field(default=None, max_length=200)
+    urgency_level: int | None = Field(default=None, ge=1, le=4)
+
+    @field_validator("latitude", "longitude")
+    @classmethod
+    def validate_finite_coordinate(cls, value: float) -> float:
+        if not math.isfinite(value):
+            raise ValueError("Coordinate must be a finite number.")
+        return value
 
 
 class VoiceTriageResponse(BaseModel):

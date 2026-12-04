@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo } from "react";
 import { AppContext } from "./appContext";
 import {
   clearAuthToken,
@@ -7,7 +7,6 @@ import {
   loginUser,
   setAuthToken,
   signupPatient,
-  updatePatientLocation,
 } from "../services/api";
 import { mockResponses } from "../data/mockResponses";
 
@@ -47,8 +46,6 @@ function toPatientVault(user) {
       ? user.chronic_conditions
       : [],
     allergies: Array.isArray(user?.allergies) ? user.allergies.join("، ") : "",
-    latitude: typeof user?.latitude === "number" ? user.latitude : null,
-    longitude: typeof user?.longitude === "number" ? user.longitude : null,
   };
 }
 
@@ -90,16 +87,6 @@ function splitProfileList(value) {
     .split(/[،,]/)
     .map((item) => item.trim())
     .filter(Boolean);
-}
-
-function approxDistanceKm(lat1, lon1, lat2, lon2) {
-  const toRad = (deg) => (deg * Math.PI) / 180;
-  const dLat = toRad(lat2 - lat1);
-  const dLon = toRad(lon2 - lon1);
-  const a =
-    Math.sin(dLat / 2) ** 2 +
-    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return 6371 * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
 const USER_HISTORY_STORAGE_PREFIX = "shefaguide_user_history_v1:";
@@ -164,7 +151,6 @@ export default function AppProvider({ children }) {
     patientContext: null,
     chatHistory: [],
   });
-  const lastSyncedCoordsRef = useRef(null);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -202,13 +188,11 @@ export default function AppProvider({ children }) {
           setSavedPasses(savedHistory.savedPasses);
         }
         const restoredVault = toPatientVault(user);
-        setPatientVault(restoredVault);
-        if (typeof restoredVault.latitude === "number" && typeof restoredVault.longitude === "number") {
-          lastSyncedCoordsRef.current = {
-            latitude: restoredVault.latitude,
-            longitude: restoredVault.longitude,
-          };
-        }
+        setPatientVault((prev) => ({
+          ...restoredVault,
+          latitude: prev.latitude ?? null,
+          longitude: prev.longitude ?? null,
+        }));
         setAuthStatus("authenticated");
       } catch (error) {
         if (cancelled) return;
@@ -226,36 +210,6 @@ export default function AppProvider({ children }) {
       cancelled = true;
     };
   }, []);
-
-  // Smart live geolocation watcher: updates local state and syncs to server ONLY if moved > 1 km
-  useEffect(() => {
-    if (typeof navigator === "undefined" || !navigator.geolocation) return undefined;
-    const watchId = navigator.geolocation.watchPosition(
-      (position) => {
-        const latitude = Number(position.coords.latitude.toFixed(6));
-        const longitude = Number(position.coords.longitude.toFixed(6));
-        setPatientVault((prev) => {
-          if (prev.latitude === latitude && prev.longitude === longitude) return prev;
-          return { ...prev, latitude, longitude };
-        });
-        if (authStatus === "authenticated" && authUser.role === "patient") {
-          const prevSynced = lastSyncedCoordsRef.current;
-          const movedKm = prevSynced
-            ? approxDistanceKm(prevSynced.latitude, prevSynced.longitude, latitude, longitude)
-            : Infinity;
-          if (movedKm >= 1.0) {
-            lastSyncedCoordsRef.current = { latitude, longitude };
-            updatePatientLocation({ latitude, longitude }).catch(() => {});
-          }
-        }
-      },
-      () => {},
-      { enableHighAccuracy: false, maximumAge: 60000, timeout: 10000 }
-    );
-    return () => {
-      navigator.geolocation.clearWatch(watchId);
-    };
-  }, [authStatus, authUser.role]);
 
   const toggleTheme = useCallback(() => {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
@@ -281,15 +235,9 @@ export default function AppProvider({ children }) {
     const nextVault = toPatientVault(response.user);
     setPatientVault((prev) => ({
       ...nextVault,
-      latitude: nextVault.latitude ?? prev.latitude ?? null,
-      longitude: nextVault.longitude ?? prev.longitude ?? null,
+      latitude: prev.latitude ?? null,
+      longitude: prev.longitude ?? null,
     }));
-    if (typeof nextVault.latitude === "number" && typeof nextVault.longitude === "number") {
-      lastSyncedCoordsRef.current = {
-        latitude: nextVault.latitude,
-        longitude: nextVault.longitude,
-      };
-    }
     setAuthStatus("authenticated");
     return response;
   }, []);
@@ -298,9 +246,7 @@ export default function AppProvider({ children }) {
     const response = await loginUser({ email, password });
     const applied = applyAuthResponse(response);
     if (coords && typeof coords.latitude === "number" && typeof coords.longitude === "number") {
-      lastSyncedCoordsRef.current = coords;
       setPatientVault((prev) => ({ ...prev, ...coords }));
-      updatePatientLocation(coords).catch(() => {});
     }
     return applied;
   }, [applyAuthResponse]);
@@ -311,7 +257,6 @@ export default function AppProvider({ children }) {
 
   const logout = useCallback(() => {
     clearAuthToken();
-    lastSyncedCoordsRef.current = null;
     setAuthUser(INITIAL_GUEST_AUTH);
     setPatientVault(INITIAL_VAULT);
     setAuthStatus("guest");

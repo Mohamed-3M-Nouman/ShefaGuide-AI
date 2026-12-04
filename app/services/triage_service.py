@@ -359,14 +359,134 @@ def _infer_non_emergency_route(
 
 async def process_triage(request: TriageRequest) -> TriageResponse:
     """Execute clinical triage via the compiled LangGraph state machine (`app.agent.graph`)."""
-    from app.agent.graph import run_triage_agent
-    from app.services.hospitals import extract_coordinates_from_profile, get_nearest_hospitals
+    import asyncio
 
-    response = await run_triage_agent(request)
+    from app.agent.graph import _safe_response_session_id, run_triage_agent
+    from app.agent.session_store import sanitize_patient_profile
+    from app.agent.tools import _invoke_verifier_via_tools
+    from app.agent.verifier import (
+        OUT_OF_SCOPE_SPECIALTY_AR,
+        reset_transient_hospital_context,
+        run_hospital_lookup_verifier,
+        set_transient_hospital_context,
+    )
+    from app.safety.pii_scrubber import scrub_pii
+    from app.safety.red_flags import evaluate_red_flags, normalize_arabic
+    from app.safety.validator import validate_user_input
+    from app.services.hospitals import (
+        extract_coordinates_from_profile,
+        find_nearest_hospitals_tool,
+        format_hospital_candidates_for_verifier,
+        is_hospital_lookup_intent,
+    )
+
     coords = extract_coordinates_from_profile(request.patient_profile)
-    if coords is not None and not response.nearest_hospitals:
-        lat, lng = coords
-        response = response.model_copy(
-            update={"nearest_hospitals": get_nearest_hospitals(lat, lng, limit=3)}
+    scrubbed_input = scrub_pii(request.user_input or "")
+    explicit_hospital_intent = is_hospital_lookup_intent(scrubbed_input)
+
+    # Standalone Hospital Lookup Path (e.g., "فين أقرب مستشفى ليا؟" without symptoms)
+    if explicit_hospital_intent:
+        rf_eval = evaluate_red_flags(scrubbed_input)
+        val_res = validate_user_input(request.user_input)
+        det_cat = _infer_non_emergency_route(normalize_arabic(scrubbed_input))[0]
+        if (
+            rf_eval.urgency_level != UrgencyLevel.EMERGENCY_ESCALATION
+            and not val_res.rejection_flag
+            and det_cat == SymptomCategory.UNKNOWN
+        ):
+            hospitals = (
+                find_nearest_hospitals_tool(coords[0], coords[1], limit=3)
+                if coords is not None
+                else []
+            )
+            candidates = format_hospital_candidates_for_verifier(hospitals)
+            default_cit = get_default_citation("WHO-FALLBACK-001")
+            verified = await asyncio.to_thread(
+                run_hospital_lookup_verifier,
+                scrubbed_input,
+                candidate_hospitals=candidates,
+                retrieved_citations=[default_cit],
+                patient_profile=sanitize_patient_profile(request.patient_profile),
+                invoke_fn=_invoke_verifier_via_tools,
+            )
+            return TriageResponse(
+                session_id=_safe_response_session_id(request.session_id),
+                urgency_level=UrgencyLevel.ROUTINE_SPECIALIST,
+                recommended_specialty=verified.recommended_specialty_ar,
+                symptom_category=SymptomCategory.UNKNOWN,
+                rationale_ar=verified.rationale_ar,
+                clarifying_questions=[],
+                negated_red_flags=[],
+                citations=[default_cit],
+                disclaimer_ar=DEFAULT_DISCLAIMER_AR,
+                escalation_triggered=False,
+                nearest_hospitals=hospitals,
+            )
+
+    # Pass ONLY Zero-PHI public candidate hospital summaries into Gemini Stage 2 context
+    transient_candidates = (
+        format_hospital_candidates_for_verifier(
+            find_nearest_hospitals_tool(coords[0], coords[1], limit=3)
         )
+        if coords is not None
+        else []
+    )
+    ctx_token, hospital_ctx = set_transient_hospital_context(transient_candidates)
+    try:
+        response = await run_triage_agent(request)
+    finally:
+        reset_transient_hospital_context(ctx_token)
+
+    # Deterministic Safety & Fallback Guarantees for `nearest_hospitals`:
+    is_genuine_oos = (
+        response.recommended_specialty == OUT_OF_SCOPE_SPECIALTY_AR
+        and not explicit_hospital_intent
+    )
+    if is_genuine_oos:
+        if response.nearest_hospitals:
+            return response.model_copy(update={"nearest_hospitals": []})
+        return response
+
+    if coords is None:
+        return response
+
+    lat, lng = coords
+    is_emergency = (
+        response.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION
+        or response.escalation_triggered
+    )
+    if is_emergency:
+        emergency_hospitals = find_nearest_hospitals_tool(
+            lat,
+            lng,
+            urgency_level=int(UrgencyLevel.EMERGENCY_ESCALATION),
+            specialty_hint=response.recommended_specialty,
+            limit=3,
+        )
+        return response.model_copy(update={"nearest_hospitals": emergency_hospitals})
+
+    verifier_decision = hospital_ctx.get("include_nearest_hospitals")
+    if verifier_decision is not None:
+        should_attach = bool(verifier_decision) or explicit_hospital_intent
+    else:
+        # Fallback/disabled Gemini mode: attach on final clinical referral turns (Levels 1 & 2)
+        # or explicit hospital lookup intent; keep empty on Level 3 clarifying turns / greetings.
+        should_attach = explicit_hospital_intent or (
+            response.urgency_level
+            in (UrgencyLevel.ROUTINE_SPECIALIST, UrgencyLevel.URGENT_SPECIALIST)
+            and not response.clarifying_questions
+        )
+
+    if should_attach:
+        ranked_hospitals = find_nearest_hospitals_tool(
+            lat,
+            lng,
+            urgency_level=int(response.urgency_level),
+            specialty_hint=response.recommended_specialty,
+            limit=3,
+        )
+        return response.model_copy(update={"nearest_hospitals": ranked_hospitals})
+
+    if response.nearest_hospitals:
+        return response.model_copy(update={"nearest_hospitals": []})
     return response

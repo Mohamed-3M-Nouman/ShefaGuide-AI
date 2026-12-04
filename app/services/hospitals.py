@@ -1,14 +1,32 @@
-﻿"""Nearest Egyptian hospitals lookup using Haversine distance."""
+﻿"""Nearest Egyptian hospitals lookup using Haversine distance and Zero-PHI verifier helpers."""
 
 from __future__ import annotations
 
 import json
 import math
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field
+
+_ARABIC_DIACRITICS_RE = re.compile(r"[\u064B-\u065F\u0670\u0640]")
+
+
+def _normalize_ar(text: str) -> str:
+    """Lightweight Arabic normalizer (avoids circular imports with app.safety.red_flags)."""
+    cleaned = _ARABIC_DIACRITICS_RE.sub("", text or "")
+    cleaned = (
+        cleaned.replace("أ", "ا")
+        .replace("إ", "ا")
+        .replace("آ", "ا")
+        .replace("ى", "ي")
+        .replace("ة", "ه")
+        .replace("ؤ", "و")
+        .replace("ئ", "ي")
+    )
+    return re.sub(r"\s+", " ", cleaned).strip().lower()
 
 _HOSPITALS_JSON_PATH = Path(__file__).resolve().parents[2] / "data" / "egypt_hospitals.json"
 
@@ -241,6 +259,63 @@ EGYPT_HOSPITALS: tuple[dict[str, Any], ...] = (
     },
 )
 
+# Explicit Egyptian/MSA Arabic + English patterns requesting nearest hospitals / ERs
+_HOSPITAL_LOOKUP_PATTERNS: tuple[re.Pattern[str], ...] = (
+    re.compile(r"(?:اقرب|قريب[هة]?)\s+(?:مستشف[يي]|مستشفيات|طوار[ئيي]|مركز\s+طوار[ئيي]|مركز\s+طبي)"),
+    re.compile(r"(?:مستشف[يي]|مستشفيات|طوار[ئيي])\s+(?:قريب[هة]?|جنبي|حواليا|بالقرب|مني)"),
+    re.compile(r"(?:فين|وين|اين)\s+(?:اقرب\s+)?(?:ال)?(?:مستشف[يي]|مستشفيات|طوار[ئيي])"),
+    re.compile(
+        r"(?:عايز|محتاج|دورلي\s+علي|ابحث\s+عن|اروح\s+(?:انهي|اي|فين))\s+"
+        r"(?:اقرب\s+)?(?:مستشف[يي]|مستشفيات|طوار[ئيي])"
+    ),
+    re.compile(r"\b(?:nearest|closest|nearby)\s+(?:hospital|hospitals|er|emergency)\b", re.IGNORECASE),
+)
+
+# Specialty hint groups: (hint trigger regex, hospital name/type match regex)
+_SPECIALTY_BOOST_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
+    (
+        re.compile(r"(?:طوار[ئيي]|اسعاف|حرج[هة]?|عاجل)"),
+        re.compile(r"(?:طوار[ئيي]|جامعي|24\s*ساع[هة])"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?قلب|(?:اوعي[هة]\s+دموي[هة])"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?قلب"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:رمد|عيون|عين)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:رمد|عيون)"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:اطفال|طفل)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?اطفال"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:نساء|نسا|توليد|ولاد[هة]|حمل|حامل)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:نساء|نسائي[هة]|توليد|ولاد[هة])"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:صدر|صدري[هة]|تنفس)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?صدر"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:عظام|كسور)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?عظام"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:اورام|سرطان)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:اورام|سرطان)"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?حميات"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?حميات"),
+    ),
+)
+
+_EMERGENCY_TYPE_RE = re.compile(r"(?:طوار[ئيي]|24\s*ساع[هة]|جامعي)")
+_MAX_PROXIMITY_DELTA_KM = 12.0
+_EMERGENCY_BOOST_KM = 2.5
+_SPECIALTY_BOOST_KM = 4.0
+
 
 class NearestHospital(BaseModel):
     """Hospital candidate ranked by real-time Haversine distance."""
@@ -259,6 +334,32 @@ class NearestHospital(BaseModel):
     maps_url: str
 
 
+def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float] | None:
+    """Validate WGS84 coordinates, rejecting None, bool, NaN, inf, and out-of-range values."""
+    if latitude is None or longitude is None:
+        return None
+    if isinstance(latitude, bool) or isinstance(longitude, bool):
+        return None
+    try:
+        lat = float(latitude)
+        lng = float(longitude)
+    except (TypeError, ValueError):
+        return None
+    if not (math.isfinite(lat) and math.isfinite(lng)):
+        return None
+    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
+        return None
+    return lat, lng
+
+
+def is_hospital_lookup_intent(text: str) -> bool:
+    """Detect explicit Egyptian/MSA Arabic (or English) requests for nearest hospitals."""
+    norm = _normalize_ar(text or "")
+    if not norm:
+        return False
+    return any(pattern.search(norm) for pattern in _HOSPITAL_LOOKUP_PATTERNS)
+
+
 def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     """Calculate great-circle distance in kilometers between two WGS84 coordinates."""
     radius_km = 6371.0
@@ -270,10 +371,9 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
         math.sin(d_phi / 2.0) ** 2
         + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
     )
+    a = max(0.0, min(1.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return radius_km * c
-
-
 
 
 @lru_cache(maxsize=1)
@@ -281,12 +381,97 @@ def load_egypt_hospitals() -> tuple[dict[str, Any], ...]:
     """Load full Egyptian hospitals directory from JSON with curated fallback."""
     if _HOSPITALS_JSON_PATH.exists():
         try:
-            raw = json.loads(_HOSPITALS_JSON_PATH.read_text(encoding="utf-8"))
+            raw = json.loads(_HOSPITALS_JSON_PATH.read_text(encoding="utf-8-sig"))
             if isinstance(raw, list) and raw:
                 return tuple(item for item in raw if isinstance(item, dict))
         except Exception:
             pass
     return EGYPT_HOSPITALS
+
+
+def _build_nearest_hospital(hosp: dict[str, Any], dist_km: float) -> NearestHospital:
+    h_lat = float(hosp["lat"])
+    h_lng = float(hosp["lng"])
+    maps_url = f"https://www.google.com/maps/dir/?api=1&destination={h_lat},{h_lng}"
+    return NearestHospital(
+        id=str(hosp["id"]),
+        name_ar=str(hosp["name_ar"]),
+        governorate_ar=str(hosp["governorate_ar"]),
+        address_ar=str(hosp["address_ar"]),
+        type_ar=str(hosp["type_ar"]),
+        phone=str(hosp["phone"]),
+        latitude=h_lat,
+        longitude=h_lng,
+        distance_km=round(dist_km, 1),
+        maps_url=maps_url,
+    )
+
+
+def find_nearest_hospitals_tool(
+    latitude: float,
+    longitude: float,
+    *,
+    urgency_level: int | None = None,
+    specialty_hint: str | None = None,
+    limit: int = 3,
+) -> list[NearestHospital]:
+    """Return the `limit` closest Egyptian hospitals with gentle distance-bounded relevance boost.
+
+    Rejects NaN, inf, or out-of-range coordinates cleanly by returning `[]`.
+    """
+    validated = _validate_coordinates(latitude, longitude)
+    if validated is None:
+        return []
+    lat, lng = validated
+    safe_limit = max(1, min(int(limit), 10))
+
+    raw_ranked: list[tuple[float, dict[str, Any]]] = []
+    for hosp in load_egypt_hospitals():
+        h_coords = _validate_coordinates(hosp.get("lat"), hosp.get("lng"))
+        if h_coords is None:
+            continue
+        dist = haversine_km(lat, lng, h_coords[0], h_coords[1])
+        raw_ranked.append((dist, hosp))
+
+    if not raw_ranked:
+        return []
+
+    raw_ranked.sort(key=lambda item: item[0])
+    min_dist = raw_ranked[0][0]
+    proximity_cap_km = min_dist + _MAX_PROXIMITY_DELTA_KM
+
+    norm_hint = _normalize_ar(specialty_hint or "")
+    active_specialty_matchers = [
+        hosp_re
+        for hint_re, hosp_re in _SPECIALTY_BOOST_RULES
+        if norm_hint and hint_re.search(norm_hint)
+    ]
+    is_emergency = urgency_level == 4
+
+    if not is_emergency and not active_specialty_matchers:
+        return [_build_nearest_hospital(hosp, dist) for dist, hosp in raw_ranked[:safe_limit]]
+
+    scored: list[tuple[float, float, dict[str, Any]]] = []
+    for dist, hosp in raw_ranked:
+        boost_km = 0.0
+        # Apply relevance boost ONLY within a bounded proximity window so we never
+        # recommend a distant governorate over a nearby hospital/ER.
+        if dist <= proximity_cap_km:
+            searchable = _normalize_ar(
+                f"{hosp.get('name_ar', '')} {hosp.get('type_ar', '')}"
+            )
+            if is_emergency and _EMERGENCY_TYPE_RE.search(searchable):
+                boost_km += _EMERGENCY_BOOST_KM
+            if active_specialty_matchers and any(
+                matcher.search(searchable) for matcher in active_specialty_matchers
+            ):
+                boost_km += _SPECIALTY_BOOST_KM
+        effective_dist = max(0.0, dist - boost_km)
+        scored.append((effective_dist, dist, hosp))
+
+    scored.sort(key=lambda item: (item[0], item[1]))
+    return [_build_nearest_hospital(hosp, actual_dist) for _, actual_dist, hosp in scored[:safe_limit]]
+
 
 def get_nearest_hospitals(
     latitude: float,
@@ -294,32 +479,7 @@ def get_nearest_hospitals(
     limit: int = 3,
 ) -> list[NearestHospital]:
     """Return the `limit` closest Egyptian hospitals to `(latitude, longitude)`."""
-    ranked: list[tuple[float, dict[str, Any]]] = []
-    for hosp in load_egypt_hospitals():
-        dist = haversine_km(latitude, longitude, float(hosp["lat"]), float(hosp["lng"]))
-        ranked.append((dist, hosp))
-    ranked.sort(key=lambda item: item[0])
-
-    results: list[NearestHospital] = []
-    for dist, hosp in ranked[: max(1, min(limit, 10))]:
-        h_lat = float(hosp["lat"])
-        h_lng = float(hosp["lng"])
-        maps_url = f"https://www.google.com/maps/dir/?api=1&destination={h_lat},{h_lng}"
-        results.append(
-            NearestHospital(
-                id=str(hosp["id"]),
-                name_ar=str(hosp["name_ar"]),
-                governorate_ar=str(hosp["governorate_ar"]),
-                address_ar=str(hosp["address_ar"]),
-                type_ar=str(hosp["type_ar"]),
-                phone=str(hosp["phone"]),
-                latitude=h_lat,
-                longitude=h_lng,
-                distance_km=round(dist, 1),
-                maps_url=maps_url,
-            )
-        )
-    return results
+    return find_nearest_hospitals_tool(latitude, longitude, limit=limit)
 
 
 def extract_coordinates_from_profile(
@@ -328,17 +488,29 @@ def extract_coordinates_from_profile(
     """Safely extract valid `(latitude, longitude)` from a patient profile dict."""
     if not isinstance(patient_profile, dict):
         return None
-    raw_lat = patient_profile.get("latitude")
-    raw_lng = patient_profile.get("longitude")
-    if raw_lat is None or raw_lng is None:
-        return None
-    try:
-        lat = float(raw_lat)
-        lng = float(raw_lng)
-    except (TypeError, ValueError):
-        return None
-    if not (-90.0 <= lat <= 90.0 and -180.0 <= lng <= 180.0):
-        return None
-    if math.isnan(lat) or math.isnan(lng) or math.isinf(lat) or math.isinf(lng):
-        return None
-    return lat, lng
+    return _validate_coordinates(
+        patient_profile.get("latitude"),
+        patient_profile.get("longitude"),
+    )
+
+
+def format_hospital_candidates_for_verifier(
+    hospitals: list[NearestHospital] | None,
+) -> list[dict[str, Any]]:
+    """Build strictly Zero-PHI public hospital summaries for Gemini Stage 2 Verifier context.
+
+    NEVER includes raw user or hospital latitude/longitude or maps URLs.
+    """
+    if not hospitals:
+        return []
+    summaries: list[dict[str, Any]] = []
+    for hosp in hospitals[:5]:
+        summaries.append(
+            {
+                "name_ar": str(hosp.name_ar),
+                "governorate_ar": str(hosp.governorate_ar),
+                "type_ar": str(hosp.type_ar),
+                "distance_km": round(float(hosp.distance_km), 1),
+            }
+        )
+    return summaries

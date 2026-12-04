@@ -388,28 +388,38 @@ export function createEscalationEventSource({ replayRecent = false } = {}) {
 }
 
 
-export function updatePatientLocation({ latitude, longitude }) {
-  const token = getAuthToken();
-  if (!token) return Promise.resolve(null);
-  return authRequest("/api/v1/auth/location", {
-    method: "PATCH",
-    headers: { Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ latitude, longitude }),
-  });
-}
-
-export async function fetchNearestHospitals({ latitude, longitude, limit = 3, signal } = {}) {
+export async function fetchNearestHospitals({
+  latitude,
+  longitude,
+  limit = 3,
+  specialty_hint = null,
+  urgency_level = null,
+  signal,
+} = {}) {
   const base = API_BASE_URL || window.location.origin;
-  const url = new URL("/api/v1/hospitals/nearest", base);
-  url.searchParams.set("lat", String(latitude));
-  url.searchParams.set("lng", String(longitude));
-  url.searchParams.set("limit", String(limit));
-  const response = await fetch(url.toString(), {
-    headers: { Accept: "application/json" },
+  const payload = {
+    latitude,
+    longitude,
+    limit,
+    ...(specialty_hint ? { specialty_hint } : {}),
+    ...(typeof urgency_level === "number" && urgency_level >= 1 && urgency_level <= 4
+      ? { urgency_level }
+      : {}),
+  };
+  const response = await fetch(`${base}/api/v1/hospitals/nearest`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
     signal,
   });
   if (!response.ok) {
-    throw new Error(`فشل تنفيذ الطلب (${response.status})`);
+    const errorData = await response.json().catch(() => null);
+    throw new Error(
+      formatErrorDetail(errorData, `فشل جلب أقرب المستشفيات (${response.status})`)
+    );
   }
   return response.json();
 }

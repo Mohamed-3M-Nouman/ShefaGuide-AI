@@ -8,6 +8,7 @@ import math
 import os
 import re
 import time
+from contextvars import ContextVar
 from threading import RLock
 from typing import Any, TypeVar
 
@@ -34,6 +35,7 @@ from app.schemas.triage import (
     SymptomCategory,
     UrgencyLevel,
 )
+from app.services.hospitals import is_hospital_lookup_intent
 
 try:
     from dotenv import load_dotenv
@@ -53,6 +55,80 @@ OUT_OF_SCOPE_RATIONALE_AR: str = (
     "فمش هقدر أجاوب على استفسارات خارج النطاق الطبي. لو حاسس بأي أعراض جسدية دلوقتي، "
     "احكيلي عنها وهساعدك تتوجه للتخصص المناسب."
 )
+HOSPITAL_LOOKUP_SPECIALTY_AR: str = "أقرب مستشفى وطوارئ"
+GPS_MISSING_HOSPITAL_RATIONALE_AR: str = (
+    "أهلاً بيك! عشان أقدر أرشحلك أقرب مستشفيات ليك بدقة، من فضلك اضغط على زر "
+    "«📍 تحديد موقعي GPS» عشان نحدد موقعك الحالي ونعرضلك أقرب 3 مستشفيات فوراً."
+)
+
+_TRANSIENT_HOSPITAL_CTX: ContextVar[dict[str, Any] | None] = ContextVar(
+    "shefaguide_transient_hospital_ctx",
+    default=None,
+)
+
+
+def set_transient_hospital_context(
+    candidate_hospitals: list[dict[str, Any]] | None,
+) -> tuple[Any, dict[str, Any]]:
+    """Bind request-scoped Zero-PHI hospital candidates and decision slot to the current context."""
+    ctx: dict[str, Any] = {
+        "candidates": _sanitize_hospital_candidates(candidate_hospitals),
+        "include_nearest_hospitals": None,
+    }
+    token = _TRANSIENT_HOSPITAL_CTX.set(ctx)
+    return token, ctx
+
+
+def reset_transient_hospital_context(token: Any) -> None:
+    """Reset the request-scoped transient hospital context."""
+    _TRANSIENT_HOSPITAL_CTX.reset(token)
+
+
+def get_transient_hospital_candidates() -> list[dict[str, Any]]:
+    """Read request-scoped Zero-PHI hospital candidates if present."""
+    ctx = _TRANSIENT_HOSPITAL_CTX.get()
+    if not ctx:
+        return []
+    return list(ctx.get("candidates") or [])
+
+
+def record_verifier_include_hospitals(decision: bool) -> None:
+    """Record Gemini Stage 2 Verifier's `include_nearest_hospitals` decision on the request context."""
+    ctx = _TRANSIENT_HOSPITAL_CTX.get()
+    if ctx is not None:
+        ctx["include_nearest_hospitals"] = bool(decision)
+
+
+def _sanitize_hospital_candidates(
+    candidate_hospitals: list[dict[str, Any]] | None,
+) -> list[dict[str, Any]]:
+    """Whitelist ONLY public Zero-PHI fields (`name_ar`, `governorate_ar`, `type_ar`, `distance_km`)."""
+    if not candidate_hospitals:
+        return []
+    safe_items: list[dict[str, Any]] = []
+    for item in candidate_hospitals[:5]:
+        if hasattr(item, "model_dump"):
+            raw_dict = item.model_dump()
+        elif isinstance(item, dict):
+            raw_dict = item
+        else:
+            continue
+        name_ar = scrub_pii(str(raw_dict.get("name_ar") or "").strip()).strip()
+        if not name_ar:
+            continue
+        try:
+            dist_km = round(float(raw_dict.get("distance_km", 0.0)), 1)
+        except (TypeError, ValueError):
+            dist_km = 0.0
+        safe_items.append(
+            {
+                "name_ar": name_ar,
+                "governorate_ar": scrub_pii(str(raw_dict.get("governorate_ar") or "").strip()).strip(),
+                "type_ar": scrub_pii(str(raw_dict.get("type_ar") or "").strip()).strip(),
+                "distance_km": dist_km,
+            }
+        )
+    return safe_items
 
 _MIN_TIMEOUT_SECONDS: float = 0.5
 _MAX_TIMEOUT_SECONDS: float = 30.0
@@ -259,6 +335,7 @@ class _RawVerifierLLMOutput(BaseModel):
     clarifying_questions: list[str] = Field(default_factory=list, max_length=3)
     selected_doc_ids: list[str] = Field(default_factory=list)
     rag_grounded: bool = True
+    include_nearest_hospitals: bool = False
     verification_notes_internal: str = Field(default="")
 
     @field_validator("verified_urgency", mode="before")
@@ -376,6 +453,7 @@ def build_out_of_scope_verified_output(
         clarifying_questions=oos_questions,
         selected_doc_ids=[],
         rag_grounded=False,
+        include_nearest_hospitals=False,
         verification_notes_internal=(
             "Zero-LLM fast-return: Stage 1 flagged out_of_scope with no red flags."
         ),
@@ -415,10 +493,13 @@ def build_verifier_prompt(
     conversation_context: str = "",
     clarification_count: int = 0,
     previously_asked_questions: list[str] | None = None,
+    candidate_hospitals: list[dict[str, Any]] | None = None,
+    is_hospital_lookup: bool = False,
 ) -> str:
     """Build a Zero-PHI verification & Egyptian-Arabic communication prompt for Gemini."""
     safe_input = scrub_pii((scrubbed_input or "").strip())
     safe_profile = sanitize_patient_profile(patient_profile)
+    safe_candidates = _sanitize_hospital_candidates(candidate_hospitals)
     safe_turn_count = max(0, int(clarification_count))
 
     mode_label = (
@@ -461,6 +542,16 @@ def build_verifier_prompt(
         "`previously_asked_questions`. Return AT MOST 1 focused, concise Egyptian Arabic "
         "clarifying question when needed. Converge (`clarifying_questions=[]`) if "
         "`clarification_count >= 1` and symptoms are clear, or whenever `verified_urgency` is `4`.",
+        "8. Nearest Hospitals Tool Ownership (`include_nearest_hospitals`): You own deciding "
+        "whether to surface the nearest hospitals tool results to the patient. "
+        "Set `include_nearest_hospitals=true` for actionable clinical referrals (Level 1, Level 2, "
+        "Level 4) or explicit nearest-hospital location requests. When `true` and "
+        "`Nearest Hospital Tool Candidates` are provided below, you may naturally mention the "
+        "closest verified hospital name and distance (km) from the provided candidates in "
+        "`rationale_ar` (STRICTLY FORBIDDEN from inventing hospitals not in the provided list). "
+        "Set `include_nearest_hospitals=false` for Level 3 clarifying turns (unless the user "
+        "explicitly asked for a hospital) and ALWAYS `false` for genuine non-medical "
+        "`out_of_scope` queries.",
         "",
         f"Patient Symptoms (scrubbed): {safe_input or '[empty]'}",
         f"Clarification Count: {safe_turn_count}",
@@ -546,13 +637,27 @@ def build_verifier_prompt(
     else:
         lines.append("Retrieved RAG Guidelines: None provided.")
 
+    if is_hospital_lookup:
+        lines.append(
+            "Hospital Lookup Intent: TRUE (user explicitly asked for nearest hospitals/ER; "
+            "do NOT reject as out_of_scope and set `include_nearest_hospitals=true` when "
+            "candidates are available)."
+        )
+
+    if safe_candidates:
+        lines.append(
+            "Nearest Hospital Tool Candidates (Zero-PHI public summaries — NEVER invent others):\n"
+            + json.dumps(safe_candidates, ensure_ascii=False)
+        )
+
     lines.extend(
         [
             "",
             "Return structured output matching `_RawVerifierLLMOutput` fields: "
             "out_of_scope (bool), verified_urgency (1|2|3|4), symptom_category, "
             "red_flag_suspected, recommended_specialty_ar, rationale_ar, clarifying_questions, "
-            "selected_doc_ids, rag_grounded, verification_notes_internal.",
+            "selected_doc_ids, rag_grounded, include_nearest_hospitals (bool), "
+            "verification_notes_internal.",
         ]
     )
     return "\n".join(lines)
@@ -642,6 +747,7 @@ def audit_and_sanitize_verified_output(
             clarifying_questions=oos_questions,
             selected_doc_ids=[],
             rag_grounded=False,
+            include_nearest_hospitals=False,
             verification_notes_internal=scrub_pii(
                 raw.verification_notes_internal or "Out-of-scope non-medical input boundary enforced."
             ).strip(),
@@ -785,6 +891,12 @@ def audit_and_sanitize_verified_output(
         if not selected_doc_ids:
             selected_doc_ids = [citations_list[0].doc_id]
 
+    include_hospitals = (
+        True
+        if verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+        else bool(raw.include_nearest_hospitals)
+    )
+
     return VerifiedTriageOutput(
         out_of_scope=False,
         verified_urgency=verified_urgency,
@@ -795,6 +907,7 @@ def audit_and_sanitize_verified_output(
         clarifying_questions=clarifying_questions,
         selected_doc_ids=selected_doc_ids,
         rag_grounded=raw.rag_grounded,
+        include_nearest_hospitals=include_hospitals,
         verification_notes_internal=scrub_pii(raw.verification_notes_internal or "").strip(),
         verification_passed=verification_passed,
         filtered_violations=filtered_violations,
@@ -936,6 +1049,8 @@ def run_gemini_verification(
     conversation_context: str = "",
     clarification_count: int = 0,
     previously_asked_questions: list[str] | None = None,
+    candidate_hospitals: list[dict[str, Any]] | None = None,
+    is_hospital_lookup: bool = False,
     llm: Any | None = None,
     fallback_llm: Any | None = None,
     invoke_fn: Any | None = None,
@@ -943,17 +1058,29 @@ def run_gemini_verification(
     """Run synchronous clinical verification & Egyptian Arabic synthesis with Zero-PHI guardrails."""
     start_ts = time.perf_counter()
     try:
+        effective_hospital_lookup = bool(
+            is_hospital_lookup or is_hospital_lookup_intent(scrubbed_input)
+        )
+        effective_candidates = (
+            candidate_hospitals
+            if candidate_hospitals is not None
+            else get_transient_hospital_candidates()
+        )
+
         if (
             gemma_analysis is not None
             and gemma_analysis.out_of_scope
+            and not effective_hospital_lookup
             and not gemma_analysis.red_flag_suspected
             and evaluate_red_flags(scrubbed_input).urgency_level != UrgencyLevel.EMERGENCY_ESCALATION
         ):
-            return build_out_of_scope_verified_output(
+            oos_result = build_out_of_scope_verified_output(
                 previously_asked_questions=previously_asked_questions,
                 used_gemma_reasoner=True,
                 latency_ms=(time.perf_counter() - start_ts) * 1000.0,
             )
+            record_verifier_include_hospitals(False)
+            return oos_result
 
         prompt = build_verifier_prompt(
             scrubbed_input,
@@ -965,6 +1092,8 @@ def run_gemini_verification(
             conversation_context=conversation_context,
             clarification_count=clarification_count,
             previously_asked_questions=previously_asked_questions,
+            candidate_hospitals=effective_candidates,
+            is_hospital_lookup=effective_hospital_lookup,
         )
 
         raw_output: _RawVerifierLLMOutput | None = None
@@ -1062,7 +1191,7 @@ def run_gemini_verification(
             return None
 
         latency_ms = round((time.perf_counter() - start_ts) * 1000.0, 2)
-        return audit_and_sanitize_verified_output(
+        verified = audit_and_sanitize_verified_output(
             raw_output,
             gemma_analysis=gemma_analysis,
             retrieved_citations=retrieved_citations,
@@ -1071,9 +1200,92 @@ def run_gemini_verification(
             latency_ms=latency_ms,
             user_input=scrubbed_input,
         )
+        record_verifier_include_hospitals(verified.include_nearest_hospitals)
+        return verified
     except Exception as exc:
         logger.warning(
             "Verifier pipeline failed safely (%s); returning None.",
             type(exc).__name__,
         )
         return None
+
+
+def run_hospital_lookup_verifier(
+    scrubbed_input: str,
+    *,
+    candidate_hospitals: list[dict[str, Any]] | None = None,
+    retrieved_citations: list[SourceCitation] | None = None,
+    patient_profile: dict[str, Any] | None = None,
+    llm: Any | None = None,
+    fallback_llm: Any | None = None,
+    invoke_fn: Any | None = None,
+) -> VerifiedTriageOutput:
+    """Gemini Stage 2 hospital helper for standalone nearest-hospital queries with safe fallback."""
+    start_ts = time.perf_counter()
+    safe_candidates = _sanitize_hospital_candidates(candidate_hospitals)
+    if not safe_candidates:
+        return VerifiedTriageOutput(
+            out_of_scope=False,
+            verified_urgency=UrgencyLevel.ROUTINE_SPECIALIST,
+            symptom_category=SymptomCategory.UNKNOWN,
+            red_flag_suspected=False,
+            recommended_specialty_ar=HOSPITAL_LOOKUP_SPECIALTY_AR,
+            rationale_ar=GPS_MISSING_HOSPITAL_RATIONALE_AR,
+            clarifying_questions=[],
+            selected_doc_ids=[c.doc_id for c in (retrieved_citations or [])[:1]],
+            rag_grounded=False,
+            include_nearest_hospitals=False,
+            verification_notes_internal="Standalone hospital lookup without GPS coordinates.",
+            verification_passed=True,
+            filtered_violations=[],
+            used_gemma_reasoner=False,
+            verifier_provider="deterministic_hospital_fallback",
+            latency_ms=round((time.perf_counter() - start_ts) * 1000.0, 2),
+        )
+
+    verified = run_gemini_verification(
+        scrubbed_input,
+        gemma_analysis=None,
+        retrieved_citations=retrieved_citations,
+        patient_profile=patient_profile,
+        candidate_hospitals=safe_candidates,
+        is_hospital_lookup=True,
+        llm=llm,
+        fallback_llm=fallback_llm,
+        invoke_fn=invoke_fn,
+    )
+    if verified is not None and not verified.out_of_scope:
+        return verified.model_copy(
+            update={
+                "verified_urgency": UrgencyLevel.ROUTINE_SPECIALIST,
+                "recommended_specialty_ar": HOSPITAL_LOOKUP_SPECIALTY_AR,
+                "clarifying_questions": [],
+                "include_nearest_hospitals": True,
+            }
+        )
+
+    top = safe_candidates[0]
+    gov_part = f" ({top['governorate_ar']})" if top.get("governorate_ar") else ""
+    fallback_rationale = (
+        f"أقرب مستشفى ليك حالياً هو {top['name_ar']}{gov_part} على بُعد حوالي "
+        f"{top['distance_km']} كم. تقدر تشوف أقرب 3 مستشفيات وتفتح الاتجاهات على الخريطة "
+        "أو تتصل بيهم مباشرة من البطاقة دي. لو في أي أعراض حاسس بيها احكيلي عنها عشان أساعدك أكتر."
+    )
+    return VerifiedTriageOutput(
+        out_of_scope=False,
+        verified_urgency=UrgencyLevel.ROUTINE_SPECIALIST,
+        symptom_category=SymptomCategory.UNKNOWN,
+        red_flag_suspected=False,
+        recommended_specialty_ar=HOSPITAL_LOOKUP_SPECIALTY_AR,
+        rationale_ar=fallback_rationale,
+        clarifying_questions=[],
+        selected_doc_ids=[c.doc_id for c in (retrieved_citations or [])[:1]],
+        rag_grounded=False,
+        include_nearest_hospitals=True,
+        verification_notes_internal="Deterministic Arabic fallback for standalone hospital lookup.",
+        verification_passed=True,
+        filtered_violations=[],
+        used_gemma_reasoner=False,
+        verifier_provider="deterministic_hospital_fallback",
+        latency_ms=round((time.perf_counter() - start_ts) * 1000.0, 2),
+    )

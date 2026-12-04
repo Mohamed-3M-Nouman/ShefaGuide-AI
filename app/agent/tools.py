@@ -31,6 +31,7 @@ from app.agent.verifier import (
     audit_and_sanitize_verified_output,
     reset_verifier_circuit_breaker,
     run_gemini_verification,
+    run_hospital_lookup_verifier,
 )
 from app.core.config import settings
 from app.safety.red_flags import normalize_arabic, resolve_emergency_specialty_ar
@@ -41,6 +42,7 @@ from app.schemas.triage import (
     SymptomCategory,
     UrgencyLevel,
 )
+from app.services.hospitals import is_hospital_lookup_intent
 from app.services.triage_service import (
     _infer_non_emergency_route,
     get_default_citation,
@@ -65,6 +67,7 @@ __all__ = [
     "log_gemini_startup_status",
     "reset_llm_circuit_breakers",
     "run_dual_llm_assessment",
+    "run_hospital_lookup_verifier",
     "sanitize_rationale_ar",
     "specialty_mapping_tool",
     "symptom_severity_tool",
@@ -1093,6 +1096,7 @@ def assess_with_agent_tools(
         # Gemma Stage 1 succeeded, but Stage 2 Verifier failed or was unavailable:
         if (
             bool(getattr(gemma_analysis, "out_of_scope", False))
+            and not is_hospital_lookup_intent(scrubbed_input or current_turn)
             and rule_floor < int(UrgencyLevel.EMERGENCY_ESCALATION)
             and not bool(getattr(gemma_analysis, "red_flag_suspected", False))
             and int(gemma_analysis.assessed_urgency) < int(UrgencyLevel.EMERGENCY_ESCALATION)
