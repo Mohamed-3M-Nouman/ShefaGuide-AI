@@ -16,21 +16,24 @@ from typing import Any, TypeVar
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agent.medgemma import (
-    MedGemmaAnalysis,
-    has_live_medgemma_config,
-    reset_medgemma_circuit_breaker,
-    run_medgemma_analysis,
+from app.agent.gemma_reasoner import (
+    GemmaTriageAnalysis,
+    has_live_gemma_reasoner_config,
+    reset_gemma_circuit_breaker,
+    run_gemma_analysis,
 )
 from app.agent.state import TriageState
 from app.agent.verifier import (
-    EMERGENCY_SPECIALTY_LOCK_AR,
+    OUT_OF_SCOPE_QUESTION_AR,
+    OUT_OF_SCOPE_RATIONALE_AR,
+    OUT_OF_SCOPE_SPECIALTY_AR,
     VerifiedTriageOutput,
     audit_and_sanitize_verified_output,
+    reset_verifier_circuit_breaker,
     run_gemini_verification,
 )
 from app.core.config import settings
-from app.safety.red_flags import normalize_arabic
+from app.safety.red_flags import normalize_arabic, resolve_emergency_specialty_ar
 from app.schemas.triage import (
     FORBIDDEN_DIAGNOSIS_PATTERNS,
     FORBIDDEN_MEDICATION_PATTERNS,
@@ -48,7 +51,7 @@ logger = logging.getLogger("shefaguide.agent.tools")
 __all__ = [
     "COMBINED_TRIAGE_SYSTEM_PROMPT",
     "CombinedTriageAssessmentOutput",
-    "MedGemmaAnalysis",
+    "GemmaTriageAnalysis",
     "SEVERITY_SYSTEM_PROMPT",
     "SPECIALTY_SYSTEM_PROMPT",
     "SeverityAssessmentOutput",
@@ -231,9 +234,15 @@ def sanitize_rationale_ar(rationale_ar: str, recommended_specialty_ar: str) -> s
 class _CircuitBreaker:
     """Lightweight thread-safe circuit breaker to skip failing upstream LLMs fast."""
 
-    def __init__(self, failure_threshold: int = 2, cooldown_seconds: float = 30.0) -> None:
+    def __init__(
+        self,
+        failure_threshold: int = 2,
+        cooldown_seconds: float = 30.0,
+        quota_cooldown_seconds: float = 300.0,
+    ) -> None:
         self.failure_threshold = failure_threshold
         self.cooldown_seconds = cooldown_seconds
+        self.quota_cooldown_seconds = quota_cooldown_seconds
         self._failures = 0
         self._open_until = 0.0
         self._lock = RLock()
@@ -254,11 +263,20 @@ class _CircuitBreaker:
             self._open_until = 0.0
 
     def record_failure(self, exc: Exception) -> None:
-        msg = str(exc).lower()
-        immediate = any(code in msg for code in ("401", "403", "404", "429", "resourceexhausted", "quota"))
+        msg = f"{type(exc).__name__} {exc}".lower()
+        status_code = getattr(exc, "status_code", None)
+        is_quota = status_code == 429 or any(
+            token in msg
+            for token in ("429", "resource_exhausted", "resourceexhausted", "quota", "rate_limit", "rate limit")
+        )
+        immediate_auth = status_code in (401, 403, 404) or any(
+            token in msg for token in ("401", "403", "404")
+        )
         with self._lock:
             self._failures += 1
-            if immediate or self._failures >= self.failure_threshold:
+            if is_quota:
+                self._open_until = time.monotonic() + self.quota_cooldown_seconds
+            elif immediate_auth or self._failures >= self.failure_threshold:
                 self._open_until = time.monotonic() + self.cooldown_seconds
 
     def reset(self) -> None:
@@ -281,10 +299,17 @@ _StructuredModelT = TypeVar("_StructuredModelT", bound=BaseModel)
 
 
 def reset_llm_circuit_breakers() -> None:
-    """Reset upstream LLM circuit breakers (used in test isolation)."""
+    """Reset upstream LLM circuit breakers and cached LLM clients (used in test isolation)."""
+    global _CACHED_LLM_SIG, _CACHED_LLM, _CACHED_SOVEREIGNEG_SIG, _CACHED_SOVEREIGNEG_LLM
     _GEMINI_CB.reset()
     _SOVEREIGNEG_CB.reset()
-    reset_medgemma_circuit_breaker()
+    reset_gemma_circuit_breaker()
+    reset_verifier_circuit_breaker()
+    with _LLM_CACHE_LOCK:
+        _CACHED_LLM_SIG = None
+        _CACHED_LLM = None
+        _CACHED_SOVEREIGNEG_SIG = None
+        _CACHED_SOVEREIGNEG_LLM = None
 
 
 _GREETING_PHRASE_PATTERN = (
@@ -812,11 +837,11 @@ def run_dual_llm_assessment(
     *,
     patient_profile: dict[str, Any] | None = None,
     chat_history: list[str] | None = None,
-    medgemma_http_client: Any | None = None,
+    gemma_http_client: Any | None = None,
     verifier_llm: Any | None = None,
     verifier_fallback_llm: Any | None = None,
-) -> tuple[MedGemmaAnalysis | None, VerifiedTriageOutput | None]:
-    """Run Stage 1 (MedGemma clinical reasoner) and Stage 2 (Gemini verifier) synchronously."""
+) -> tuple[GemmaTriageAnalysis | None, VerifiedTriageOutput | None]:
+    """Run Stage 1 (Gemma 3 12B clinical reasoner) and Stage 2 (Gemini verifier) synchronously."""
     state_dict = dict(state)
     scrubbed_input = state.get("scrubbed_input", "")
     current_turn = state.get("current_turn_scrubbed", "") or scrubbed_input
@@ -833,9 +858,9 @@ def run_dual_llm_assessment(
         chat_history if chat_history is not None else state_dict.get("conversation_history")
     )
 
-    medgemma_analysis: MedGemmaAnalysis | None = None
-    if medgemma_http_client is not None or has_live_medgemma_config():
-        medgemma_analysis = run_medgemma_analysis(
+    gemma_analysis: GemmaTriageAnalysis | None = None
+    if gemma_http_client is not None or has_live_gemma_reasoner_config():
+        gemma_analysis = run_gemma_analysis(
             scrubbed_input or current_turn,
             normalized_input=normalized_input,
             matched_slang_terms=matched_slang,
@@ -844,13 +869,13 @@ def run_dual_llm_assessment(
             chat_history=resolved_history,
             conversation_context=conversation_context,
             clarification_count=clarification_count,
-            http_client=medgemma_http_client,
+            http_client=gemma_http_client,
         )
 
     if verifier_llm is None and verifier_fallback_llm is None:
         verified_output = run_gemini_verification(
             scrubbed_input or current_turn,
-            medgemma_analysis=medgemma_analysis,
+            gemma_analysis=gemma_analysis,
             retrieved_citations=retrieved_citations,
             matched_slang_terms=matched_slang,
             patient_profile=resolved_profile,
@@ -863,7 +888,7 @@ def run_dual_llm_assessment(
     else:
         verified_output = run_gemini_verification(
             scrubbed_input or current_turn,
-            medgemma_analysis=medgemma_analysis,
+            gemma_analysis=gemma_analysis,
             retrieved_citations=retrieved_citations,
             matched_slang_terms=matched_slang,
             patient_profile=resolved_profile,
@@ -875,7 +900,7 @@ def run_dual_llm_assessment(
             fallback_llm=verifier_fallback_llm,
         )
 
-    return medgemma_analysis, verified_output
+    return gemma_analysis, verified_output
 
 
 def assess_with_agent_tools(
@@ -884,7 +909,9 @@ def assess_with_agent_tools(
     *,
     patient_profile: dict[str, Any] | None = None,
     chat_history: list[str] | None = None,
-    medgemma_http_client: Any | None = None,
+    gemma_http_client: Any | None = None,
+    skip_gemma: bool = False,
+    precomputed_gemma_analysis: GemmaTriageAnalysis | None = None,
 ) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str]:
     """Execute 3-tier clinical assessment (Dual-LLM -> Gemini-Only -> Deterministic Fallback)."""
     state_dict = dict(state)
@@ -948,9 +975,15 @@ def assess_with_agent_tools(
     rule_urgency = state.get("rule_urgency")
     rule_floor = int(rule_urgency) if rule_urgency is not None else 1
 
-    # Tier 1: Dual-LLM Path (MedGemma Clinical Reasoner -> Gemini Verifier & Egyptian Arabic Formulation)
-    if medgemma_http_client is not None or has_live_medgemma_config():
-        medgemma_analysis = run_medgemma_analysis(
+    # Tier 1: Dual-LLM Path (Gemma 3 12B Reasoner -> Gemini Verifier & Egyptian Arabic Formulation)
+    gemma_analysis: GemmaTriageAnalysis | None = None
+    verified_output: VerifiedTriageOutput | None = None
+
+    if precomputed_gemma_analysis is not None:
+        # Stage 1 and Stage 2 were already attempted once upstream; do not re-invoke either stage.
+        gemma_analysis = precomputed_gemma_analysis
+    elif not skip_gemma and (gemma_http_client is not None or has_live_gemma_reasoner_config()):
+        gemma_analysis = run_gemma_analysis(
             scrubbed_input or current_turn,
             normalized_input=normalized_input,
             matched_slang_terms=matched_slang,
@@ -959,12 +992,12 @@ def assess_with_agent_tools(
             chat_history=resolved_history,
             conversation_context=conversation_context,
             clarification_count=clarification_count,
-            http_client=medgemma_http_client,
+            http_client=gemma_http_client,
         )
-        if medgemma_analysis is not None:
+        if gemma_analysis is not None:
             verified_output = run_gemini_verification(
                 scrubbed_input or current_turn,
-                medgemma_analysis=medgemma_analysis,
+                gemma_analysis=gemma_analysis,
                 retrieved_citations=available_citations,
                 matched_slang_terms=matched_slang,
                 patient_profile=resolved_profile,
@@ -974,115 +1007,181 @@ def assess_with_agent_tools(
                 previously_asked_questions=previously_asked,
                 invoke_fn=_invoke_verifier_via_tools,
             )
-            if verified_output is not None:
-                red_flag_floor = (
-                    int(UrgencyLevel.EMERGENCY_ESCALATION)
-                    if (
-                        medgemma_analysis.red_flag_suspected
-                        or verified_output.red_flag_suspected
-                    )
-                    else 1
-                )
-                final_urgency = UrgencyLevel(
-                    max(
-                        rule_floor,
-                        int(medgemma_analysis.assessed_urgency),
-                        int(verified_output.verified_urgency),
-                        red_flag_floor,
-                    )
-                )
-                final_category = verified_output.symptom_category
-                if final_category == SymptomCategory.UNKNOWN:
-                    if medgemma_analysis.symptom_category != SymptomCategory.UNKNOWN:
-                        final_category = medgemma_analysis.symptom_category
-                    elif det_category != SymptomCategory.UNKNOWN:
-                        final_category = det_category
 
-                resolved_citations = _resolve_output_citations(
-                    list(verified_output.selected_doc_ids),
-                    available_citations,
+    if gemma_analysis is not None:
+        if verified_output is not None:
+            has_emergency_signal = (
+                rule_floor >= int(UrgencyLevel.EMERGENCY_ESCALATION)
+                or bool(getattr(gemma_analysis, "red_flag_suspected", False))
+                or verified_output.red_flag_suspected
+                or int(verified_output.verified_urgency) >= int(UrgencyLevel.EMERGENCY_ESCALATION)
+                or (
+                    not bool(getattr(gemma_analysis, "out_of_scope", False))
+                    and int(gemma_analysis.assessed_urgency) >= int(UrgencyLevel.EMERGENCY_ESCALATION)
                 )
-                spec_candidate = (verified_output.recommended_specialty_ar or "").strip()
-                if not (
-                    spec_candidate
-                    and len(spec_candidate) >= 2
-                    and is_rationale_safe(f"تخصص {spec_candidate}")
-                ):
-                    spec_candidate = "طبيب عام / طب الأسرة"
-
-                questions = list(verified_output.clarifying_questions)[:2]
-                rationale_candidate = verified_output.rationale_ar
-                if final_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
-                    spec_candidate = EMERGENCY_SPECIALTY_LOCK_AR
-                    questions = []
-                    if "123" not in rationale_candidate and "طوارئ" not in rationale_candidate:
-                        rationale_candidate = (
-                            "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
-                            "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123)."
-                        )
-
-                safe_rationale = sanitize_rationale_ar(rationale_candidate, spec_candidate)
+            )
+            if verified_output.out_of_scope and not has_emergency_signal:
                 return (
-                    final_category,
-                    spec_candidate,
-                    final_urgency,
-                    resolved_citations,
-                    questions,
-                    safe_rationale,
+                    SymptomCategory.UNKNOWN,
+                    OUT_OF_SCOPE_SPECIALTY_AR,
+                    UrgencyLevel(max(rule_floor, int(verified_output.verified_urgency))),
+                    [],
+                    list(verified_output.clarifying_questions)[:1],
+                    verified_output.rationale_ar,
                 )
 
-            # MedGemma succeeded but both Gemini & SovereignEG verifiers failed:
-            # Never expose raw English MedGemma text; use deterministic Arabic with MedGemma urgency floor.
-            med_red_flag_floor = (
+            red_flag_floor = (
                 int(UrgencyLevel.EMERGENCY_ESCALATION)
-                if medgemma_analysis.red_flag_suspected
+                if (
+                    bool(getattr(gemma_analysis, "red_flag_suspected", False))
+                    or verified_output.red_flag_suspected
+                )
                 else 1
             )
-            safe_urgency = UrgencyLevel(
+            final_urgency = UrgencyLevel(
                 max(
                     rule_floor,
-                    int(medgemma_analysis.assessed_urgency),
-                    med_red_flag_floor,
-                    int(det_urgency),
+                    int(gemma_analysis.assessed_urgency),
+                    int(verified_output.verified_urgency),
+                    red_flag_floor,
                 )
             )
-            safe_category = (
-                det_category
-                if det_category != SymptomCategory.UNKNOWN
-                else medgemma_analysis.symptom_category
-            )
-            if safe_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
-                return (
-                    safe_category,
-                    EMERGENCY_SPECIALTY_LOCK_AR,
-                    safe_urgency,
-                    available_citations,
-                    [],
-                    "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
-                    "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123).",
-                )
+            final_category = verified_output.symptom_category
+            if final_category == SymptomCategory.UNKNOWN:
+                if gemma_analysis.symptom_category != SymptomCategory.UNKNOWN:
+                    final_category = gemma_analysis.symptom_category
+                elif det_category != SymptomCategory.UNKNOWN:
+                    final_category = det_category
 
-            if clarification_count == 0 and det_questions:
-                fallback_rationale = (
-                    "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، "
-                    f"محتاج أطمن منك على نقطة بسيطة الأول: {det_questions[0]}"
-                )
-            else:
-                fallback_rationale = (
-                    f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
-                    "عشان الطبيب يفحصك ويطمن عليك بدقة."
-                )
-            safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
-            return (
-                safe_category,
-                det_specialty,
-                safe_urgency,
+            resolved_citations = _resolve_output_citations(
+                list(verified_output.selected_doc_ids),
                 available_citations,
-                det_questions,
+            )
+            spec_candidate = (verified_output.recommended_specialty_ar or "").strip()
+            if not (
+                spec_candidate
+                and len(spec_candidate) >= 2
+                and is_rationale_safe(f"تخصص {spec_candidate}")
+            ):
+                spec_candidate = "طبيب عام / طب الأسرة"
+
+            questions = list(verified_output.clarifying_questions)[:1]
+            rationale_candidate = verified_output.rationale_ar
+            if final_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+                spec_candidate = resolve_emergency_specialty_ar(
+                    symptom_category=final_category,
+                    red_flags_detected=state.get("red_flags_detected"),
+                    user_input=scrubbed_input or current_turn,
+                )
+                questions = []
+                if "123" not in rationale_candidate and "طوارئ" not in rationale_candidate:
+                    rationale_candidate = (
+                        "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
+                        "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123)."
+                    )
+
+            safe_rationale = sanitize_rationale_ar(rationale_candidate, spec_candidate)
+            return (
+                final_category,
+                spec_candidate,
+                final_urgency,
+                resolved_citations,
+                questions,
                 safe_rationale,
             )
 
-    # Tier 2: Gemini-Only / SovereignEG single-call structured assessment (MedGemma unconfigured/unavailable)
+        # Gemma Stage 1 succeeded, but Stage 2 Verifier failed or was unavailable:
+        if (
+            bool(getattr(gemma_analysis, "out_of_scope", False))
+            and rule_floor < int(UrgencyLevel.EMERGENCY_ESCALATION)
+            and not bool(getattr(gemma_analysis, "red_flag_suspected", False))
+            and int(gemma_analysis.assessed_urgency) < int(UrgencyLevel.EMERGENCY_ESCALATION)
+        ):
+            asked_keys = {
+                normalize_arabic(q).rstrip("?؟.،! \t\r\n").strip().lower()
+                for q in previously_asked
+                if isinstance(q, str) and normalize_arabic(q).rstrip("?؟.،! \t\r\n").strip()
+            }
+            oos_key = (
+                normalize_arabic(OUT_OF_SCOPE_QUESTION_AR)
+                .rstrip("?؟.،! \t\r\n")
+                .strip()
+                .lower()
+            )
+            oos_questions = [OUT_OF_SCOPE_QUESTION_AR] if oos_key not in asked_keys else []
+            return (
+                SymptomCategory.UNKNOWN,
+                OUT_OF_SCOPE_SPECIALTY_AR,
+                UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+                [],
+                oos_questions,
+                OUT_OF_SCOPE_RATIONALE_AR,
+            )
+
+        # Never expose raw internal clinical_reasoning_notes; use deterministic Arabic with Gemma urgency floor.
+        gemma_red_flag_floor = (
+            int(UrgencyLevel.EMERGENCY_ESCALATION)
+            if bool(getattr(gemma_analysis, "red_flag_suspected", False))
+            else 1
+        )
+        det_urgency_floor = (
+            int(det_urgency)
+            if (
+                det_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+                or det_category != SymptomCategory.UNKNOWN
+                or gemma_analysis.symptom_category == SymptomCategory.UNKNOWN
+            )
+            else 1
+        )
+        safe_urgency = UrgencyLevel(
+            max(
+                rule_floor,
+                int(gemma_analysis.assessed_urgency),
+                gemma_red_flag_floor,
+                det_urgency_floor,
+            )
+        )
+        safe_category = (
+            det_category
+            if det_category != SymptomCategory.UNKNOWN
+            else gemma_analysis.symptom_category
+        )
+        if safe_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+            return (
+                safe_category,
+                resolve_emergency_specialty_ar(
+                    symptom_category=safe_category,
+                    red_flags_detected=state.get("red_flags_detected"),
+                    user_input=scrubbed_input or current_turn,
+                ),
+                safe_urgency,
+                available_citations,
+                [],
+                "الأعراض المذكورة تستدعي تقييماً طبياً عاجلاً، يرجى التوجه فوراً "
+                "لأقرب مستشفى طوارئ أو الاتصال بالإسعاف (123).",
+            )
+
+        if clarification_count == 0 and det_questions:
+            fallback_rationale = (
+                "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، "
+                f"محتاج أطمن منك على نقطة بسيطة الأول: {det_questions[0]}"
+            )
+        else:
+            fallback_rationale = (
+                f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
+                "عشان الطبيب يفحصك ويطمن عليك بدقة."
+            )
+        safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
+        return (
+            safe_category,
+            det_specialty,
+            safe_urgency,
+            available_citations,
+            det_questions,
+            safe_rationale,
+        )
+
+    # Tier 2: Gemini-Only / SovereignEG single-call structured assessment (Gemma reasoner unconfigured/unavailable)
     citations_summary = [
         {"doc_id": c.doc_id, "source": c.source, "title": c.title, "snippet": c.snippet}
         for c in available_citations
@@ -1120,17 +1219,23 @@ def assess_with_agent_tools(
             for q in combined.clarifying_questions
             if q and q.strip() and q.strip() not in asked_set
         ][:3]
+        combined_specialty = combined.recommended_specialty_ar
         if final_urg == UrgencyLevel.EMERGENCY_ESCALATION:
             filtered_qs = []
+            combined_specialty = resolve_emergency_specialty_ar(
+                symptom_category=combined.symptom_category,
+                red_flags_detected=state.get("red_flags_detected"),
+                user_input=scrubbed_input or current_turn,
+            )
         safe_rationale = sanitize_rationale_ar(
-            combined.rationale_ar, combined.recommended_specialty_ar
+            combined.rationale_ar, combined_specialty
         )
         resolved_citations = _resolve_output_citations(
             list(combined.selected_doc_ids), available_citations
         )
         return (
             combined.symptom_category,
-            combined.recommended_specialty_ar,
+            combined_specialty,
             final_urg,
             resolved_citations,
             filtered_qs,

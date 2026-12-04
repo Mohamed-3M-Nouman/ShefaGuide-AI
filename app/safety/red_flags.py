@@ -4,11 +4,14 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
 from app.schemas.triage import SymptomCategory, UrgencyLevel
+
+EMERGENCY_SPECIALTY_LOCK_AR: str = "طوارئ المستشفى والعناية المركزة فوراً"
 
 # Arabic normalization table for resilient matching across hamzas, alef variants, teh marbuta, and digits
 _ALEF_VARIANTS = re.compile(r"[إأآٱ]")
@@ -107,6 +110,8 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
             r"(?:بعرق|بتعرق|بيعرق|بتتعرق|عرق\s+(?:ساقع|بارد)|فجاه|مسمع|الفك|الايد\s+الشمال|كرشه\s+نفس|مش\s+قادره?\s+(?:اتحمله|يتحمله|تتحمله|اخد\s+نفس|اتنفس))|"
             rf"(?:وجع|الم|ضغط)\s+(?:جامد|شديد|رهيب|حاد|فجاه)\s+(?:في\s+|ب)(?:الصدر|صدري|صدره|صدرها){_NO_NEG_CONNECTOR}"
             r"(?:مسمع|دراع|كتف|فك|بعرق|بتعرق|عرق\s+(?:ساقع|بارد)|كرشه\s+نفس|مش\s+قادره?)|"
+            rf"(?:وجع|الم|ضغط)\s+(?:في\s+|ب)?(?:الصدر|صدر(?:ي|ه|ها)?){_NO_NEG_CONNECTOR}"
+            r"(?:مسمع\s+في\s+(?:الكتف|كتف(?:ي|ه|ها)?|الدراع|دراع(?:ي|ه|ها)?|الفك|فك(?:ي|ه|ها)?)|عرق\s+(?:ساقع|بارد))|"
             rf"كرشه\s+نفس{_NO_NEG_CONNECTOR}"
             r"(?:صدري\s+بيوجعني|صدره\s+بيوجعه|صدرها\s+بيوجعها|(?:الم|وجع|ضغط)\s+(?:شديد|جامد|رهيب|حاد|فجاه)?\s*(?:في\s+|ب)(?:الصدر|صدري|صدره|صدرها)|عرق\s+(?:ساقع|بارد)|بعرق|بتعرق))"
         ),
@@ -226,7 +231,7 @@ CORE_RED_FLAG_RULES: tuple[RedFlagRule, ...] = (
         pattern=_compile_norm(
             r"(النور\s+قطع\s+في\s+(?:عيني|عينه)(?:\s+اليمين|\s+الشمال)?\s+فجاه|(?:عيني|عينه)\s+ضلمت\s+فجاه|"
             r"ستاره\s+سوده\s+نازله\s+(?:علي\s+عيني|مغطيه\s+النظر)|"
-            r"(?:فقدت|فجدت)\s+بصري\s+.*?(?:فجاه|مش\s+شايف\s+بيها\s+خالص))"
+            r"(?:فقدت|فجدت)\s+(?:بصري|البصر|نظري|النظر)\s+.*?(?:فجاه|مش\s+شايف\s+بيها\s+خالص))"
         ),
         recommended_specialty_ar="طوارئ طب وجراحة العيون فوراً",
         linked_doc_ids=("NHS-NEURO-003", "NHS-NEURO-019"),
@@ -524,7 +529,6 @@ def evaluate_red_flags(text: str) -> RedFlagEvaluation:
     negated_flags: list[str] = []
     negated_spans: list[tuple[int, int]] = []
     primary_category = SymptomCategory.UNKNOWN
-    recommended_specialty_ar = "قسم الطوارئ والحالات الحرجة"
     linked_doc_ids: list[str] = []
 
     for rule in RED_FLAG_RULES:
@@ -544,12 +548,18 @@ def evaluate_red_flags(text: str) -> RedFlagEvaluation:
                     matched_phrases_ar.append(rule.canonical_name_ar)
                 if primary_category == SymptomCategory.UNKNOWN:
                     primary_category = rule.category
-                    recommended_specialty_ar = rule.recommended_specialty_ar
                 for doc_id in rule.linked_doc_ids:
                     if doc_id not in linked_doc_ids:
                         linked_doc_ids.append(doc_id)
 
     if matched_rules:
+        resolved_specialty = resolve_emergency_specialty_ar(
+            symptom_category=primary_category,
+            red_flags_detected=matched_phrases_ar,
+            user_input=text,
+            normalized_text=norm_text,
+            matched_rules=matched_rules,
+        )
         return RedFlagEvaluation(
             urgency_level=UrgencyLevel.EMERGENCY_ESCALATION,
             escalation_triggered=True,
@@ -557,7 +567,7 @@ def evaluate_red_flags(text: str) -> RedFlagEvaluation:
             matched_phrases_ar=matched_phrases_ar,
             negated_red_flags=negated_flags,
             primary_category=primary_category,
-            recommended_specialty_ar=recommended_specialty_ar,
+            recommended_specialty_ar=resolved_specialty,
             linked_doc_ids=linked_doc_ids,
         )
 
@@ -571,6 +581,210 @@ def evaluate_red_flags(text: str) -> RedFlagEvaluation:
         recommended_specialty_ar="قسم الطوارئ والحالات الحرجة",
         linked_doc_ids=[],
     )
+
+
+_EMERGENCY_DEPARTMENTS: dict[str, tuple[str, bool]] = {
+    "cardiopulmonary": ("قسم القلب والصدر", True),
+    "ophthalmology": ("قسم العيون والرمد", False),
+    "neurology": ("قسم المخ والأعصاب والسكتة الدماغية", True),
+    "gi": ("قسم الجهاز الهضمي والمناظير والجراحة العامة", False),
+    "spine": ("قسم جراحة المخ والأعصاب والعمود الفقري", False),
+    "orthopedics": ("قسم جراحة العظام والكسور", False),
+    "allergy_derm": ("قسم الباطنة والحساسية والجلدية", False),
+    "fever_systemic": ("قسم الباطنة والحميات", False),
+}
+
+_OPHTH_KEYWORDS: tuple[str, ...] = (
+    "عين",
+    "بصر",
+    "رويه",
+    "نظر",
+    "زغلل",
+    "عمي",
+    "ستاره",
+    "هالات",
+    "رمد",
+)
+_SPINE_KEYWORDS: tuple[str, ...] = (
+    "عمود فقري",
+    "ضهر",
+    "ظهر",
+    "رقب",
+    "مقعده",
+    "سقوط القدم",
+    "مشط رجل",
+    "عرق النسا",
+    "انشل",
+    "شلل",
+    "تنميل في الرجلين",
+    "البول بيفلت",
+    "فخدين",
+)
+_ALLERGY_DERM_KEYWORDS: tuple[str, ...] = (
+    "حساسيه",
+    "تورم",
+    "انتفخ",
+    "طفح",
+    "جلد",
+    "فقاقيع",
+    "بيتسلخ",
+    "بيتقشر",
+    "زوري قفل",
+    "حلقي بيضيق",
+    "اختناق تحسسي",
+    "ارتكاريا",
+)
+_RHEUM_KEYWORDS: tuple[str, ...] = (
+    "روماتيزم",
+    "مفاصل",
+    "مفصل",
+    "ذئبه",
+    "التهاب مفاصل",
+)
+_GI_BLEED_KEYWORDS: tuple[str, ...] = (
+    "قيء",
+    "ترجيع",
+    "استفراغ",
+    "براز",
+    "اسهال",
+    "شرجي",
+    "معده",
+    "دموي",
+)
+_ORTHO_TRAUMA_KEYWORDS: tuple[str, ...] = (
+    "عظمه",
+    "كسر",
+    "اتكسرت",
+    "رجل",
+    "دراع",
+    "طرف",
+    "حوض",
+)
+
+
+def _coerce_symptom_category(
+    symptom_category: SymptomCategory | str | None,
+) -> SymptomCategory:
+    """Convert an optional category enum or string into `SymptomCategory`."""
+    if isinstance(symptom_category, SymptomCategory):
+        return symptom_category
+    if isinstance(symptom_category, str):
+        cleaned = symptom_category.strip().lower()
+        for member in SymptomCategory:
+            if cleaned in (member.value.lower(), member.name.lower()):
+                return member
+    return SymptomCategory.UNKNOWN
+
+
+def _department_for_rule_id(rule_id: str, combined_norm: str) -> str | None:
+    """Map a deterministic red-flag rule ID to its canonical emergency department key."""
+    rid = rule_id.upper()
+    if rid.startswith(("RF-CARDIO-", "EG-CARDIO-")) or rid == "RF-EMERG-GENERAL-01":
+        return "cardiopulmonary"
+    if rid in {"RF-NEURO-04", "RF-NEURO-05", "EG-NEURO-003", "EG-NEURO-004"}:
+        return "ophthalmology"
+    if rid.startswith(("RF-NEURO-", "EG-NEURO-")) or rid == "RF-EMERG-NEURO-01":
+        return "neurology"
+    if rid.startswith(("RF-GI-", "EG-GI-")):
+        return "gi"
+    if rid in {"RF-MSK-01", "RF-MSK-02", "EG-MSK-001", "EG-MSK-002"}:
+        return "spine"
+    if rid.startswith(("RF-MSK-", "EG-MSK-")):
+        return "orthopedics"
+    if rid in {"RF-SYS-01", "RF-SYS-04", "EG-SYS-002", "EG-SYS-004"}:
+        return "allergy_derm"
+    if rid.startswith(("RF-SYS-", "EG-SYS-")):
+        return "fever_systemic"
+    if rid == "RF-EMERG-BLEED-01":
+        if any(kw in combined_norm for kw in _GI_BLEED_KEYWORDS):
+            return "gi"
+        if any(kw in combined_norm for kw in _ORTHO_TRAUMA_KEYWORDS):
+            return "orthopedics"
+    return None
+
+
+def _department_for_category(category: SymptomCategory, combined_norm: str) -> str | None:
+    """Map a clinical symptom category and normalized text to its emergency department key."""
+    if category == SymptomCategory.CARDIOPULMONARY:
+        return "cardiopulmonary"
+    if category == SymptomCategory.NEUROLOGICAL_ENT_OPHTH:
+        if any(kw in combined_norm for kw in _OPHTH_KEYWORDS):
+            return "ophthalmology"
+        return "neurology"
+    if category == SymptomCategory.GASTROINTESTINAL:
+        return "gi"
+    if category == SymptomCategory.MUSCULOSKELETAL:
+        if any(kw in combined_norm for kw in _SPINE_KEYWORDS):
+            return "spine"
+        return "orthopedics"
+    if category == SymptomCategory.SYSTEMIC_FEVER_DERM:
+        if any(kw in combined_norm for kw in _ALLERGY_DERM_KEYWORDS):
+            return "allergy_derm"
+        return "fever_systemic"
+    return None
+
+
+def resolve_emergency_specialty_ar(
+    symptom_category: SymptomCategory | str | None = None,
+    red_flags_detected: Sequence[str] | None = None,
+    user_input: str | None = None,
+    *,
+    normalized_text: str | None = None,
+    matched_rules: Sequence[str] | None = None,
+    fallback_specialty: str | None = None,
+) -> str:
+    """Resolve a concise, department-scoped Arabic Level 4 emergency referral string."""
+    norm_chunks: list[str] = []
+    if normalized_text:
+        norm_chunks.append(normalize_arabic(normalized_text))
+    if user_input:
+        norm_chunks.append(normalize_arabic(user_input))
+    if red_flags_detected:
+        norm_chunks.append(normalize_arabic(" ".join(str(x) for x in red_flags_detected if x)))
+    combined_norm = " ".join(chunk for chunk in norm_chunks if chunk).strip()
+
+    rule_ids: Sequence[str]
+    if matched_rules is not None:
+        rule_ids = matched_rules
+    elif user_input and user_input.strip():
+        rule_ids = evaluate_red_flags(user_input).matched_rules
+    elif normalized_text and normalized_text.strip():
+        rule_ids = evaluate_red_flags(normalized_text).matched_rules
+    else:
+        rule_ids = ()
+
+    dept_keys: list[str] = []
+    for rid in rule_ids:
+        dept = _department_for_rule_id(str(rid), combined_norm)
+        if dept and dept not in dept_keys:
+            dept_keys.append(dept)
+
+    category = _coerce_symptom_category(symptom_category)
+    if not dept_keys:
+        cat_dept = _department_for_category(category, combined_norm)
+        if cat_dept:
+            dept_keys.append(cat_dept)
+
+    dept_keys = dept_keys[:2]
+    if not dept_keys:
+        clean_fallback = (fallback_specialty or "").strip()
+        return clean_fallback or EMERGENCY_SPECIALTY_LOCK_AR
+
+    is_critical_icu = any(_EMERGENCY_DEPARTMENTS[k][1] for k in dept_keys)
+    prefix = (
+        EMERGENCY_SPECIALTY_LOCK_AR
+        if is_critical_icu
+        else "طوارئ المستشفى فوراً"
+    )
+
+    labels: list[str] = []
+    for key in dept_keys:
+        label = _EMERGENCY_DEPARTMENTS[key][0]
+        if key == "fever_systemic" and any(kw in combined_norm for kw in _RHEUM_KEYWORDS):
+            label = f"{label} والروماتيزم"
+        labels.append(label)
+
+    return f"{prefix} ({' و'.join(labels)})"
 
 
 def check_red_flags(text: str) -> UrgencyLevel | None:

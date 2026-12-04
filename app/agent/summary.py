@@ -525,11 +525,11 @@ def _build_deterministic_summary(
                     str(
                         profile.get("recommended_specialty")
                         or hints.get("recommended_specialty")
-                        or "طوارئ المستشفى والعناية المركزة فوراً"
+                        or rf_eval.recommended_specialty_ar
                     )
                 )
             )
-            or "طوارئ المستشفى والعناية المركزة فوراً"
+            or rf_eval.recommended_specialty_ar
         )
     else:
         specialty = (

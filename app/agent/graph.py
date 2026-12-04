@@ -11,7 +11,7 @@ import re
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 from langgraph.graph import END, START, StateGraph
 
@@ -31,6 +31,7 @@ from app.agent.tools import (
     is_casual_greeting_or_chitchat,
     sanitize_rationale_ar,
 )
+from app.agent.verifier import OUT_OF_SCOPE_SPECIALTY_AR
 from app.core.config import configure_langsmith_tracing, settings
 from app.safety.pii_scrubber import (
     ARABIC_NAME_INTRO_PATTERN,
@@ -43,9 +44,11 @@ from app.safety.pii_scrubber import (
 )
 from app.safety.red_flags import (
     _NEGATION_PREFIX,
+    EMERGENCY_SPECIALTY_LOCK_AR,
     apply_supremacy_rule,
     evaluate_red_flags,
     normalize_arabic,
+    resolve_emergency_specialty_ar,
 )
 from app.safety.validator import ValidationResult, validate_user_input
 from app.schemas.triage import (
@@ -67,11 +70,7 @@ PROJECT_ROOT: Path = Path(__file__).resolve().parent.parent.parent
 SLANG_JSON_PATH: Path = PROJECT_ROOT / "data" / "egyptian_medical_slang.json"
 CORPUS_CHUNKS_PATH: Path = PROJECT_ROOT / "data" / "corpus" / "medical_guidelines_chunks.json"
 
-EMERGENCY_SPECIALTY_AR: str = (
-    "طوارئ المستشفى والعناية المركزة فوراً (قسم القلب والصدر والمخ والأعصاب والسكتة الدماغية "
-    "والعيون والرمد والجهاز الهضمي والمناظير والجراحة العامة وجراحة المخ والأعصاب والعمود الفقري "
-    "وجراحة العظام والكسور والروماتيزم والباطنة والحميات والحساسية والجلدية)"
-)
+EMERGENCY_SPECIALTY_AR: str = EMERGENCY_SPECIALTY_LOCK_AR
 
 REJECTION_SPECIALTY_AR: str = "طبيب مختص (أمراض صدرية / عظام وروماتيزم / أطفال وجهاز هضمي / مخ وأعصاب وأنف وأذن / جلدية وحساسية / عيون / باطنة)"
 
@@ -598,11 +597,17 @@ def mandatory_escalation_node(state: TriageState) -> TriageState:
         UrgencyLevel.EMERGENCY_ESCALATION,
     )
     primary_category = state.get("primary_category", SymptomCategory.CARDIOPULMONARY)
+    specialty = resolve_emergency_specialty_ar(
+        symptom_category=primary_category,
+        red_flags_detected=red_flags,
+        user_input=state.get("scrubbed_input") or state.get("raw_input"),
+        normalized_text=state.get("normalized_input"),
+    )
 
     response = TriageResponse(
         session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
-        recommended_specialty=EMERGENCY_SPECIALTY_AR,
+        recommended_specialty=specialty,
         symptom_category=primary_category,
         rationale_ar=rationale_ar,
         clarifying_questions=[],
@@ -614,7 +619,7 @@ def mandatory_escalation_node(state: TriageState) -> TriageState:
 
     return {
         "final_urgency": final_urgency,
-        "recommended_specialty": EMERGENCY_SPECIALTY_AR,
+        "recommended_specialty": specialty,
         "rationale_ar": rationale_ar,
         "clarifying_questions": [],
         "retrieved_citations": citations,
@@ -850,41 +855,52 @@ def _invoke_with_supported_kwargs(
     return fn(*positional_args, **call_kwargs)
 
 
-def _invoke_dual_llm_pipeline(
-    state: TriageState,
-) -> (
-    tuple[
-        SymptomCategory,
-        str,
-        UrgencyLevel,
-        list[SourceCitation],
-        list[str],
-        str,
-        dict[str, Any],
-        dict[str, Any],
-    ]
-    | None
-):
-    """Integration point for Person 2 (MedGemma -> Gemini Verifier) when available."""
+_DualLLMTuple = tuple[
+    SymptomCategory,
+    str,
+    UrgencyLevel,
+    list[SourceCitation],
+    list[str],
+    str,
+    dict[str, Any],
+    dict[str, Any],
+]
+
+
+class _DualLLMInvocationResult(NamedTuple):
+    """Structured outcome of Stage 1 + Stage 2 dual-LLM invocation."""
+
+    dual_tuple: _DualLLMTuple | None
+    gr_out: Any | None
+    gr_dict: dict[str, Any] | None
+
+
+def _invoke_dual_llm_pipeline(state: TriageState) -> _DualLLMInvocationResult:
+    """Execute Stage 1 (Gemma 3 12B Reasoner) -> Stage 2 (Gemini Verifier) when available."""
     try:
-        mg_mod = importlib.import_module("app.agent.medgemma")
+        gr_mod = importlib.import_module("app.agent.gemma_reasoner")
         vf_mod = importlib.import_module("app.agent.verifier")
     except ImportError:
-        return None
+        return _DualLLMInvocationResult(None, None, None)
 
-    mg_fn = (
-        getattr(mg_mod, "run_medgemma_analysis", None)
-        or getattr(mg_mod, "analyze_with_medgemma", None)
-        or getattr(mg_mod, "run_medgemma", None)
+    gr_fn = (
+        getattr(gr_mod, "run_gemma_triage_analysis", None)
+        or getattr(gr_mod, "run_gemma_analysis", None)
     )
     vf_fn = (
         getattr(vf_mod, "run_gemini_verification", None)
         or getattr(vf_mod, "verify_with_gemini", None)
         or getattr(vf_mod, "run_verifier", None)
     )
-    if not callable(mg_fn) or not callable(vf_fn):
-        return None
+    if not callable(gr_fn) or not callable(vf_fn):
+        return _DualLLMInvocationResult(None, None, None)
 
+    has_live_fn = getattr(gr_mod, "has_live_gemma_reasoner_config", None)
+    if callable(has_live_fn) and not has_live_fn():
+        return _DualLLMInvocationResult(None, None, None)
+
+    gr_out: Any | None = None
+    gr_dict: dict[str, Any] | None = None
     try:
         scrubbed_input = str(state.get("scrubbed_input", "") or "")
         normalized_input = str(state.get("normalized_input", "") or "")
@@ -898,8 +914,8 @@ def _invoke_dual_llm_pipeline(
         clarification_count = int(state.get("clarification_count", 0) or 0)
         previously_asked = list(state.get("previously_asked_questions", []) or [])
 
-        mg_out = _invoke_with_supported_kwargs(
-            mg_fn,
+        gr_out = _invoke_with_supported_kwargs(
+            gr_fn,
             candidate_kwargs={
                 "scrubbed_input": scrubbed_input,
                 "normalized_input": normalized_input,
@@ -915,36 +931,106 @@ def _invoke_dual_llm_pipeline(
                 "citations": retrieved_citations,
             },
         )
-        if mg_out is None:
-            return None
+        if gr_out is None:
+            return _DualLLMInvocationResult(None, None, None)
+
+        gr_dict = _as_dict(gr_out) or None
+
+        vf_candidate_kwargs: dict[str, Any] = {
+            "scrubbed_input": scrubbed_input,
+            "gemma_analysis": gr_out,
+            "retrieved_citations": retrieved_citations,
+            "matched_slang_terms": matched_slang_terms,
+            "patient_profile": patient_profile,
+            "chat_history": chat_history,
+            "conversation_context": conversation_context,
+            "clarification_count": clarification_count,
+            "previously_asked_questions": previously_asked,
+        }
+        try:
+            vf_params = inspect.signature(vf_fn).parameters
+        except (TypeError, ValueError):
+            vf_params = {}
+        if "invoke_fn" in vf_params:
+            from app.agent.tools import _invoke_verifier_via_tools
+
+            vf_candidate_kwargs["invoke_fn"] = _invoke_verifier_via_tools
 
         vf_out = _invoke_with_supported_kwargs(
             vf_fn,
-            candidate_kwargs={
-                "scrubbed_input": scrubbed_input,
-                "medgemma_analysis": mg_out,
-                "retrieved_citations": retrieved_citations,
-                "matched_slang_terms": matched_slang_terms,
-                "patient_profile": patient_profile,
-                "chat_history": chat_history,
-                "conversation_context": conversation_context,
-                "clarification_count": clarification_count,
-                "previously_asked_questions": previously_asked,
-            },
+            candidate_kwargs=vf_candidate_kwargs,
             alias_kwargs={
-                "medgemma_output": mg_out,
+                "gemma_output": gr_out,
                 "citations": retrieved_citations,
             },
         )
         if vf_out is None:
-            return None
+            return _DualLLMInvocationResult(None, gr_out, gr_dict)
 
-        mg_dict = _as_dict(mg_out)
         vf_dict = _as_dict(vf_out)
         if not vf_dict:
-            return None
+            return _DualLLMInvocationResult(None, gr_out, gr_dict)
 
-        cat_raw = vf_dict.get("symptom_category") or mg_dict.get("symptom_category")
+        gr_safe_dict = gr_dict or {}
+        rule_urgency = _parse_urgency_level(
+            state.get("rule_urgency"), UrgencyLevel.ROUTINE_SPECIALIST
+        )
+        red_flag_suspected = bool(
+            vf_dict.get("red_flag_suspected") or gr_safe_dict.get("red_flag_suspected")
+        )
+        vf_urg_pre = _parse_urgency_level(
+            vf_dict.get("verified_urgency"), UrgencyLevel.ROUTINE_SPECIALIST
+        )
+        gr_urg_pre = _parse_urgency_level(
+            gr_safe_dict.get("assessed_urgency"), UrgencyLevel.ROUTINE_SPECIALIST
+        )
+        has_emergency_signal = (
+            rule_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+            or red_flag_suspected
+            or vf_urg_pre == UrgencyLevel.EMERGENCY_ESCALATION
+            or (
+                not bool(gr_safe_dict.get("out_of_scope"))
+                and gr_urg_pre == UrgencyLevel.EMERGENCY_ESCALATION
+            )
+        )
+        is_out_of_scope = bool(vf_dict.get("out_of_scope")) and not has_emergency_signal
+        oos_specialty_ar = str(
+            getattr(vf_mod, "OUT_OF_SCOPE_SPECIALTY_AR", OUT_OF_SCOPE_SPECIALTY_AR)
+        )
+
+        if is_out_of_scope:
+            cat = SymptomCategory.UNKNOWN
+            urg = UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
+            spec = oos_specialty_ar
+            raw_rat = str(vf_dict.get("rationale_ar") or "").strip()
+            safe_rat = sanitize_rationale_ar(raw_rat, spec)
+
+            seen_norm_qs = {
+                normalize_arabic(q).rstrip("?؟.،! \t\r\n").strip().lower()
+                for q in previously_asked
+                if str(q).strip()
+            }
+            raw_qs = vf_dict.get("clarifying_questions") or []
+            qs: list[str] = []
+            if isinstance(raw_qs, (list, tuple)):
+                for item in raw_qs:
+                    q_text = str(item).strip()
+                    if not q_text:
+                        continue
+                    q_norm = normalize_arabic(q_text).rstrip("?؟.،! \t\r\n").strip().lower()
+                    if not q_norm or q_norm in seen_norm_qs:
+                        continue
+                    seen_norm_qs.add(q_norm)
+                    qs.append(q_text)
+                    break
+            resolved_citations: list[SourceCitation] = []
+            return _DualLLMInvocationResult(
+                (cat, spec, urg, resolved_citations, qs, safe_rat, gr_safe_dict, vf_dict),
+                gr_out,
+                gr_dict,
+            )
+
+        cat_raw = vf_dict.get("symptom_category") or gr_safe_dict.get("symptom_category")
         if isinstance(cat_raw, SymptomCategory):
             cat = cat_raw
         else:
@@ -963,17 +1049,14 @@ def _invoke_dual_llm_pipeline(
             else vf_dict.get("urgency_level")
         )
         vf_urg = _parse_urgency_level(vf_urg_raw, UrgencyLevel.ROUTINE_SPECIALIST)
-        mg_urg_raw = (
-            mg_dict.get("assessed_urgency")
-            if mg_dict.get("assessed_urgency") is not None
-            else mg_dict.get("urgency_level")
+        gr_urg_raw = (
+            gr_safe_dict.get("assessed_urgency")
+            if gr_safe_dict.get("assessed_urgency") is not None
+            else gr_safe_dict.get("urgency_level")
         )
-        mg_urg = _parse_urgency_level(mg_urg_raw, UrgencyLevel.ROUTINE_SPECIALIST)
-        red_flag_suspected = bool(
-            vf_dict.get("red_flag_suspected") or mg_dict.get("red_flag_suspected")
-        )
+        gr_urg = _parse_urgency_level(gr_urg_raw, UrgencyLevel.ROUTINE_SPECIALIST)
         urg = max(
-            mg_urg,
+            gr_urg,
             vf_urg,
             UrgencyLevel.EMERGENCY_4 if red_flag_suspected else UrgencyLevel.ROUTINE_1,
         )
@@ -982,7 +1065,7 @@ def _invoke_dual_llm_pipeline(
             str(
                 vf_dict.get("recommended_specialty_ar")
                 or vf_dict.get("recommended_specialty")
-                or mg_dict.get("recommended_specialty_ar")
+                or gr_safe_dict.get("recommended_specialty_ar")
                 or "باطنة عامة"
             ).strip()
             or "باطنة عامة"
@@ -992,7 +1075,7 @@ def _invoke_dual_llm_pipeline(
         safe_rat = sanitize_rationale_ar(raw_rat, spec)
 
         if urg == UrgencyLevel.EMERGENCY_4:
-            qs: list[str] = []
+            qs = []
         else:
             seen_norm_qs = {
                 normalize_arabic(q).strip() for q in previously_asked if str(q).strip()
@@ -1014,7 +1097,7 @@ def _invoke_dual_llm_pipeline(
 
         citations_by_id = {c.doc_id: c for c in retrieved_citations}
         raw_selected_ids = (
-            vf_dict.get("selected_doc_ids") or mg_dict.get("rag_supporting_doc_ids") or []
+            vf_dict.get("selected_doc_ids") or gr_safe_dict.get("rag_supporting_doc_ids") or []
         )
         selected_citations: list[SourceCitation] = []
         seen_selected_ids: set[str] = set()
@@ -1026,14 +1109,18 @@ def _invoke_dual_llm_pipeline(
                     seen_selected_ids.add(did)
         resolved_citations = selected_citations if selected_citations else retrieved_citations
 
-        return cat, spec, urg, resolved_citations, qs, safe_rat, mg_dict, vf_dict
+        return _DualLLMInvocationResult(
+            (cat, spec, urg, resolved_citations, qs, safe_rat, gr_safe_dict, vf_dict),
+            gr_out,
+            gr_dict,
+        )
     except Exception as exc:
         logger.warning(
             "Dual-LLM hook fallback triggered (%s): %s",
             type(exc).__name__,
             scrub_pii(str(exc)),
         )
-        return None
+        return _DualLLMInvocationResult(None, gr_out, gr_dict)
 
 
 def clinical_assessment_node(state: TriageState) -> TriageState:
@@ -1041,54 +1128,87 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
     session_id = state.get("session_id", "fallback-session")
     rule_urgency = state.get("rule_urgency", UrgencyLevel.ROUTINE_SPECIALIST)
 
-    dual_res = (
-        _invoke_dual_llm_pipeline(state)
-        if _clinical_assessor_hook is _default_clinical_assessor
-        else None
-    )
-    medgemma_assessment: dict[str, Any] | None = None
+    gemma_assessment: dict[str, Any] | None = None
     verified_output: dict[str, Any] | None = None
-    if dual_res is not None:
-        (
-            category,
-            specialty,
-            llm_urgency,
-            route_citations,
-            questions,
-            custom_rationale,
-            medgemma_assessment,
-            verified_output,
-        ) = dual_res
-    else:
+
+    if _clinical_assessor_hook is not _default_clinical_assessor:
         category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
             _clinical_assessor_hook(state)
         )
+    elif _injected_agent_llm is not None:
+        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
+            _default_clinical_assessor(state)
+        )
+    else:
+        dual_tuple, gr_out, gr_dict = _invoke_dual_llm_pipeline(state)
+        if dual_tuple is not None:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+                gemma_assessment,
+                verified_output,
+            ) = dual_tuple
+        else:
+            if gr_dict is not None:
+                gemma_assessment = gr_dict
+            from app.agent.tools import assess_with_agent_tools
+
+            category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
+                assess_with_agent_tools(
+                    state,
+                    llm=None,
+                    skip_gemma=True,
+                    precomputed_gemma_analysis=gr_out,
+                )
+            )
 
     # Enforce Supremacy Rule: deterministic rule urgency can never be downgraded by LLM urgency
     final_urgency = apply_supremacy_rule(rule_urgency, llm_urgency)
+    escalation_triggered = final_urgency == UrgencyLevel.EMERGENCY_ESCALATION
 
-    # Merge retrieved citations with route citations, guaranteeing at least 1 valid citation
-    retrieved_citations = list(state.get("retrieved_citations", []))
-    seen_doc_ids = {c.doc_id for c in retrieved_citations}
-    for rc in route_citations:
-        if rc.doc_id not in seen_doc_ids:
-            retrieved_citations.append(rc)
-            seen_doc_ids.add(rc.doc_id)
+    is_out_of_scope = (not escalation_triggered) and (
+        (verified_output is not None and bool(verified_output.get("out_of_scope")))
+        or (
+            verified_output is None
+            and gemma_assessment is not None
+            and bool(gemma_assessment.get("out_of_scope"))
+        )
+        or specialty == OUT_OF_SCOPE_SPECIALTY_AR
+    )
 
-    if not retrieved_citations:
-        retrieved_citations = [get_default_citation("NHS-SYS-005")]
+    if is_out_of_scope:
+        final_citations: list[SourceCitation] = []
+    else:
+        # Merge retrieved citations with route citations, guaranteeing at least 1 valid citation
+        retrieved_citations = list(state.get("retrieved_citations", []))
+        seen_doc_ids = {c.doc_id for c in retrieved_citations}
+        for rc in route_citations:
+            if rc.doc_id not in seen_doc_ids:
+                retrieved_citations.append(rc)
+                seen_doc_ids.add(rc.doc_id)
 
-    # Prefer route citations first so specificity matches exact symptom category expectations
-    final_citations = route_citations if route_citations else retrieved_citations
+        if not retrieved_citations:
+            retrieved_citations = [get_default_citation("NHS-SYS-005")]
+
+        # Prefer route citations first so specificity matches exact symptom category expectations
+        final_citations = route_citations if route_citations else retrieved_citations
 
     rationale_ar = custom_rationale or (
         f"بناءً على الأعراض المذكورة، يُنصح بحجز كشف لدى تخصص {specialty} "
         "لإجراء الفحص الإكلينيكي وتقييم الحالة بدقة."
     )
-    escalation_triggered = final_urgency == UrgencyLevel.EMERGENCY_ESCALATION
     red_flags_detected = list(state.get("red_flags_detected", []))
     if escalation_triggered:
-        specialty = EMERGENCY_SPECIALTY_AR
+        specialty = resolve_emergency_specialty_ar(
+            symptom_category=category,
+            red_flags_detected=red_flags_detected,
+            user_input=state.get("scrubbed_input") or state.get("raw_input"),
+            normalized_text=state.get("normalized_input"),
+        )
         questions = []
         if "123" not in rationale_ar:
             rationale_ar = (
@@ -1106,7 +1226,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         or bool(questions)
         or category == SymptomCategory.UNKNOWN
     )
-    if max_reached and not escalation_triggered and still_unresolved:
+    if max_reached and not escalation_triggered and not is_out_of_scope and still_unresolved:
         final_urgency = max(final_urgency, UrgencyLevel.AMBIGUOUS_SEE_DOCTOR)
         questions = []
         specialty = MAX_CLARIFICATION_SPECIALTY_AR
@@ -1136,12 +1256,13 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "retrieved_citations": final_citations,
         "red_flags_detected": red_flags_detected,
         "escalation_triggered": escalation_triggered,
+        "is_out_of_scope": is_out_of_scope,
         "max_clarification_reached": max_reached,
         "route_taken": route_taken,
         "response": response,
     }
-    if medgemma_assessment is not None:
-        result_state["medgemma_assessment"] = medgemma_assessment
+    if gemma_assessment is not None:
+        result_state["gemma_assessment"] = gemma_assessment
     if verified_output is not None:
         result_state["verified_output"] = verified_output
     return result_state
@@ -1228,7 +1349,11 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             or not current_turn
         ):
             return
-        is_greeting_route = route_taken == "greeting_fast_path"
+        is_greeting_turn = route_taken == "greeting_fast_path"
+        is_oos_turn = bool(final_state.get("is_out_of_scope")) or (
+            response.recommended_specialty == OUT_OF_SCOPE_SPECIALTY_AR
+        )
+        is_non_clinical_turn = is_greeting_turn or is_oos_turn
         session_store.update_session(
             request.session_id,
             current_turn,
@@ -1242,9 +1367,10 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             recommended_specialty=response.recommended_specialty,
             symptom_category=response.symptom_category.value,
             assistant_rationale=response.rationale_ar,
-            asked_questions=[] if is_greeting_route else response.clarifying_questions,
+            asked_questions=[] if is_non_clinical_turn else response.clarifying_questions,
             patient_profile=final_state.get("patient_profile"),
-            is_greeting=is_greeting_route,
+            is_greeting=is_greeting_turn,
+            is_out_of_scope=is_oos_turn,
         )
     except Exception as exc:  # pragma: no cover - defensive
         logger.warning(
