@@ -1283,8 +1283,19 @@ def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
         initial_state["is_valid_input"] = False
         initial_state["rejection_reason_ar"] = raw_validation.safe_response_ar
 
+    redacted_session_id = "session_redacted" if contains_pii(request.session_id) else request.session_id
+    run_config = {
+        "run_name": "shefaguide_triage",
+        "tags": [f"mode:{request.input_mode}"],
+        "metadata": {
+            "thread_id": redacted_session_id,
+            "session_id": redacted_session_id,
+            "input_mode": request.input_mode,
+        },
+    }
+
     started = time.perf_counter()
-    result: TriageState = triage_graph.invoke(initial_state)
+    result: TriageState = triage_graph.invoke(initial_state, config=run_config)
     result["execution_latency_ms"] = round((time.perf_counter() - started) * 1000.0, 2)
     _persist_session_turn(request, result)
     return result
