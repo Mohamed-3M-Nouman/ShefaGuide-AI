@@ -4,13 +4,21 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import app.core.config as config_module
 from app.core.config import (
     DATABASE_URL,
     GEMINI_API_KEY,
     GEMINI_MODEL,
+    GEMMA_REASONER_API_KEY,
+    GEMMA_REASONER_BASE_URL,
+    GEMMA_REASONER_ENABLED,
+    GEMMA_REASONER_MAX_TOKENS,
+    GEMMA_REASONER_MODEL,
+    GEMMA_REASONER_TIMEOUT,
     QDRANT_COLLECTION,
     QDRANT_URL,
     RATE_LIMIT,
+    Settings,
     settings,
 )
 
@@ -82,12 +90,25 @@ def test_env_example_documents_all_required_keys() -> None:
         "CORS_ORIGINS=",
         "GEMINI_API_KEY=",
         "GEMINI_MODEL=",
+        "SOVEREIGNEG_API_KEY=",
+        "SOVEREIGNEG_BASE_URL=",
+        "SOVEREIGNEG_MODEL=",
+        "GEMMA_REASONER_ENABLED=",
+        "GEMMA_REASONER_BASE_URL=",
+        "GEMMA_REASONER_API_KEY=",
+        "GEMMA_REASONER_MODEL=",
+        "GEMMA_REASONER_TIMEOUT=",
+        "GEMMA_REASONER_MAX_TOKENS=",
         "QDRANT_URL=",
         "QDRANT_COLLECTION=",
         "DATABASE_URL=",
     ]
     for key in required_keys:
         assert key in env_text, f"Missing {key} in .env.example"
+    legacy_env_prefix = "MED" + "GEMMA_"
+    legacy_host_word = "MOD" + "AL"
+    assert legacy_env_prefix not in env_text
+    assert legacy_host_word not in env_text.upper()
 
 
 def test_config_exposes_step2_settings_and_defaults() -> None:
@@ -136,3 +157,40 @@ def test_requirements_txt_contains_core_dependencies() -> None:
     ]
     for pkg in expected_packages:
         assert pkg in req_text, f"Missing dependency {pkg} in requirements.txt"
+
+
+def test_gemma_reasoner_config_defaults_clamping_and_clean_namespace() -> None:
+    """Verify GEMMA_REASONER_* defaults, module exports, clamping, and absence of legacy Stage 1 keys."""
+    clean_settings = Settings(_env_file=None)
+    assert clean_settings.GEMMA_REASONER_ENABLED is True
+    assert clean_settings.GEMMA_REASONER_BASE_URL == "https://backend.sovereigneg.com/v1"
+    assert clean_settings.GEMMA_REASONER_API_KEY == ""
+    assert clean_settings.GEMMA_REASONER_MODEL == "gemma-3-12b-it"
+    assert clean_settings.GEMMA_REASONER_TIMEOUT == 10.0
+    assert clean_settings.GEMMA_REASONER_MAX_TOKENS == 512
+
+    # Module-level exports
+    assert isinstance(GEMMA_REASONER_ENABLED, bool)
+    assert GEMMA_REASONER_BASE_URL == "https://backend.sovereigneg.com/v1"
+    assert isinstance(GEMMA_REASONER_API_KEY, str)
+    assert GEMMA_REASONER_MODEL == "gemma-3-12b-it"
+    assert 1.0 <= GEMMA_REASONER_TIMEOUT <= 30.0
+    assert 128 <= GEMMA_REASONER_MAX_TOKENS <= 1024
+
+    # Clamping bounds: timeout [1.0, 30.0], max_tokens [128, 1024]
+    assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT=0.2).GEMMA_REASONER_TIMEOUT == 1.0
+    assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT=120.0).GEMMA_REASONER_TIMEOUT == 30.0
+    assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT="nan").GEMMA_REASONER_TIMEOUT == 10.0
+    assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT="inf").GEMMA_REASONER_TIMEOUT == 10.0
+    assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT="-inf").GEMMA_REASONER_TIMEOUT == 10.0
+
+    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS=32).GEMMA_REASONER_MAX_TOKENS == 128
+    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS=4096).GEMMA_REASONER_MAX_TOKENS == 1024
+    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="nan").GEMMA_REASONER_MAX_TOKENS == 512
+    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="inf").GEMMA_REASONER_MAX_TOKENS == 512
+    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="-inf").GEMMA_REASONER_MAX_TOKENS == 512
+
+    # Complete absence of legacy Stage 1 attributes on Settings and app.core.config
+    legacy_token = "MED" + "GEMMA"
+    assert not any(legacy_token in name.upper() for name in Settings.model_fields)
+    assert not any(legacy_token in name.upper() for name in dir(config_module))

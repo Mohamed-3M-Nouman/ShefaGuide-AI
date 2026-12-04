@@ -8,15 +8,19 @@ from typing import Any
 import pytest
 
 import app.agent.verifier as verifier_module
-from app.agent.medgemma import MedGemmaAnalysis
+from app.agent.gemma_reasoner import GemmaTriageAnalysis
 from app.agent.verifier import (
     DEFAULT_VERIFIER_TIMEOUT_SECONDS,
     EMERGENCY_SPECIALTY_LOCK_AR,
+    OUT_OF_SCOPE_QUESTION_AR,
+    OUT_OF_SCOPE_RATIONALE_AR,
+    OUT_OF_SCOPE_SPECIALTY_AR,
     VerifiedTriageOutput,
     _RawVerifierLLMOutput,
     audit_and_sanitize_verified_output,
     build_verifier_prompt,
     get_verifier_timeout,
+    reset_verifier_circuit_breaker,
     run_gemini_verification,
 )
 from app.schemas.triage import (
@@ -37,11 +41,13 @@ def _isolate_verifier_env(monkeypatch: pytest.MonkeyPatch) -> Any:
     verifier_module._CACHED_GEMINI_LLM = None
     verifier_module._CACHED_SOVEREIGNEG_SIG = None
     verifier_module._CACHED_SOVEREIGNEG_LLM = None
+    reset_verifier_circuit_breaker()
     yield
     verifier_module._CACHED_GEMINI_SIG = None
     verifier_module._CACHED_GEMINI_LLM = None
     verifier_module._CACHED_SOVEREIGNEG_SIG = None
     verifier_module._CACHED_SOVEREIGNEG_LLM = None
+    reset_verifier_circuit_breaker()
 
 
 def _sample_citations() -> list[SourceCitation]:
@@ -63,28 +69,31 @@ def _sample_citations() -> list[SourceCitation]:
     ]
 
 
-def _sample_medgemma(
+def _sample_gemma_analysis(
     *,
+    out_of_scope: bool = False,
     assessed_urgency: UrgencyLevel = UrgencyLevel.URGENT_SPECIALIST,
     symptom_category: SymptomCategory = SymptomCategory.CARDIOPULMONARY,
     red_flag_suspected: bool = False,
+    recommended_specialty_en: str = "Cardiology",
+    recommended_specialty_ar: str = "قلب وأوعية دموية",
     rag_supporting_doc_ids: list[str] | None = None,
-) -> MedGemmaAnalysis:
-    return MedGemmaAnalysis(
+) -> GemmaTriageAnalysis:
+    return GemmaTriageAnalysis(
+        out_of_scope=out_of_scope,
         assessed_urgency=assessed_urgency,
         symptom_category=symptom_category,
         red_flag_suspected=red_flag_suspected,
-        clinical_hypotheses_internal=["Stable angina", "Gastroesophageal reflux"],
-        recommended_specialty_en="Cardiology",
-        recommended_specialty_ar="قلب وأوعية دموية",
+        recommended_specialty_en=recommended_specialty_en,
+        recommended_specialty_ar=recommended_specialty_ar,
         rag_supporting_doc_ids=(
             ["WHO-CARDIO-001"] if rag_supporting_doc_ids is None else rag_supporting_doc_ids
         ),
         missing_clinical_info=["Duration and radiation of chest pain"],
-        clinical_reasoning_en=(
+        clinical_reasoning_notes=(
             "Subacute exertional chest tightness warrants prompt outpatient cardiology review."
         ),
-        model_name="google/medgemma-1.5-4b-it",
+        model_name="gemma-3-12b-it",
         latency_ms=145.0,
     )
 
@@ -166,7 +175,7 @@ def _to_triage_response(
 
 def test_dual_llm_happy_path_zero_phi_and_triage_response_valid() -> None:
     citations = _sample_citations()
-    medgemma = _sample_medgemma()
+    gemma = _sample_gemma_analysis()
     raw_profile = {
         "name": "أحمد محمد علي",
         "email": "ahmed.patient@example.com",
@@ -182,7 +191,7 @@ def test_dual_llm_happy_path_zero_phi_and_triage_response_valid() -> None:
 
     result = run_gemini_verification(
         "أنا اسمي أحمد محمد وعندي ضيق في صدري مع المجهود",
-        medgemma_analysis=medgemma,
+        gemma_analysis=gemma,
         retrieved_citations=citations,
         matched_slang_terms=[
             {
@@ -200,7 +209,7 @@ def test_dual_llm_happy_path_zero_phi_and_triage_response_valid() -> None:
 
     assert result is not None
     assert isinstance(result, VerifiedTriageOutput)
-    assert result.used_medgemma is True
+    assert result.used_gemma_reasoner is True
     assert result.verification_passed is True
     assert result.filtered_violations == []
     assert result.verified_urgency == UrgencyLevel.URGENT_SPECIALIST
@@ -210,7 +219,7 @@ def test_dual_llm_happy_path_zero_phi_and_triage_response_valid() -> None:
     assert len(mock_llm.prompts) == 1
     prompt = mock_llm.prompts[0]
     assert "DUAL-LLM VERIFICATION MODE" in prompt
-    assert "Stable angina" in prompt
+    assert "Stage 1 Gemma 3 12B Preliminary Triage Analysis" in prompt
     assert "Subacute exertional chest tightness" in prompt
     assert "[WHO-CARDIO-001] (WHO) Acute Chest Pain Triage:" in prompt
     assert '"age": 48' in prompt
@@ -244,12 +253,12 @@ def test_forbidden_diagnosis_is_filtered_and_passes_triage_response(
     leaked_rationale: str,
 ) -> None:
     citations = _sample_citations()
-    medgemma = _sample_medgemma()
+    gemma = _sample_gemma_analysis()
     mock_llm = _FakeVerifierLLM(response=_valid_raw_payload(rationale_ar=leaked_rationale))
 
     result = run_gemini_verification(
         "عندي كحة ونهجان",
-        medgemma_analysis=medgemma,
+        gemma_analysis=gemma,
         retrieved_citations=citations,
         llm=mock_llm,
     )
@@ -273,7 +282,7 @@ def test_forbidden_medication_is_filtered_and_passes_triage_response() -> None:
 
     audited = audit_and_sanitize_verified_output(
         raw,
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
     )
 
@@ -303,7 +312,7 @@ def test_unsafe_clarifying_questions_are_dropped(unsafe_question: str) -> None:
 
     result = run_gemini_verification(
         "عندي كحة وسخونية",
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
         llm=mock_llm,
     )
@@ -325,28 +334,28 @@ def test_hallucinated_rag_doc_ids_stripped_and_anchored_to_valid_citations() -> 
     )
     mixed_audited = audit_and_sanitize_verified_output(
         mixed_raw,
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
     )
     assert mixed_audited.selected_doc_ids == ["WHO-CARDIO-001"]
     assert "hallucinated_doc_id" in mixed_audited.filtered_violations
 
-    # 2. All LLM IDs fake -> falls back to MedGemma's valid rag_supporting_doc_ids
+    # 2. All LLM IDs fake -> falls back to Stage 1 Gemma's valid rag_supporting_doc_ids
     all_fake_raw = _RawVerifierLLMOutput.model_validate(
         _valid_raw_payload(selected_doc_ids=["FAKE-A", "FAKE-B"])
     )
-    mg_fallback_audited = audit_and_sanitize_verified_output(
+    gemma_fallback_audited = audit_and_sanitize_verified_output(
         all_fake_raw,
-        medgemma_analysis=_sample_medgemma(rag_supporting_doc_ids=["FAKE-MG", "NHS-CARDIO-002"]),
+        gemma_analysis=_sample_gemma_analysis(rag_supporting_doc_ids=["FAKE-GEMMA", "NHS-CARDIO-002"]),
         retrieved_citations=citations,
     )
-    assert mg_fallback_audited.selected_doc_ids == ["NHS-CARDIO-002"]
-    assert "hallucinated_doc_id" in mg_fallback_audited.filtered_violations
+    assert gemma_fallback_audited.selected_doc_ids == ["NHS-CARDIO-002"]
+    assert "hallucinated_doc_id" in gemma_fallback_audited.filtered_violations
 
-    # 3. All LLM & MedGemma IDs fake -> falls back to retrieved_citations[0].doc_id
+    # 3. All LLM & Gemma IDs fake -> falls back to retrieved_citations[0].doc_id
     first_citation_audited = audit_and_sanitize_verified_output(
         all_fake_raw,
-        medgemma_analysis=None,
+        gemma_analysis=None,
         retrieved_citations=citations,
     )
     assert first_citation_audited.selected_doc_ids == ["WHO-CARDIO-001"]
@@ -355,12 +364,12 @@ def test_hallucinated_rag_doc_ids_stripped_and_anchored_to_valid_citations() -> 
 
 def test_supremacy_rule_blocks_urgency_downgrade_from_urgent_to_routine() -> None:
     citations = _sample_citations()
-    medgemma = _sample_medgemma(assessed_urgency=UrgencyLevel.URGENT_SPECIALIST)
+    gemma = _sample_gemma_analysis(assessed_urgency=UrgencyLevel.URGENT_SPECIALIST)
     mock_llm = _FakeVerifierLLM(response=_valid_raw_payload(verified_urgency="ROUTINE_1"))
 
     result = run_gemini_verification(
         "عندي ألم في الصدر",
-        medgemma_analysis=medgemma,
+        gemma_analysis=gemma,
         retrieved_citations=citations,
         llm=mock_llm,
     )
@@ -370,9 +379,9 @@ def test_supremacy_rule_blocks_urgency_downgrade_from_urgent_to_routine() -> Non
     assert "urgency_downgrade_blocked" in result.filtered_violations
 
 
-def test_supremacy_rule_and_emergency_lock_on_medgemma_emergency() -> None:
+def test_supremacy_rule_and_emergency_lock_on_gemma_emergency() -> None:
     citations = _sample_citations()
-    medgemma = _sample_medgemma(
+    gemma = _sample_gemma_analysis(
         assessed_urgency=UrgencyLevel.EMERGENCY_ESCALATION,
         red_flag_suspected=True,
     )
@@ -387,7 +396,7 @@ def test_supremacy_rule_and_emergency_lock_on_medgemma_emergency() -> None:
 
     result = run_gemini_verification(
         "ألم شديد في الصدر مع عرق بارد",
-        medgemma_analysis=medgemma,
+        gemma_analysis=gemma,
         retrieved_citations=citations,
         llm=mock_llm,
     )
@@ -426,7 +435,7 @@ def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_c
     )
     dedup_result = run_gemini_verification(
         "صداع وسخونية",
-        medgemma_analysis=_sample_medgemma(symptom_category=SymptomCategory.SYSTEMIC_FEVER_DERM),
+        gemma_analysis=_sample_gemma_analysis(symptom_category=SymptomCategory.SYSTEMIC_FEVER_DERM),
         retrieved_citations=citations,
         previously_asked_questions=previously_asked,
         llm=mock_llm,
@@ -436,7 +445,7 @@ def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_c
     assert "repeated_question_removed" in dedup_result.filtered_violations
     assert dedup_result.clarifying_questions == ["الألم بيزيد مع المجهود؟"]
 
-    # Remaining distinct questions are capped to at most 2
+    # Remaining distinct questions are capped to at most 1 focused question
     capped_llm = _FakeVerifierLLM(
         response=_valid_raw_payload(
             clarifying_questions=[
@@ -448,31 +457,28 @@ def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_c
     )
     capped_result = run_gemini_verification(
         "ضيق في الصدر",
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
         llm=capped_llm,
     )
 
     assert capped_result is not None
-    assert capped_result.clarifying_questions == [
-        "الألم بيزيد مع النفس؟",
-        "في دوخة أو زغللة؟",
-    ]
+    assert capped_result.clarifying_questions == ["الألم بيزيد مع النفس؟"]
 
 
-def test_gemini_only_mode_when_medgemma_is_none() -> None:
+def test_gemini_only_mode_when_gemma_reasoner_is_none() -> None:
     citations = _sample_citations()
     mock_llm = _FakeVerifierLLM(response=_valid_raw_payload())
 
     result = run_gemini_verification(
         "عندي ضيق في الصدر مع المجهود",
-        medgemma_analysis=None,
+        gemma_analysis=None,
         retrieved_citations=citations,
         llm=mock_llm,
     )
 
     assert result is not None
-    assert result.used_medgemma is False
+    assert result.used_gemma_reasoner is False
     assert result.verification_passed is True
     assert result.filtered_violations == []
     assert "GEMINI-ONLY MODE" in mock_llm.prompts[0]
@@ -492,7 +498,7 @@ def test_primary_llm_failure_falls_back_to_sovereigneg() -> None:
 
     result = run_gemini_verification(
         "ألم في الصدر",
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
         llm=primary_llm,
         fallback_llm=fallback_llm,
@@ -507,7 +513,7 @@ def test_primary_llm_failure_falls_back_to_sovereigneg() -> None:
     json_mode_fallback = _FakeVerifierLLM(response=_valid_raw_payload())
     result2 = run_gemini_verification(
         "ألم في الصدر",
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
         llm=primary_llm,
         fallback_llm=json_mode_fallback,
@@ -528,7 +534,7 @@ def test_invoke_fn_hook_returns_output_and_none_short_circuits() -> None:
 
     result = run_gemini_verification(
         "عندي وجع في صدري",
-        medgemma_analysis=_sample_medgemma(),
+        gemma_analysis=_sample_gemma_analysis(),
         retrieved_citations=citations,
         invoke_fn=custom_invoke,
     )
@@ -539,7 +545,7 @@ def test_invoke_fn_hook_returns_output_and_none_short_circuits() -> None:
     assert (
         run_gemini_verification(
             "عندي وجع في صدري",
-            medgemma_analysis=_sample_medgemma(),
+            gemma_analysis=_sample_gemma_analysis(),
             retrieved_citations=citations,
             invoke_fn=lambda _schema, _prompt: None,
         )
@@ -628,3 +634,145 @@ def test_build_verifier_prompt_scrubs_direct_pii() -> None:
     )
     for phi_token in ("أحمد محمد", "01012345678", "ahmed@example.com", "29501011234567"):
         assert phi_token not in prompt
+
+
+def test_out_of_scope_boundary_suppresses_citations_and_medical_specialty() -> None:
+    citations = _sample_citations()
+    gemma_oos = _sample_gemma_analysis(
+        out_of_scope=True,
+        assessed_urgency=UrgencyLevel.AMBIGUOUS_SEE_DOCTOR,
+        symptom_category=SymptomCategory.UNKNOWN,
+        recommended_specialty_en="Out of Scope",
+        recommended_specialty_ar="",
+        rag_supporting_doc_ids=[],
+    )
+    mock_llm = _FakeVerifierLLM(
+        response=_valid_raw_payload(
+            out_of_scope=True,
+            verified_urgency=3,
+            symptom_category="unknown",
+            recommended_specialty_ar="قلب وأوعية دموية",  # must be overridden to OUT_OF_SCOPE_SPECIALTY_AR
+            rationale_ar=(
+                "أهلاً بيك في شفاء جايد! أنا مساعد للفرز الطبي المبدئي للأعراض الصحية فقط، "
+                "ومش بجاوب على أسئلة السياحة. لو حاسس بأي أعراض جسدية احكيلي عنها."
+            ),
+            selected_doc_ids=["WHO-CARDIO-001"],
+            rag_grounded=True,
+        )
+    )
+
+    result = run_gemini_verification(
+        "إيه أحلى أماكن فسحة في القاهرة؟",
+        gemma_analysis=gemma_oos,
+        retrieved_citations=citations,
+        llm=mock_llm,
+    )
+
+    assert result is not None
+    assert len(mock_llm.prompts) == 0
+    assert result.used_gemma_reasoner is True
+    assert result.verifier_provider == "deterministic_boundary"
+    assert result.out_of_scope is True
+    assert result.verified_urgency == UrgencyLevel.AMBIGUOUS_SEE_DOCTOR
+    assert result.symptom_category == SymptomCategory.UNKNOWN
+    assert result.red_flag_suspected is False
+    assert result.recommended_specialty_ar == OUT_OF_SCOPE_SPECIALTY_AR
+    assert result.rationale_ar == OUT_OF_SCOPE_RATIONALE_AR
+    assert result.selected_doc_ids == []
+    assert result.rag_grounded is False
+    assert result.clarifying_questions == [OUT_OF_SCOPE_QUESTION_AR]
+
+    # When already asked previously, OUT_OF_SCOPE_QUESTION_AR is deduplicated cleanly
+    dedup_oos = audit_and_sanitize_verified_output(
+        _RawVerifierLLMOutput.model_validate(
+            _valid_raw_payload(
+                out_of_scope=True,
+                verified_urgency=3,
+                symptom_category="unknown",
+                rationale_ar="أنا مساعد طبي للفرز فقط، تقدر توصفلي أي أعراض جسدية.",
+            )
+        ),
+        gemma_analysis=gemma_oos,
+        retrieved_citations=citations,
+        previously_asked_questions=["تحب تحكيلي بتحس باي اعراض جسديه دلوقتي?"],
+    )
+    assert dedup_oos.out_of_scope is True
+    assert dedup_oos.clarifying_questions == []
+
+    # Unsafe/diagnostic rationale in out_of_scope mode falls back to OUT_OF_SCOPE_RATIONALE_AR
+    leaked_oos = audit_and_sanitize_verified_output(
+        _RawVerifierLLMOutput.model_validate(
+            _valid_raw_payload(
+                out_of_scope=True,
+                verified_urgency=3,
+                symptom_category="unknown",
+                rationale_ar="تشخيصك هو قلق وتقدر تاخد أوجمنتين 1000 مجم.",
+            )
+        ),
+        gemma_analysis=gemma_oos,
+        retrieved_citations=citations,
+    )
+    assert leaked_oos.out_of_scope is True
+    assert leaked_oos.verification_passed is False
+    assert "forbidden_diagnosis" in leaked_oos.filtered_violations
+    assert "forbidden_medication" in leaked_oos.filtered_violations
+    assert leaked_oos.rationale_ar == OUT_OF_SCOPE_RATIONALE_AR
+
+    # Medical rescue: if Stage 1 marked out_of_scope=True but verifier identifies real medical category
+    rescued = audit_and_sanitize_verified_output(
+        _RawVerifierLLMOutput.model_validate(
+            _valid_raw_payload(
+                out_of_scope=False,
+                verified_urgency=1,
+                symptom_category="gastrointestinal",
+                recommended_specialty_ar="أمراض الجهاز الهضمي",
+                rationale_ar="ألف سلامة عليك، يفضل تراجع طبيب الجهاز الهضمي للاطمئنان على معدتك.",
+                selected_doc_ids=["WHO-CARDIO-001"],
+            )
+        ),
+        gemma_analysis=gemma_oos,
+        retrieved_citations=citations,
+    )
+    assert rescued.out_of_scope is False
+    assert rescued.symptom_category == SymptomCategory.GASTROINTESTINAL
+    assert rescued.recommended_specialty_ar == "أمراض الجهاز الهضمي"
+
+
+def test_verifier_429_resource_exhausted_opens_breaker_300s_and_skips_gemini(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    citations = _sample_citations()
+    quota_gemini = _FakeVerifierLLM(
+        error=RuntimeError("429 RESOURCE_EXHAUSTED: daily free-tier quota exceeded")
+    )
+    sovereign_fallback = _FakeVerifierLLM(response=_valid_raw_payload())
+
+    monkeypatch.setattr(verifier_module, "_build_verifier_gemini_llm", lambda _timeout: quota_gemini)
+    monkeypatch.setattr(
+        verifier_module, "_build_verifier_sovereigneg_llm", lambda _timeout: sovereign_fallback
+    )
+
+    # First call hits 429 on Gemini -> fails over to SovereignEG and opens breaker (~300s)
+    res1 = run_gemini_verification(
+        "ألم في الصدر",
+        gemma_analysis=_sample_gemma_analysis(),
+        retrieved_citations=citations,
+    )
+    assert res1 is not None
+    assert res1.verifier_provider == "sovereigneg"
+    assert len(quota_gemini.prompts) == 1
+    assert len(sovereign_fallback.prompts) == 1
+    assert verifier_module._VERIFIER_GEMINI_CB.is_open() is True
+    remaining = verifier_module._VERIFIER_GEMINI_CB._open_until - verifier_module.time.monotonic()
+    assert 250.0 <= remaining <= 305.0
+
+    # Second call skips Gemini completely in 0ms and goes straight to SovereignEG
+    res2 = run_gemini_verification(
+        "ألم في الصدر",
+        gemma_analysis=_sample_gemma_analysis(),
+        retrieved_citations=citations,
+    )
+    assert res2 is not None
+    assert res2.verifier_provider == "sovereigneg"
+    assert len(quota_gemini.prompts) == 1
+    assert len(sovereign_fallback.prompts) == 2

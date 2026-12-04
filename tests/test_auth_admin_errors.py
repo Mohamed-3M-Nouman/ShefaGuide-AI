@@ -343,7 +343,7 @@ def test_record_error_helper_for_model_errors(client: TestClient, engine: AsyncE
         record_error(
             engine,
             error_type="LLMTimeoutError",
-            message="MedGemma timed out for 29001011234567 / user@mail.com",
+            message="Gemma reasoner timed out for 29001011234567 / user@mail.com",
             endpoint="/api/v1/triage",
             session_id="sess_abc12345",
             source="model",
