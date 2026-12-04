@@ -163,6 +163,30 @@ class Settings(BaseSettings):
         default="https://api.smith.langchain.com",
         description="LangSmith tracing endpoint URL.",
     )
+    LANGSMITH_TRACING: bool = Field(
+        default=False,
+        description="Enable LangSmith tracing (modern flag alongside LANGCHAIN_TRACING_V2).",
+    )
+    LANGSMITH_API_KEY: str = Field(
+        default="",
+        description="LangSmith API key (falls back to LANGCHAIN_API_KEY).",
+    )
+    LANGSMITH_PROJECT: str = Field(
+        default="",
+        description="LangSmith project name (falls back to LANGCHAIN_PROJECT when agent addressing is unset).",
+    )
+    LANGSMITH_ENDPOINT: str = Field(
+        default="",
+        description="LangSmith endpoint URL (falls back to LANGCHAIN_ENDPOINT).",
+    )
+    LANGSMITH_AGENT_ID: str = Field(
+        default="",
+        description="LangSmith Agent Builder ID for agent-addressed tracing.",
+    )
+    LANGSMITH_AGENT_ENVIRONMENT: str = Field(
+        default="",
+        description="LangSmith Agent Builder environment (e.g. local, staging, production).",
+    )
 
     # Vector Database (Qdrant) Settings
     QDRANT_URL: str = Field(
@@ -290,36 +314,68 @@ def configure_langsmith_tracing(
 ) -> bool:
     """Sync LangSmith/LangChain tracing variables into os.environ for LangGraph monitoring.
 
-    Tracing is activated only when `LANGCHAIN_TRACING_V2` is enabled AND a non-placeholder
-    `LANGCHAIN_API_KEY` is present, preventing noisy 401 errors in offline/CI runs.
+    Tracing is activated only when `LANGCHAIN_TRACING_V2` or `LANGSMITH_TRACING` is enabled
+    AND a non-placeholder API key is present, preventing noisy 401 errors in offline/CI runs.
+    When both `LANGSMITH_AGENT_ID` and `LANGSMITH_AGENT_ENVIRONMENT` are set, agent
+    addressing is exported without project variables so `langsmith.address.resolve_destination`
+    resolves cleanly without `EnvAddressError`.
     """
     cfg = app_settings or settings
-    api_key = (cfg.LANGCHAIN_API_KEY or "").strip().strip('"').strip("'")
-    tracing_enabled = bool(cfg.LANGCHAIN_TRACING_V2) and _is_configured_secret(api_key)
+    api_key = (cfg.LANGSMITH_API_KEY or cfg.LANGCHAIN_API_KEY or "").strip().strip('"').strip("'")
+    tracing_flag = bool(cfg.LANGCHAIN_TRACING_V2 or cfg.LANGSMITH_TRACING)
+    tracing_enabled = tracing_flag and _is_configured_secret(api_key)
 
     if tracing_enabled:
-        project = (cfg.LANGCHAIN_PROJECT or "shefaguide-ai").strip() or "shefaguide-ai"
-        endpoint = (cfg.LANGCHAIN_ENDPOINT or "https://api.smith.langchain.com").strip()
+        endpoint = (
+            cfg.LANGSMITH_ENDPOINT or cfg.LANGCHAIN_ENDPOINT or "https://api.smith.langchain.com"
+        ).strip()
+        agent_id = (cfg.LANGSMITH_AGENT_ID or "").strip()
+        agent_env = (cfg.LANGSMITH_AGENT_ENVIRONMENT or "").strip()
         env_updates = {
             "LANGCHAIN_TRACING_V2": "true",
             "LANGCHAIN_API_KEY": api_key,
-            "LANGCHAIN_PROJECT": project,
             "LANGCHAIN_ENDPOINT": endpoint,
             "LANGSMITH_TRACING": "true",
             "LANGSMITH_API_KEY": api_key,
-            "LANGSMITH_PROJECT": project,
             "LANGSMITH_ENDPOINT": endpoint,
         }
+        if agent_id and agent_env:
+            env_updates["LANGSMITH_AGENT_ID"] = agent_id
+            env_updates["LANGSMITH_AGENT_ENVIRONMENT"] = agent_env
+            if force:
+                os.environ.pop("LANGCHAIN_PROJECT", None)
+                os.environ.pop("LANGSMITH_PROJECT", None)
+        else:
+            project = (
+                cfg.LANGSMITH_PROJECT or cfg.LANGCHAIN_PROJECT or "shefaguide-ai"
+            ).strip() or "shefaguide-ai"
+            env_updates["LANGCHAIN_PROJECT"] = project
+            env_updates["LANGSMITH_PROJECT"] = project
+
         for key, val in env_updates.items():
             if force or not os.environ.get(key):
                 os.environ[key] = val
+        _clear_langsmith_env_cache()
         return True
 
     if force or "LANGCHAIN_TRACING_V2" not in os.environ:
         os.environ["LANGCHAIN_TRACING_V2"] = "false"
     if force or "LANGSMITH_TRACING" not in os.environ:
         os.environ["LANGSMITH_TRACING"] = "false"
+    _clear_langsmith_env_cache()
     return False
+
+
+def _clear_langsmith_env_cache() -> None:
+    """Clear langsmith's lru_cache on get_env_var so runtime env updates take effect."""
+    try:
+        from langsmith import utils as ls_utils
+
+        cache_clear = getattr(ls_utils.get_env_var, "cache_clear", None)
+        if callable(cache_clear):
+            cache_clear()
+    except Exception:  # pragma: no cover - defensive
+        pass
 
 
 configure_langsmith = configure_langsmith_tracing

@@ -359,10 +359,13 @@ def test_configure_langsmith_tracing_env_sync(monkeypatch: pytest.MonkeyPatch) -
         "LANGSMITH_API_KEY",
         "LANGSMITH_PROJECT",
         "LANGSMITH_ENDPOINT",
+        "LANGSMITH_AGENT_ID",
+        "LANGSMITH_AGENT_ENVIRONMENT",
     ):
         monkeypatch.delenv(key, raising=False)
 
     enabled_cfg = Settings(
+        _env_file=None,
         LANGCHAIN_TRACING_V2=True,
         LANGCHAIN_API_KEY="ls__real_non_placeholder_key_123",
         LANGCHAIN_PROJECT="shefaguide-prod-test",
@@ -373,14 +376,21 @@ def test_configure_langsmith_tracing_env_sync(monkeypatch: pytest.MonkeyPatch) -
     assert os.environ["LANGCHAIN_PROJECT"] == "shefaguide-prod-test"
     assert os.environ["LANGSMITH_TRACING"] == "true"
 
-    blank_cfg = Settings(LANGCHAIN_TRACING_V2=True, LANGCHAIN_API_KEY="   ")
+    blank_cfg = Settings(
+        _env_file=None,
+        LANGCHAIN_TRACING_V2=True,
+        LANGCHAIN_API_KEY="   ",
+        LANGSMITH_API_KEY="",
+    )
     assert configure_langsmith_tracing(blank_cfg, force=True) is False
     assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
     assert os.environ["LANGSMITH_TRACING"] == "false"
 
     placeholder_cfg = Settings(
+        _env_file=None,
         LANGCHAIN_TRACING_V2=True,
         LANGCHAIN_API_KEY="your_langsmith_api_key_here",
+        LANGSMITH_API_KEY="",
     )
     assert configure_langsmith_tracing(placeholder_cfg, force=True) is False
     assert os.environ["LANGCHAIN_TRACING_V2"] == "false"
@@ -392,7 +402,7 @@ def test_graph_entry_never_passes_raw_pii_to_triage_graph_invoke(
 ) -> None:
     captured_states: list[dict[str, Any]] = []
 
-    def _fake_invoke(state: dict[str, Any]) -> dict[str, Any]:
+    def _fake_invoke(state: dict[str, Any], *args: Any, **kwargs: Any) -> dict[str, Any]:
         captured_states.append(dict(state))
         return {**state, "route_taken": "clinical_assessment"}
 
@@ -488,7 +498,16 @@ def test_extract_client_ip_none_client_fallback_to_localhost() -> None:
     assert extract_client_ip(req) == "127.0.0.1"  # type: ignore[arg-type]
 
 
-def test_rate_limiter_live_fastapi_endpoints_tiers(client: TestClient) -> None:
+def test_rate_limiter_live_fastapi_endpoints_tiers(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Avoid 31x TCP connect retries (~4s each on Windows) when Postgres is offline,
+    # which would otherwise exceed the 60s sliding window before the 31st request.
+    import app.api.auth as auth_mod
+
+    monkeypatch.setattr(auth_mod, "ensure_db_engine", AsyncMock(return_value=None))
+
     # Exempt paths never return 429 even beyond general limit (15)
     for _ in range(20):
         assert client.get("/health").status_code == 200

@@ -7,30 +7,35 @@ import os
 from langsmith.address import resolve_destination
 
 from app.agent import graph as agent_graph
-from app.core.config import Settings, _export_langsmith_env
+from app.core.config import Settings, configure_langsmith_tracing
 from app.schemas.triage import TriageRequest
 
 
 def test_langsmith_env_and_agent_addressing(monkeypatch) -> None:
     """Verify `.env` LangSmith agent addressing settings export cleanly and resolve."""
     for key in (
+        "LANGCHAIN_TRACING_V2",
+        "LANGCHAIN_API_KEY",
+        "LANGCHAIN_ENDPOINT",
+        "LANGCHAIN_PROJECT",
         "LANGSMITH_TRACING",
         "LANGSMITH_API_KEY",
         "LANGSMITH_ENDPOINT",
         "LANGSMITH_AGENT_ID",
         "LANGSMITH_AGENT_ENVIRONMENT",
         "LANGSMITH_PROJECT",
-        "LANGCHAIN_PROJECT",
     ):
         monkeypatch.delenv(key, raising=False)
 
     cfg = Settings(
-        LANGSMITH_TRACING="true",
+        _env_file=None,
+        LANGSMITH_TRACING=True,
+        LANGSMITH_API_KEY="ls__test_non_placeholder_key",
         LANGSMITH_ENDPOINT="https://api.smith.langchain.com",
         LANGSMITH_AGENT_ID="shefaguide-ai",
         LANGSMITH_AGENT_ENVIRONMENT="local",
     )
-    _export_langsmith_env(cfg)
+    assert configure_langsmith_tracing(cfg, force=True) is True
 
     assert os.environ["LANGSMITH_TRACING"] == "true"
     assert os.environ["LANGSMITH_ENDPOINT"] == "https://api.smith.langchain.com"
