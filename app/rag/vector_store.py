@@ -57,7 +57,11 @@ def create_qdrant_client(settings: RAGSettings) -> QdrantClient:
     `qdrant_path=":memory:"` gives a throwaway in-process instance (used by tests).
     """
     if settings.qdrant_url:
-        return QdrantClient(url=settings.qdrant_url, api_key=settings.qdrant_api_key)
+        return QdrantClient(
+            url=settings.qdrant_url,
+            api_key=settings.qdrant_api_key,
+            check_compatibility=False,
+        )
     if settings.qdrant_path == ":memory:":
         return QdrantClient(location=":memory:")
     return QdrantClient(path=settings.qdrant_path)

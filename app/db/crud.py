@@ -82,11 +82,13 @@ def _prepare_async_engine_args(
     if scheme != "postgresql+asyncpg":
         return raw_url, engine_kwargs
 
+    engine_kwargs.setdefault("pool_recycle", 300)
+
     ssl_mode: str | None = None
     filtered_query: list[tuple[str, str]] = []
     for key, val in parse_qsl(parsed.query, keep_blank_values=True):
         lowered = key.lower()
-        if lowered == "sslmode":
+        if lowered in ("sslmode", "ssl"):
             ssl_mode = val.strip().lower()
             continue
         if lowered == "channel_binding":

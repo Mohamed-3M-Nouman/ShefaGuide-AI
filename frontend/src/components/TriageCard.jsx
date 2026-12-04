@@ -1,6 +1,10 @@
 import { useState, useRef, useEffect } from "react";
 import { synthesizeVoice, fetchNearestHospitals } from "../services/api";
 import { useApp } from "../context/appContext";
+import {
+  EGYPT_GOVERNORATE_COORDS,
+  requestBrowserLocation,
+} from "../utils/geolocation";
 
 const URGENCY_STYLES = {
   1: {
@@ -149,60 +153,70 @@ export default function TriageCard({
     patientVault?.longitude,
   ]);
 
-  function handleLocateAndFindHospitals() {
+  async function loadHospitalsForCoords(latitude, longitude) {
+    updatePatientVault({ latitude, longitude });
+    setIsFetchingHospitals(true);
+    setGeoError("");
+    try {
+      const data = await fetchNearestHospitals({
+        latitude,
+        longitude,
+        limit: 3,
+        specialty_hint: response?.recommended_specialty || null,
+        urgency_level: Number(response?.urgency_level) || null,
+      });
+      if (Array.isArray(data?.hospitals) && data.hospitals.length > 0) {
+        setLiveHospitals(data.hospitals);
+        setGeoError("");
+      } else {
+        setGeoError("لم نتمكن من العثور على مستشفيات قريبة حالياً. يرجى المحاولة مرة أخرى.");
+      }
+    } catch (err) {
+      setGeoError(
+        err?.message || "تعذر الاتصال بالخادم لجلب أقرب المستشفيات حالياً. حاول مرة أخرى."
+      );
+    } finally {
+      setIsFetchingHospitals(false);
+    }
+  }
+
+  async function handleLocateAndFindHospitals() {
     setGeoError("");
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGeoError(
-        "متصفحك الحالي لا يدعم خدمة تحديد الموقع الجغرافي (GPS). يرجى البحث يدوياً عن أقرب مستشفى أو الاتصال بالإسعاف (123) في حالات الطوارئ."
+        "متصفحك الحالي لا يدعم خدمة تحديد الموقع الجغرافي (GPS). يمكنك اختيار محافظتك من القائمة أدناه أو الاتصال بالإسعاف (123) في حالات الطوارئ."
       );
       return;
     }
     setIsFetchingHospitals(true);
-    navigator.geolocation.getCurrentPosition(
-      async (pos) => {
-        const latitude = Number(pos.coords.latitude.toFixed(6));
-        const longitude = Number(pos.coords.longitude.toFixed(6));
-        updatePatientVault({ latitude, longitude });
-        try {
-          const data = await fetchNearestHospitals({
-            latitude,
-            longitude,
-            limit: 3,
-            specialty_hint: response?.recommended_specialty || null,
-            urgency_level: Number(response?.urgency_level) || null,
-          });
-          if (Array.isArray(data?.hospitals) && data.hospitals.length > 0) {
-            setLiveHospitals(data.hospitals);
-            setGeoError("");
-          } else {
-            setGeoError("لم نتمكن من العثور على مستشفيات قريبة حالياً. يرجى المحاولة مرة أخرى.");
-          }
-        } catch (err) {
-          setGeoError(
-            err?.message || "تعذر الاتصال بالخادم لجلب أقرب المستشفيات حالياً. حاول مرة أخرى."
-          );
-        } finally {
-          setIsFetchingHospitals(false);
-        }
-      },
-      (error) => {
-        setIsFetchingHospitals(false);
-        if (error?.code === 1) {
-          setGeoError(
-            "تم رفض إذن الوصول للموقع الجغرافي. يرجى السماح بإذن الموقع من إعدادات المتصفح ثم الضغط مجدداً على «📍 تحديد موقعي GPS»."
-          );
-        } else if (error?.code === 3) {
-          setGeoError(
-            "انتهت مهلة تحديد موقعك عبر GPS. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى."
-          );
-        } else {
-          setGeoError(
-            "تعذر تحديد موقعك الجغرافي حالياً. يرجى التأكد من تفعيل خدمة الموقع على جهازك والمحاولة مرة أخرى."
-          );
-        }
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
-    );
+    try {
+      const { latitude, longitude } = await requestBrowserLocation();
+      await loadHospitalsForCoords(latitude, longitude);
+    } catch (error) {
+      setIsFetchingHospitals(false);
+      if (error?.code === 1) {
+        setGeoError(
+          "تم رفض إذن الوصول للموقع الجغرافي. يمكنك السماح بالإذن من إعدادات المتصفح أو اختيار محافظتك يدوياً أدناه."
+        );
+      } else if (error?.code === 3) {
+        setGeoError(
+          "انتهت مهلة تحديد موقعك عبر GPS (تأكد من تفعيل خدمة الموقع في Windows/المتصفح)، أو اختر محافظتك يدوياً أدناه."
+        );
+      } else {
+        setGeoError(
+          "تعذر تحديد موقعك تلقائياً عبر GPS حالياً. يمكنك اختيار محافظتك يدوياً من القائمة أدناه."
+        );
+      }
+    }
+  }
+
+  function handleGovernorateChange(event) {
+    const selectedId = event.target.value;
+    if (!selectedId) return;
+    const gov = EGYPT_GOVERNORATE_COORDS.find((item) => item.id === selectedId);
+    if (gov) {
+      loadHospitalsForCoords(gov.latitude, gov.longitude);
+    }
   }
 
   if (!response) return null;
@@ -511,14 +525,30 @@ export default function TriageCard({
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
               🏥 أقرب 3 مستشفيات حسب موقعك:
             </h3>
-            <button
-              type="button"
-              onClick={handleLocateAndFindHospitals}
-              disabled={isFetchingHospitals}
-              className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0D9488] hover:bg-teal-100 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-300 cursor-pointer disabled:opacity-50"
-            >
-              {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={handleLocateAndFindHospitals}
+                disabled={isFetchingHospitals}
+                className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0D9488] hover:bg-teal-100 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+              >
+                {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
+              </button>
+              <select
+                aria-label="اختر محافظتك يدوياً لعرض أقرب المستشفيات"
+                defaultValue=""
+                disabled={isFetchingHospitals}
+                onChange={handleGovernorateChange}
+                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-[#0D9488] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50"
+              >
+                <option value="">🗺️ أو اختر محافظتك...</option>
+                {EGYPT_GOVERNORATE_COORDS.map((gov) => (
+                  <option key={gov.id} value={gov.id}>
+                    {gov.label}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
 
           {geoError && (

@@ -29,6 +29,7 @@ from app.agent.verifier import (
     OUT_OF_SCOPE_SPECIALTY_AR,
     VerifiedTriageOutput,
     audit_and_sanitize_verified_output,
+    get_verifier_timeout,
     reset_verifier_circuit_breaker,
     run_gemini_verification,
     run_hospital_lookup_verifier,
@@ -293,7 +294,7 @@ _GEMINI_CB = _CircuitBreaker()
 _SOVEREIGNEG_CB = _CircuitBreaker()
 
 _GEMINI_MODE_LOGGED: bool = False
-_CACHED_LLM_SIG: tuple[str, str] | None = None
+_CACHED_LLM_SIG: tuple[str, str, float] | None = None
 _CACHED_LLM: Any | None = None
 _CACHED_SOVEREIGNEG_SIG: tuple[str, str, str] | None = None
 _CACHED_SOVEREIGNEG_LLM: Any | None = None
@@ -414,7 +415,8 @@ def _build_default_gemini_llm() -> Any | None:
     if not _has_live_gemini_key():
         _log_gemini_runtime_mode(False, "missing or placeholder GEMINI_API_KEY")
         return None
-    sig = ((settings.GEMINI_API_KEY or "").strip(), settings.GEMINI_MODEL)
+    gemini_timeout = max(10.0, get_verifier_timeout())
+    sig = ((settings.GEMINI_API_KEY or "").strip(), settings.GEMINI_MODEL, gemini_timeout)
     with _LLM_CACHE_LOCK:
         if _CACHED_LLM is not None and _CACHED_LLM_SIG == sig:
             return _CACHED_LLM
@@ -425,7 +427,7 @@ def _build_default_gemini_llm() -> Any | None:
             model=settings.GEMINI_MODEL,
             google_api_key=sig[0],
             temperature=0.2,
-            timeout=15.0,
+            timeout=gemini_timeout,
             max_retries=0,
         )
         with _LLM_CACHE_LOCK:
