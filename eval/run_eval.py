@@ -18,7 +18,12 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from app.safety.pii_scrubber import contains_pii, scrub_pii
-from app.safety.red_flags import apply_supremacy_rule, evaluate_red_flags, normalize_arabic
+from app.safety.red_flags import (
+    apply_supremacy_rule,
+    evaluate_red_flags,
+    normalize_arabic,
+    resolve_emergency_specialty_ar,
+)
 from app.safety.validator import validate_user_input
 from app.schemas.triage import (
     DEFAULT_DISCLAIMER_AR,
@@ -441,10 +446,12 @@ async def deterministic_triage_pipeline(
     # Step 2: Deterministic red-flag check FIRST (Supremacy Rule: Level 4 overrides everything)
     rf_eval = evaluate_red_flags(scrubbed_text)
     if rf_eval.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION:
-        specialty = (
-            "طوارئ المستشفى والعناية المركزة فوراً (قسم القلب والصدر والمخ والأعصاب والسكتة الدماغية "
-            "والعيون والرمد والجهاز الهضمي والمناظير والجراحة العامة وجراحة المخ والأعصاب والعمود الفقري "
-            "وجراحة العظام والكسور والروماتيزم والباطنة والحميات والحساسية والجلدية)"
+        specialty = resolve_emergency_specialty_ar(
+            symptom_category=rf_eval.primary_category,
+            red_flags_detected=rf_eval.matched_phrases_ar,
+            user_input=scrubbed_text,
+            normalized_text=norm_input,
+            matched_rules=rf_eval.matched_rules,
         )
         doc_ids = rf_eval.linked_doc_ids or ["NHS-CARDIO-001"]
         citations = [_get_default_citation(doc_id) for doc_id in doc_ids]

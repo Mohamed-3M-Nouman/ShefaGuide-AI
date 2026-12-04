@@ -395,13 +395,16 @@ def test_supremacy_rule_and_emergency_lock_on_medgemma_emergency() -> None:
     assert result is not None
     assert result.verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION
     assert "urgency_downgrade_blocked" in result.filtered_violations
-    assert result.recommended_specialty_ar == EMERGENCY_SPECIALTY_LOCK_AR
+    expected_cardio_emergency = f"{EMERGENCY_SPECIALTY_LOCK_AR} (قسم القلب والصدر)"
+    assert result.recommended_specialty_ar == expected_cardio_emergency
+    assert "العيون" not in result.recommended_specialty_ar
+    assert "العظام" not in result.recommended_specialty_ar
     assert result.clarifying_questions == []
 
     triage_response = _to_triage_response(result, citations)
     assert triage_response.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION
     assert triage_response.escalation_triggered is True
-    assert triage_response.recommended_specialty == EMERGENCY_SPECIALTY_LOCK_AR
+    assert triage_response.recommended_specialty == expected_cardio_emergency
 
 
 def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_cap() -> None:
