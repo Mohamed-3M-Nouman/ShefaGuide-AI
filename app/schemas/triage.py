@@ -237,6 +237,17 @@ class EscalationUpdateRequest(BaseModel):
         return value
 
 
+class AuditDocReference(BaseModel):
+    """Reference document metadata for clickable audit trail source links."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    doc_id: str
+    url: str
+    title: str | None = None
+    source: str | None = None
+
+
 class AuditLogItem(BaseModel):
     """Zero-PHI audit log entry for clinical interaction audit trail."""
 
@@ -250,6 +261,7 @@ class AuditLogItem(BaseModel):
     urgency_level: int
     recommended_specialty: str | None = None
     retrieved_doc_ids: list[str] = Field(default_factory=list)
+    retrieved_docs: list[AuditDocReference] = Field(default_factory=list)
     escalation_triggered: bool = False
     latency_ms: float | None = None
 
