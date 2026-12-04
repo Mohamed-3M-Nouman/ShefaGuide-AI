@@ -31,18 +31,45 @@ export function clearAuthToken() {
 }
 
 async function authRequest(path, options = {}) {
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    ...options,
-    headers: {
-      Accept: "application/json",
-      ...(options.body ? { "Content-Type": "application/json" } : {}),
-      ...options.headers,
-    },
-  });
+  const controller = new AbortController();
+  const timeoutId = window.setTimeout(() => controller.abort(), 30000);
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}${path}`, {
+      ...options,
+      signal: options.signal || controller.signal,
+      headers: {
+        Accept: "application/json",
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+        ...options.headers,
+      },
+    });
+  } catch (err) {
+    if (err?.name === "AbortError") {
+      const timeoutError = new Error(
+        "انتهت مهلة الاتصال بالخادم. تأكد من تشغيل الخادم وقاعدة البيانات وحاول مرة أخرى.",
+        { cause: err }
+      );
+      timeoutError.status = 504;
+      throw timeoutError;
+    }
+    throw new Error(
+      "تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الـ Backend على المنفذ 8000 وحاول مرة أخرى.",
+      { cause: err }
+    );
+  } finally {
+    window.clearTimeout(timeoutId);
+  }
   const data = await response.json().catch(() => null);
   if (!response.ok) {
+    const fallbackMsg =
+      response.status === 503
+        ? "قاعدة بيانات الحسابات غير متاحة حالياً. تأكد من تشغيل قاعدة البيانات وحاول مرة أخرى."
+        : `تعذر إكمال الطلب (${response.status})`;
     const error = new Error(
-      formatErrorDetail(data, `تعذر إكمال الطلب (${response.status})`)
+      response.status === 503
+        ? fallbackMsg
+        : formatErrorDetail(data, fallbackMsg)
     );
     error.status = response.status;
     throw error;

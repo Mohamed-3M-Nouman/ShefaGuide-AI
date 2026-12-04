@@ -322,7 +322,11 @@ async def ensure_db_engine(state: Any) -> AsyncEngine | None:
             logger.info("Zero-PHI audit database initialized successfully.")
             return candidate
         except Exception as exc:  # noqa: BLE001
-            logger.warning("Audit DB init deferred / unreachable: %s", exc)
+            logger.warning(
+                "Audit DB init deferred / unreachable (%s): %s",
+                type(exc).__name__,
+                exc,
+            )
             if candidate is not None:
                 try:
                     await candidate.dispose()

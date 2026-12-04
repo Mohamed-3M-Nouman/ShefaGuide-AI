@@ -1,6 +1,10 @@
 import { useState, useCallback } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { useApp } from "../context/appContext";
+import {
+  EGYPT_GOVERNORATE_COORDS,
+  requestBrowserLocation,
+} from "../utils/geolocation";
 
 const inputClass =
   "w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
@@ -29,11 +33,7 @@ export default function AuthPage() {
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const applyGeoPosition = useCallback(
-    (position) => {
-      const nextCoords = {
-        latitude: Number(position.coords.latitude.toFixed(6)),
-        longitude: Number(position.coords.longitude.toFixed(6)),
-      };
+    (nextCoords) => {
       setCoords(nextCoords);
       setGeoStatus("granted");
       setGeoErrorMsg("");
@@ -42,7 +42,7 @@ export default function AuthPage() {
     [updatePatientVault]
   );
 
-  const requestLocation = useCallback(() => {
+  const requestLocation = useCallback(async () => {
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGeoStatus("unsupported");
       setGeoErrorMsg("متصفحك الحالي لا يدعم خدمة تحديد الموقع (GPS). يمكنك المتابعة بشكل طبيعي.");
@@ -50,25 +50,36 @@ export default function AuthPage() {
     }
     setGeoStatus("locating");
     setGeoErrorMsg("");
-    navigator.geolocation.getCurrentPosition(
-      applyGeoPosition,
-      (error) => {
-        if (error?.code === 1) {
-          setGeoStatus("denied");
-          setGeoErrorMsg(
-            "تم رفض إذن الموقع الجغرافي. يمكنك المتابعة بشكل طبيعي أو تفعيل الإذن من إعدادات المتصفح لاحقاً."
-          );
-        } else if (error?.code === 3) {
-          setGeoStatus("timeout");
-          setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. يمكنك المحاولة مرة أخرى أو المتابعة بدون GPS.");
-        } else {
-          setGeoStatus("unavailable");
-          setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
-        }
-      },
-      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
-    );
+    try {
+      const nextCoords = await requestBrowserLocation();
+      applyGeoPosition(nextCoords);
+    } catch (error) {
+      if (error?.code === 1) {
+        setGeoStatus("denied");
+        setGeoErrorMsg(
+          "تم رفض إذن الموقع الجغرافي. يمكنك المتابعة بشكل طبيعي أو تفعيل الإذن من إعدادات المتصفح لاحقاً."
+        );
+      } else if (error?.code === 3) {
+        setGeoStatus("timeout");
+        setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. تأكد من تفعيل خدمة الموقع في Windows أو تابع بدون GPS.");
+      } else {
+        setGeoStatus("unavailable");
+        setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
+      }
+    }
   }, [applyGeoPosition]);
+
+  const handleGovernorateChange = useCallback(
+    (event) => {
+      const selectedId = event.target.value;
+      if (!selectedId) return;
+      const gov = EGYPT_GOVERNORATE_COORDS.find((item) => item.id === selectedId);
+      if (gov) {
+        applyGeoPosition({ latitude: gov.latitude, longitude: gov.longitude });
+      }
+    },
+    [applyGeoPosition]
+  );
 
   if (authStatus === "loading") {
     return (
@@ -246,14 +257,29 @@ export default function AuthPage() {
                       : "اختياري: حدد موقعك الجغرافي لترشيح أقرب 3 مستشفيات عند الحاجة"}
                   </span>
                 </div>
-                <button
-                  type="button"
-                  onClick={requestLocation}
-                  disabled={geoStatus === "locating" || geoStatus === "unsupported"}
-                  className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
-                >
-                  {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={requestLocation}
+                    disabled={geoStatus === "locating" || geoStatus === "unsupported"}
+                    className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+                  >
+                    {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
+                  </button>
+                  <select
+                    aria-label="اختر محافظتك يدوياً"
+                    defaultValue=""
+                    onChange={handleGovernorateChange}
+                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 outline-none focus:border-[#0D9488] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
+                  >
+                    <option value="">🗺️ أو اختر محافظتك...</option>
+                    {EGYPT_GOVERNORATE_COORDS.map((gov) => (
+                      <option key={gov.id} value={gov.id}>
+                        {gov.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
               {geoErrorMsg && (
                 <p

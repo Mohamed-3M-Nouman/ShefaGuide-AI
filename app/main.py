@@ -653,6 +653,12 @@ def create_app() -> FastAPI:
             except Exception:
                 pass
             app.state.db_engine = None
+        try:
+            from app.rag.retriever import close_shared_retriever
+
+            close_shared_retriever()
+        except Exception:
+            pass
 
     app = FastAPI(
         title=settings.APP_NAME,

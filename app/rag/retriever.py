@@ -222,6 +222,17 @@ def get_shared_retriever() -> HybridRetriever:
     return _shared_retriever
 
 
+def close_shared_retriever() -> None:
+    """Close the process-wide Qdrant client on shutdown so embedded `.qdrant` releases its lock."""
+    global _shared_retriever
+    if _shared_retriever is not None:
+        try:
+            _shared_retriever.client.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _shared_retriever = None
+
+
 def _fallback_local_citations(complaint: str, top_k: int) -> list[SourceCitation]:
     """Fallback to matching local corpus chunks when HybridRetriever is unavailable."""
     from app.rag.ingest import load_corpus
