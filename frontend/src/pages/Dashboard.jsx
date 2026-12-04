@@ -39,6 +39,21 @@ function formatDate(isoString) {
   }
 }
 
+function resolveEffectiveUrgency(record, forceEscalated = false) {
+  const rawLevel = Number(record?.urgency_level ?? 1);
+  const specialty = String(record?.recommended_specialty || "");
+  const isHospitalLookup = specialty.includes("أقرب مستشفى");
+  const isEmergency =
+    Boolean(forceEscalated) ||
+    Boolean(record?.escalation_triggered) ||
+    (!isHospitalLookup &&
+      (specialty.includes("طوارئ") || specialty.includes("الإسعاف")));
+  if (isEmergency && rawLevel < 4) {
+    return 4;
+  }
+  return Number.isFinite(rawLevel) && rawLevel >= 1 ? rawLevel : 1;
+}
+
 function getUrgencyBadgeClass(urgencyLevel) {
   if (urgencyLevel === 4) {
     return "bg-red-100 text-red-800 dark:bg-red-950/80 dark:text-red-200 border border-red-200 dark:border-red-900";
@@ -50,6 +65,12 @@ function getUrgencyBadgeClass(urgencyLevel) {
     return "bg-sky-100 text-sky-800 dark:bg-sky-950/80 dark:text-sky-200 border border-sky-200 dark:border-sky-900";
   }
   return "bg-emerald-100 text-emerald-800 dark:bg-emerald-950/80 dark:text-emerald-200 border border-emerald-200 dark:border-emerald-900";
+}
+
+function formatLatencySeconds(msValue) {
+  const num = Number(msValue);
+  if (!Number.isFinite(num) || num <= 0) return "0.0 ثانية";
+  return `${(num / 1000).toFixed(1)} ثانية`;
 }
 
 function getAuditDocRefs(log) {
@@ -73,6 +94,8 @@ export default function Dashboard() {
 
   const [auditLogs, setAuditLogs] = useState([]);
   const [expandedSessions, setExpandedSessions] = useState(() => ({}));
+  const [auditSearchQuery, setAuditSearchQuery] = useState("");
+  const [auditLevelFilter, setAuditLevelFilter] = useState("all");
   const [adminErrors, setAdminErrors] = useState([]);
   const [isLoadingErrors, setIsLoadingErrors] = useState(true);
   const [errorsError, setErrorsError] = useState(null);
@@ -547,7 +570,8 @@ export default function Dashboard() {
         return ta - tb;
       });
       const latestLog = sortedAsc[sortedAsc.length - 1];
-      const hasEscalation = sortedAsc.some((l) => Boolean(l.escalation_triggered));
+      const hasEscalation = sortedAsc.some((l) => resolveEffectiveUrgency(l) === 4);
+      const effectiveUrgency = Math.max(...sortedAsc.map((l) => resolveEffectiveUrgency(l, hasEscalation)));
 
       const uniqueDocsMap = new Map();
       for (const l of sortedAsc) {
@@ -571,6 +595,7 @@ export default function Dashboard() {
         logs: sortedAsc,
         latestLog,
         hasEscalation,
+        effectiveUrgency,
         uniqueDocs: Array.from(uniqueDocsMap.values()),
         avgLatencyMs: avgSessionLatency,
         latestTimeMs: latestLog?.created_at
@@ -582,9 +607,23 @@ export default function Dashboard() {
     return groups.sort((a, b) => b.latestTimeMs - a.latestTimeMs);
   }, [auditLogs]);
 
+  const filteredAuditSessions = useMemo(() => {
+    const q = auditSearchQuery.trim().toLowerCase();
+    return groupedAuditSessions.filter((group) => {
+      if (auditLevelFilter === "4" && group.effectiveUrgency !== 4) return false;
+      if (auditLevelFilter === "3" && group.effectiveUrgency !== 3) return false;
+      if (auditLevelFilter === "low" && group.effectiveUrgency > 2) return false;
+      if (!q) return true;
+      const inSession = String(group.session_id || "").toLowerCase().includes(q);
+      const inInput = group.logs.some((l) => String(l.scrubbed_input || "").toLowerCase().includes(q));
+      const inSpecialty = group.logs.some((l) => String(l.recommended_specialty || "").toLowerCase().includes(q));
+      return inSession || inInput || inSpecialty;
+    });
+  }, [groupedAuditSessions, auditSearchQuery, auditLevelFilter]);
+
   const allAuditExpanded =
-    groupedAuditSessions.length > 0 &&
-    groupedAuditSessions.every((g) => Boolean(expandedSessions[g.session_id]));
+    filteredAuditSessions.length > 0 &&
+    filteredAuditSessions.every((g) => Boolean(expandedSessions[g.session_id]));
 
   const toggleSessionExpand = useCallback((sessionId) => {
     setExpandedSessions((prev) => ({
@@ -596,16 +635,16 @@ export default function Dashboard() {
   const toggleExpandAllSessions = useCallback(() => {
     setExpandedSessions((prev) => {
       const currentlyAll =
-        groupedAuditSessions.length > 0 &&
-        groupedAuditSessions.every((g) => Boolean(prev[g.session_id]));
+        filteredAuditSessions.length > 0 &&
+        filteredAuditSessions.every((g) => Boolean(prev[g.session_id]));
       if (currentlyAll) return {};
       const next = {};
-      for (const g of groupedAuditSessions) {
+      for (const g of filteredAuditSessions) {
         next[g.session_id] = true;
       }
       return next;
     });
-  }, [groupedAuditSessions]);
+  }, [filteredAuditSessions]);
 
   const renderDocLinks = (docs, maxVisible = null) => {
     if (!docs || docs.length === 0) {
@@ -775,48 +814,14 @@ export default function Dashboard() {
                 📊
               </span>
             </div>
-            <p className="font-en mt-3 text-3xl font-black text-slate-900 dark:text-white">
-              {metrics.total_count}
+            <p className="mt-3 text-3xl font-black text-slate-900 dark:text-white">
+              {formatLatencySeconds(avgLatencyNumeric)}
             </p>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              إجمالي سجلات التدقيق المسجلة عبر المنظومة
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-red-200 bg-white p-5 shadow-xs dark:border-red-900/60 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-[#DC2626] dark:text-red-400">
-                بلاغات الطوارئ المصعدة (Level 4)
-              </p>
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-red-50 text-sm dark:bg-red-950">
-                🚨
-              </span>
-            </div>
-            <p className="font-en mt-3 text-3xl font-black text-[#DC2626] dark:text-red-400">
-              {metrics.escalated_count}
-            </p>
-            <p className="mt-1 text-xs text-red-600 dark:text-red-300">
-              حالات حرجة تم تصعيدها للطوارئ
-            </p>
-          </div>
-
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                متوسط زمن الاستجابة (Latency)
-              </p>
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-indigo-50 text-sm dark:bg-indigo-950">
-                ⚡
-              </span>
-            </div>
-            <p className="font-en mt-3 text-3xl font-black text-slate-900 dark:text-white">
-              <span dir="ltr" className="inline-block">
-                {Number.isFinite(avgLatencyNumeric) ? avgLatencyNumeric.toFixed(1) : "0.0"}{" "}
-                <span className="text-sm font-semibold text-slate-500">ms</span>
-              </span>
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              متوسط سرعة الفرز واستخراج التوصيات
+              <span dir="ltr" className="font-en font-semibold">
+                ({Number.isFinite(avgLatencyNumeric) ? Math.round(avgLatencyNumeric).toLocaleString("en-US") : "0"} ms)
+              </span>{" "}
+              • متوسط سرعة الفرز واستخراج التوصيات
             </p>
           </div>
         </div>
@@ -1013,7 +1018,7 @@ export default function Dashboard() {
             {groupedAuditSessions.length > 0 && (
               <div className="flex flex-wrap items-center gap-2.5">
                 <span className="rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300">
-                  {groupedAuditSessions.length} جلسة • {auditLogs.length} سجل
+                  {filteredAuditSessions.length} من {groupedAuditSessions.length} جلسة • {auditLogs.length} سجل
                 </span>
                 <button
                   type="button"
@@ -1025,6 +1030,42 @@ export default function Dashboard() {
               </div>
             )}
           </div>
+
+          {groupedAuditSessions.length > 0 && (
+            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/60 px-4 py-3 sm:px-5 dark:border-slate-800 dark:bg-slate-800/30">
+              <div className="relative flex-1 min-w-[220px] max-w-md">
+                <input
+                  type="search"
+                  value={auditSearchQuery}
+                  onChange={(e) => setAuditSearchQuery(e.target.value)}
+                  placeholder="بحث برقم الجلسة (sess-...) أو الشكوى أو التخصص..."
+                  aria-label="بحث في سجل التدقيق"
+                  className="w-full rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: "all", label: "الكل" },
+                  { id: "4", label: "🚨 مستوى 4 (طوارئ)" },
+                  { id: "3", label: "🟠 مستوى 3" },
+                  { id: "low", label: "🟢 مستوى 1-2" },
+                ].map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setAuditLevelFilter(opt.id)}
+                    className={`rounded-xl px-3 py-1.5 text-xs font-bold transition-colors cursor-pointer ${
+                      auditLevelFilter === opt.id
+                        ? "bg-[#0D9488] text-white shadow-xs"
+                        : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
 
           {auditError && (
             <div role="alert" className="m-4 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-200">
@@ -1069,17 +1110,19 @@ export default function Dashboard() {
                       جاري تحميل سجلات التدقيق...
                     </td>
                   </tr>
-                ) : groupedAuditSessions.length === 0 ? (
+                ) : filteredAuditSessions.length === 0 ? (
                   <tr>
                     <td
                       colSpan={7}
                       className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
                     >
-                      لا توجد سجلات تدقيق مسجلة حتى الآن.
+                      {groupedAuditSessions.length === 0
+                        ? "لا توجد سجلات تدقيق مسجلة حتى الآن."
+                        : "لا توجد جلسات مطابقة لعبارة البحث أو مستوى الخطورة المحدد."}
                     </td>
                   </tr>
                 ) : (
-                  groupedAuditSessions.map((group) => {
+                  filteredAuditSessions.map((group) => {
                     const isExpanded = Boolean(expandedSessions[group.session_id]);
                     const latest = group.latestLog;
                     const hasAvgLatency =
@@ -1147,10 +1190,12 @@ export default function Dashboard() {
                           <td className="whitespace-nowrap p-3.5">
                             <span
                               className={`inline-block rounded-full px-2.5 py-0.5 text-xs font-bold ${getUrgencyBadgeClass(
-                                latest.urgency_level
+                                group.effectiveUrgency
                               )}`}
                             >
-                              مستوى {latest.urgency_level}
+                              {group.effectiveUrgency === 4
+                                ? "مستوى 4 • طوارئ"
+                                : `مستوى ${group.effectiveUrgency}`}
                             </span>
                           </td>
                           <td className="p-3.5 max-w-[210px] text-xs font-medium text-slate-800 dark:text-slate-200">
@@ -1159,11 +1204,14 @@ export default function Dashboard() {
                           <td className="p-3.5 max-w-[260px]">
                             {renderDocLinks(group.uniqueDocs, 3)}
                           </td>
-                          <td className="font-en whitespace-nowrap p-3.5 text-xs font-semibold text-slate-600 dark:text-slate-300">
+                          <td className="whitespace-nowrap p-3.5 text-xs font-semibold text-slate-700 dark:text-slate-200">
                             {hasAvgLatency ? (
-                              <span dir="ltr" className="inline-block">
-                                {group.avgLatencyMs.toFixed(1)} ms
-                              </span>
+                              <div className="flex flex-col">
+                                <span>{formatLatencySeconds(group.avgLatencyMs)}</span>
+                                <span dir="ltr" className="font-en text-[10px] font-normal text-slate-400">
+                                  {Math.round(group.avgLatencyMs).toLocaleString("en-US")} ms
+                                </span>
+                              </div>
                             ) : (
                               "—"
                             )}
@@ -1208,13 +1256,18 @@ export default function Dashboard() {
                                             <span className="font-en rounded-lg bg-slate-200/80 px-2 py-0.5 text-[11px] font-extrabold text-slate-700 dark:bg-slate-700 dark:text-slate-200">
                                               #{idx + 1}
                                             </span>
-                                            <span
-                                              className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold ${getUrgencyBadgeClass(
-                                                turn.urgency_level
-                                              )}`}
-                                            >
-                                              مستوى {turn.urgency_level}
-                                            </span>
+                                            {(() => {
+                                              const turnLevel = resolveEffectiveUrgency(turn, group.hasEscalation);
+                                              return (
+                                                <span
+                                                  className={`inline-block rounded-full px-2.5 py-0.5 text-[11px] font-bold ${getUrgencyBadgeClass(
+                                                    turnLevel
+                                                  )}`}
+                                                >
+                                                  {turnLevel === 4 ? "مستوى 4 • طوارئ" : `مستوى ${turnLevel}`}
+                                                </span>
+                                              );
+                                            })()}
                                             {turn.escalation_triggered && (
                                               <span className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-bold text-red-800 dark:bg-red-950 dark:text-red-200">
                                                 🚨 تصعيد طارئ
@@ -1226,10 +1279,13 @@ export default function Dashboard() {
                                           </div>
                                           <div className="flex items-center gap-3 text-[11px] text-slate-500 dark:text-slate-400">
                                             {turnHasLatency && (
-                                              <span dir="ltr" className="font-en font-semibold">
-                                                ⚡ {Number(turn.latency_ms).toFixed(1)} ms
-                                              </span>
-                                            )}
+                                                <span className="font-semibold">
+                                                  ⚡ {formatLatencySeconds(turn.latency_ms)}{" "}
+                                                  <span dir="ltr" className="font-en font-normal text-slate-400">
+                                                    ({Math.round(Number(turn.latency_ms)).toLocaleString("en-US")} ms)
+                                                  </span>
+                                                </span>
+                                              )}
                                             <span>{formatDate(turn.created_at)}</span>
                                           </div>
                                         </div>

@@ -42,7 +42,9 @@ from app.schemas.triage import (
 def reset_rate_limiter_state() -> Generator[None, None, None]:
     """Ensure in-memory rate limiter is reset before and after every test."""
     rate_limiter.reset()
+    rate_limiter.window_seconds = 600
     yield
+    rate_limiter.window_seconds = None
     rate_limiter.reset()
 
 

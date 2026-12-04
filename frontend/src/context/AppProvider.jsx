@@ -16,12 +16,14 @@ const INITIAL_VAULT = {
   governorate: "",
   chronicConditions: [],
   allergies: "",
+  latitude: null,
+  longitude: null,
 };
 
 const INITIAL_GUEST_AUTH = {
   mode: "guest",
   role: "guest",
-  name: "زائر (بدون بيانات)",
+  name: "زائر (وضع الضيف)",
   email: "",
   id: null,
 };
@@ -29,7 +31,7 @@ const INITIAL_GUEST_AUTH = {
 function createEmptySession(index = 1) {
   return {
     id: "sess-" + crypto.randomUUID().slice(0, 10),
-    title: `محادثة فرز #${index}`,
+    title: `${"جلسة فرز #" + index}`,
     createdAt: new Date().toISOString(),
     messages: [],
   };
@@ -87,6 +89,52 @@ function splitProfileList(value) {
     .filter(Boolean);
 }
 
+const USER_HISTORY_STORAGE_PREFIX = "shefaguide_user_history_v1:";
+
+function getUserHistoryStorageKey(user) {
+  const identifier = user?.id || user?.email;
+  return identifier ? `${USER_HISTORY_STORAGE_PREFIX}${String(identifier).toLowerCase()}` : null;
+}
+
+function readUserHistoryFromStorage(user) {
+  if (typeof window === "undefined") return null;
+  const key = getUserHistoryStorageKey(user);
+  if (!key) return null;
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    const sessions = Array.isArray(parsed?.sessions) && parsed.sessions.length > 0 ? parsed.sessions : null;
+    const savedPasses = Array.isArray(parsed?.savedPasses) ? parsed.savedPasses : [];
+    const activeSessionId = typeof parsed?.activeSessionId === "string" ? parsed.activeSessionId : null;
+    return { sessions, savedPasses, activeSessionId };
+  } catch {
+    return null;
+  }
+}
+
+function writeUserHistoryToStorage(user, payload) {
+  if (typeof window === "undefined") return;
+  const key = getUserHistoryStorageKey(user);
+  if (!key) return;
+  try {
+    window.localStorage.setItem(key, JSON.stringify(payload));
+  } catch {
+    // ignore quota errors
+  }
+}
+
+function removeUserHistoryFromStorage(user) {
+  if (typeof window === "undefined") return;
+  const key = getUserHistoryStorageKey(user);
+  if (!key) return;
+  try {
+    window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
 export default function AppProvider({ children }) {
   const [theme, setTheme] = useState("light");
   const [authUser, setAuthUser] = useState(INITIAL_GUEST_AUTH);
@@ -110,6 +158,15 @@ export default function AppProvider({ children }) {
   }, [theme]);
 
   useEffect(() => {
+    if (authStatus !== "authenticated" || !authUser?.id && !authUser?.email) return;
+    writeUserHistoryToStorage(authUser, {
+      sessions,
+      activeSessionId: currentSessionId,
+      savedPasses,
+    });
+  }, [authStatus, authUser, sessions, currentSessionId, savedPasses]);
+
+  useEffect(() => {
     let cancelled = false;
     async function restoreSession() {
       if (!getAuthToken()) {
@@ -119,11 +176,23 @@ export default function AppProvider({ children }) {
       try {
         const user = await fetchCurrentUser();
         if (cancelled) return;
-        // /auth/me validates the token but intentionally omits role from UserOut.
-        // Read the role claim only after that server-side validation succeeds.
         const role = readValidatedTokenRole() || "patient";
-        setAuthUser(toAuthUser(user, role));
-        setPatientVault(toPatientVault(user));
+        const nextAuthUser = toAuthUser(user, role);
+        setAuthUser(nextAuthUser);
+        const savedHistory = readUserHistoryFromStorage(nextAuthUser);
+        if (savedHistory?.sessions) {
+          setSessions(savedHistory.sessions);
+          setActiveSessionId(savedHistory.activeSessionId || savedHistory.sessions[0]?.id || null);
+        }
+        if (savedHistory) {
+          setSavedPasses(savedHistory.savedPasses);
+        }
+        const restoredVault = toPatientVault(user);
+        setPatientVault((prev) => ({
+          ...restoredVault,
+          latitude: prev.latitude ?? null,
+          longitude: prev.longitude ?? null,
+        }));
         setAuthStatus("authenticated");
       } catch (error) {
         if (cancelled) return;
@@ -151,14 +220,35 @@ export default function AppProvider({ children }) {
       throw new Error("استجابة المصادقة من الخادم غير مكتملة.");
     }
     setAuthToken(response.access_token);
-    setAuthUser(toAuthUser(response.user, response.role));
-    setPatientVault(toPatientVault(response.user));
+    const nextAuthUser = toAuthUser(response.user, response.role);
+    setAuthUser(nextAuthUser);
+    const savedHistory = readUserHistoryFromStorage(nextAuthUser);
+    if (savedHistory?.sessions) {
+      setSessions(savedHistory.sessions);
+      setActiveSessionId(savedHistory.activeSessionId || savedHistory.sessions[0]?.id || null);
+    } else {
+      const fresh = createEmptySession(1);
+      setSessions([fresh]);
+      setActiveSessionId(fresh.id);
+    }
+    setSavedPasses(savedHistory?.savedPasses || []);
+    const nextVault = toPatientVault(response.user);
+    setPatientVault((prev) => ({
+      ...nextVault,
+      latitude: prev.latitude ?? null,
+      longitude: prev.longitude ?? null,
+    }));
     setAuthStatus("authenticated");
     return response;
   }, []);
 
-  const login = useCallback(async (credentials) => {
-    return applyAuthResponse(await loginUser(credentials));
+  const login = useCallback(async ({ email, password, coords = null }) => {
+    const response = await loginUser({ email, password });
+    const applied = applyAuthResponse(response);
+    if (coords && typeof coords.latitude === "number" && typeof coords.longitude === "number") {
+      setPatientVault((prev) => ({ ...prev, ...coords }));
+    }
+    return applied;
   }, [applyAuthResponse]);
 
   const signup = useCallback(async (payload) => {
@@ -193,7 +283,14 @@ export default function AppProvider({ children }) {
 
   const clearPatientVault = useCallback(() => {
     setPatientVault(INITIAL_VAULT);
-  }, []);
+    if (authStatus === "authenticated") {
+      removeUserHistoryFromStorage(authUser);
+      const fresh = createEmptySession(1);
+      setSessions([fresh]);
+      setActiveSessionId(fresh.id);
+      setSavedPasses([]);
+    }
+  }, [authStatus, authUser]);
 
   const patientProfilePayload = useMemo(() => {
     const normalizedAge = normalizeArabicDigits(patientVault.age);
@@ -206,14 +303,24 @@ export default function AppProvider({ children }) {
         : patientVault.gender === "أنثى" || patientVault.gender === "female"
           ? "female"
           : null;
+    const hasCoords =
+      typeof patientVault.latitude === "number" &&
+      typeof patientVault.longitude === "number";
     const profile = {
       age: validAge,
       gender,
       chronic_conditions: splitProfileList(patientVault.chronicConditions),
       allergies: splitProfileList(patientVault.allergies),
+      ...(hasCoords
+        ? { latitude: patientVault.latitude, longitude: patientVault.longitude }
+        : {}),
     };
-    const hasData = profile.age !== null || profile.gender ||
-      profile.chronic_conditions.length || profile.allergies.length;
+    const hasData =
+      profile.age !== null ||
+      profile.gender ||
+      profile.chronic_conditions.length ||
+      profile.allergies.length ||
+      hasCoords;
     return hasData ? profile : null;
   }, [patientVault]);
 
@@ -264,16 +371,16 @@ export default function AppProvider({ children }) {
 
   const loadSamplePasses = useCallback(() => {
     const sampleComplaints = [
-      "ألم حاد ومفاجئ في الصدر مسمع في الكتف الأيسر مع تعرق وضيق تنفس",
-      "حرقان شديد في فم المعدة مع ارتجاع مستمر وصعوبة في البلع",
-      "إرهاق عام وخمول بسيط غير محدد منذ يومين",
-      "ألم خفيف في مفصل الركبة اليمنى بعد المشي لمسافات طويلة",
+      "عندي كحة ناشفة مع حرارة خفيفة من يومين ومفيش ضيق نفس",
+      "صداع نصفي من الصبح مع حساسية للضوء والغثيان خف شوية",
+      "وجع أسنان حاد بيزيد مع البارد والسخن من إمبارح",
+      "ألم خفيف في أسفل الظهر بعد شيل حاجة تقيلة ومفيش تنميل",
     ];
     const samples = mockResponses.map((resp, idx) => ({
       passId: `sample-pass-${idx + 1}`,
       sessionId: resp.session_id,
       createdAt: new Date(Date.now() - idx * 600000).toISOString(),
-      patientComplaint: sampleComplaints[idx] || "حالة استرشادية",
+      patientComplaint: sampleComplaints[idx] || "شكوى استرشادية",
       triageData: resp,
       patientVaultSnapshot: { ...patientVault },
     }));
@@ -343,3 +450,4 @@ export default function AppProvider({ children }) {
 
   return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
 }
+

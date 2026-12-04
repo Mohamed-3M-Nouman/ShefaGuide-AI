@@ -386,3 +386,40 @@ export function createEscalationEventSource({ replayRecent = false } = {}) {
   }
   return new EventSource(url.toString());
 }
+
+
+export async function fetchNearestHospitals({
+  latitude,
+  longitude,
+  limit = 3,
+  specialty_hint = null,
+  urgency_level = null,
+  signal,
+} = {}) {
+  const base = API_BASE_URL || window.location.origin;
+  const payload = {
+    latitude,
+    longitude,
+    limit,
+    ...(specialty_hint ? { specialty_hint } : {}),
+    ...(typeof urgency_level === "number" && urgency_level >= 1 && urgency_level <= 4
+      ? { urgency_level }
+      : {}),
+  };
+  const response = await fetch(`${base}/api/v1/hospitals/nearest`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Accept: "application/json",
+    },
+    body: JSON.stringify(payload),
+    signal,
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    throw new Error(
+      formatErrorDetail(errorData, `فشل جلب أقرب المستشفيات (${response.status})`)
+    );
+  }
+  return response.json();
+}

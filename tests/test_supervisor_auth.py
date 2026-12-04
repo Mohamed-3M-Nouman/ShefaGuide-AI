@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from fastapi.testclient import TestClient
 
+import app.main as main_module
 from app.core.config import settings
 from app.main import create_app
 
@@ -9,6 +10,13 @@ from app.main import create_app
 def test_supervisor_endpoints_enforce_x_supervisor_key(monkeypatch):
     monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", "top-secret-supervisor-key")
     monkeypatch.setenv("SKIP_QDRANT_AUTO_INGEST", "1")
+
+    async def _no_db(state):
+        state.db_engine = None
+        return None
+
+    monkeypatch.setattr(main_module, "ensure_db_engine", _no_db)
+
     app = create_app()
     app.state.db_engine = None
 

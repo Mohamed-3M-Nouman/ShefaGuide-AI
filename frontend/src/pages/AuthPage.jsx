@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useCallback } from "react";
 import { Navigate, useNavigate } from "react-router";
 import { useApp } from "../context/appContext";
 
@@ -11,7 +11,7 @@ function splitItems(value) {
 
 export default function AuthPage() {
   const navigate = useNavigate();
-  const { authUser, authStatus, login, signup, continueAsGuest } = useApp();
+  const { authUser, authStatus, login, signup, continueAsGuest, updatePatientVault } = useApp();
   const [activeTab, setActiveTab] = useState("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -20,24 +20,74 @@ export default function AuthPage() {
   const [gender, setGender] = useState("");
   const [chronicConditions, setChronicConditions] = useState("");
   const [allergies, setAllergies] = useState("");
+  const [coords, setCoords] = useState(null);
+  const [geoStatus, setGeoStatus] = useState(() =>
+    typeof navigator === "undefined" || !navigator.geolocation ? "unsupported" : "idle"
+  ); // idle | locating | granted | denied | timeout | unavailable | unsupported
+  const [geoErrorMsg, setGeoErrorMsg] = useState("");
   const [formNotice, setFormNotice] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
+
+  const applyGeoPosition = useCallback(
+    (position) => {
+      const nextCoords = {
+        latitude: Number(position.coords.latitude.toFixed(6)),
+        longitude: Number(position.coords.longitude.toFixed(6)),
+      };
+      setCoords(nextCoords);
+      setGeoStatus("granted");
+      setGeoErrorMsg("");
+      updatePatientVault(nextCoords);
+    },
+    [updatePatientVault]
+  );
+
+  const requestLocation = useCallback(() => {
+    if (typeof navigator === "undefined" || !navigator.geolocation) {
+      setGeoStatus("unsupported");
+      setGeoErrorMsg("متصفحك الحالي لا يدعم خدمة تحديد الموقع (GPS). يمكنك المتابعة بشكل طبيعي.");
+      return;
+    }
+    setGeoStatus("locating");
+    setGeoErrorMsg("");
+    navigator.geolocation.getCurrentPosition(
+      applyGeoPosition,
+      (error) => {
+        if (error?.code === 1) {
+          setGeoStatus("denied");
+          setGeoErrorMsg(
+            "تم رفض إذن الموقع الجغرافي. يمكنك المتابعة بشكل طبيعي أو تفعيل الإذن من إعدادات المتصفح لاحقاً."
+          );
+        } else if (error?.code === 3) {
+          setGeoStatus("timeout");
+          setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. يمكنك المحاولة مرة أخرى أو المتابعة بدون GPS.");
+        } else {
+          setGeoStatus("unavailable");
+          setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
+        }
+      },
+      { enableHighAccuracy: true, timeout: 8000, maximumAge: 60000 }
+    );
+  }, [applyGeoPosition]);
 
   if (authStatus === "loading") {
     return (
       <main className="flex flex-1 items-center justify-center p-8" aria-live="polite">
         <p className="text-sm font-semibold text-slate-600 dark:text-slate-300">
-          جارٍ التحقق من الجلسة...
+          جاري التحقق من الجلسة...
         </p>
       </main>
     );
   }
   if (authStatus === "authenticated") {
-    return <Navigate to={authUser.role === "admin" ? "/dashboard" : "/profile"} replace />;
+    return <Navigate to={authUser.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/'} replace />;
   }
 
   function handleGuestStart() {
     continueAsGuest();
+    if (coords) {
+      updatePatientVault(coords);
+    }
     navigate("/triage");
   }
 
@@ -63,7 +113,7 @@ export default function AuthPage() {
     setIsSubmitting(true);
     try {
       const response = activeTab === "login"
-        ? await login({ email: email.trim(), password })
+        ? await login({ email: email.trim(), password, coords })
         : await signup({
             name: name.trim(),
             email: email.trim(),
@@ -74,9 +124,9 @@ export default function AuthPage() {
             allergies: splitItems(allergies),
           });
       setPassword("");
-      navigate(response.role === "admin" ? "/dashboard" : "/profile", { replace: true });
+      navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
     } catch (error) {
-      setFormNotice(error?.message || "تعذر إكمال تسجيل الدخول. حاول مرة أخرى.");
+      setFormNotice(error?.message || "تعذر إتمام العملية بنجاح. حاول مرة أخرى.");
     } finally {
       setIsSubmitting(false);
     }
@@ -89,27 +139,28 @@ export default function AuthPage() {
           <div className="space-y-4">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-3 py-1 text-xs font-bold text-emerald-900 dark:bg-emerald-950 dark:text-emerald-300">
               <span>🔒</span>
-              <span>وضع الزائر متاح بدون تسجيل</span>
+              <span>وضع الزائر بدون إنشاء حساب</span>
             </span>
             <h1 className="text-2xl font-black text-slate-900 dark:text-white">
-              ابدأ الفرز الطبي بالطريقة المناسبة لك
+              ابدأ الفرز الطبي السريع والمباشر الآن
             </h1>
             <p className="text-sm leading-7 text-slate-600 dark:text-slate-300">
-              يمكنك متابعة الفرز كزائر، أو إنشاء حساب مريض لحفظ بيانات الحساب والملف الطبي
-              على الخادم واستخدامها عند استعادة الجلسة.
+              يمكنك البدء فوراً كزائر دون تسجيل بيانات شخصية مع الحفاظ على تجربة الفرز الذكي
+              وتوجيه المستشفيات حسب موقعك GPS أو من خلال حسابك الشخصي.
             </p>
             <ul className="space-y-2 text-xs text-slate-700 dark:text-slate-300">
-              <li>✓ إدخال نصي وصوتي باللهجة المصرية</li>
-              <li>✓ بطاقة عرض للطبيب قابلة للطباعة</li>
-              <li>✓ لا يتم تخزين كلمة المرور في المتصفح</li>
+              <li>• فرز سريري فوري باللهجة المصرية</li>
+              <li>• ترشيح أقرب 3 مستشفيات عبر موقع GPS</li>
+              <li>• حفظ السجل والملف الطبي للحسابات</li>
+              <li>• لا يتم حفظ بيانات شخصية في وضع الزائر</li>
             </ul>
           </div>
           <button
             type="button"
             onClick={handleGuestStart}
-            className="mt-6 w-full rounded-2xl bg-[#0D9488] px-5 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-colors hover:bg-teal-700"
+            className="mt-6 w-full rounded-2xl bg-[#0D9488] px-5 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-colors hover:bg-teal-700 cursor-pointer"
           >
-            المتابعة كزائر بدون بيانات
+            الاستمرار كزائر بدون حساب
           </button>
         </section>
 
@@ -117,7 +168,7 @@ export default function AuthPage() {
           <div className="flex items-center gap-2 rounded-2xl bg-slate-100 p-1.5 dark:bg-slate-800">
             {[
               { id: "login", label: "تسجيل الدخول" },
-              { id: "signup", label: "إنشاء حساب مريض" },
+              { id: "signup", label: "إنشاء حساب جديد" },
             ].map((tab) => (
               <button
                 key={tab.id}
@@ -126,7 +177,7 @@ export default function AuthPage() {
                   setActiveTab(tab.id);
                   setFormNotice("");
                 }}
-                className={`flex-1 rounded-xl py-2.5 text-sm font-bold transition-all ${
+                className={`flex-1 rounded-xl py-2.5 text-sm font-bold transition-all cursor-pointer ${
                   activeTab === tab.id
                     ? "bg-white text-slate-900 shadow-xs dark:bg-slate-900 dark:text-white"
                     : "text-slate-600 hover:text-slate-900 dark:text-slate-300"
@@ -161,12 +212,12 @@ export default function AuthPage() {
                   </div>
                 </div>
                 <div>
-                  <label htmlFor="auth-conditions" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">الأمراض المزمنة (افصل بينها بفاصلة)</label>
+                  <label htmlFor="auth-conditions" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">أمراض مزمنة (مفصولة بفاصلة)</label>
                   <input id="auth-conditions" className={inputClass} value={chronicConditions} onChange={(e) => setChronicConditions(e.target.value)} placeholder="السكري، ضغط الدم" />
                 </div>
                 <div>
-                  <label htmlFor="auth-allergies" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">الحساسية (اختياري)</label>
-                  <input id="auth-allergies" className={inputClass} value={allergies} onChange={(e) => setAllergies(e.target.value)} placeholder="البنسلين، المأكولات البحرية" />
+                  <label htmlFor="auth-allergies" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">حساسية (اختياري)</label>
+                  <input id="auth-allergies" className={inputClass} value={allergies} onChange={(e) => setAllergies(e.target.value)} placeholder="بنسلين، أسبرين، فول سوداني" />
                 </div>
               </>
             )}
@@ -180,6 +231,40 @@ export default function AuthPage() {
               <input id="auth-password" className={`${inputClass} font-en`} type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
             </div>
 
+            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side) */}
+            <div className="rounded-2xl border border-teal-200/80 bg-teal-50/60 p-3.5 dark:border-teal-800/60 dark:bg-teal-950/30">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
+                  <span>📍</span>
+                  <span>
+                    {geoStatus === "granted" && coords
+                      ? "تم تحديد موقعك الجغرافي محلياً بنجاح (يُستخدم فقط لترشيح أقرب المستشفيات)"
+                      : geoStatus === "locating"
+                      ? "جاري تحديد موقعك الجغرافي (GPS)..."
+                      : geoStatus === "unsupported"
+                      ? "متصفحك لا يدعم خدمة الموقع الجغرافي GPS"
+                      : "اختياري: حدد موقعك الجغرافي لترشيح أقرب 3 مستشفيات عند الحاجة"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={requestLocation}
+                  disabled={geoStatus === "locating" || geoStatus === "unsupported"}
+                  className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+                >
+                  {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
+                </button>
+              </div>
+              {geoErrorMsg && (
+                <p
+                  role="status"
+                  className="mt-2 rounded-lg bg-amber-50 px-2.5 py-1.5 text-[11px] font-semibold text-amber-900 dark:bg-amber-950/50 dark:text-amber-200"
+                >
+                  {geoErrorMsg}
+                </p>
+              )}
+            </div>
+
             {formNotice && (
               <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
                 {formNotice}
@@ -189,9 +274,9 @@ export default function AuthPage() {
             <button
               type="submit"
               disabled={isSubmitting}
-              className="w-full rounded-2xl bg-[#4F46E5] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="w-full rounded-2xl bg-[#4F46E5] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
             >
-              {isSubmitting ? "جارٍ الاتصال بالخادم..." : activeTab === "login" ? "تسجيل الدخول" : "إنشاء الحساب"}
+              {isSubmitting ? "جاري تنفيذ الطلب..." : activeTab === "login" ? "تسجيل الدخول" : "إنشاء الحساب"}
             </button>
           </form>
         </section>
