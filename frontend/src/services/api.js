@@ -47,13 +47,15 @@ async function authRequest(path, options = {}) {
   } catch (err) {
     if (err?.name === "AbortError") {
       const timeoutError = new Error(
-        "انتهت مهلة الاتصال بالخادم. تأكد من تشغيل الخادم وقاعدة البيانات وحاول مرة أخرى."
+        "انتهت مهلة الاتصال بالخادم. تأكد من تشغيل الخادم وقاعدة البيانات وحاول مرة أخرى.",
+        { cause: err }
       );
       timeoutError.status = 504;
       throw timeoutError;
     }
     throw new Error(
-      "تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الـ Backend على المنفذ 8000 وحاول مرة أخرى."
+      "تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الـ Backend على المنفذ 8000 وحاول مرة أخرى.",
+      { cause: err }
     );
   } finally {
     window.clearTimeout(timeoutId);
