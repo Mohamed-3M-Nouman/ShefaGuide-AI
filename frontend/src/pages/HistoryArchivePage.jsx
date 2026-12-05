@@ -22,8 +22,13 @@ const BADGE_MAP = {
 };
 
 export default function HistoryArchivePage() {
-  const { savedPasses, openDoctorPass, loadSamplePasses, clearSavedPasses } =
-    useApp();
+  const {
+    authStatus,
+    savedPasses,
+    openDoctorPass,
+    loadSamplePasses,
+    clearSavedPasses,
+  } = useApp();
   const [urgencyFilter, setUrgencyFilter] = useState("all");
 
   const filteredPasses = savedPasses.filter((item) => {
@@ -38,10 +43,12 @@ export default function HistoryArchivePage() {
         <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 pb-5 dark:border-slate-800">
           <div>
             <h1 className="text-2xl font-black text-slate-900 dark:text-white">
-              أرشيف بطاقات العرض على الطبيب (الجلسة الحالية)
+              أرشيف بطاقات العرض على الطبيب
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
-              جميع البطاقات محفوظة مؤقتاً في ذاكرة التشغيل (RAM) فقط وتُمحى تلقائياً عند إغلاق التبويب.
+              {authStatus === "authenticated"
+                ? "تُحفظ البطاقات في هذا المتصفح فقط لهذا الحساب، ولا تتم مزامنتها مع الأجهزة الأخرى. تبقى حتى تحذفها أو تمسح بيانات الموقع."
+                : "تُحفظ البطاقات في ذاكرة الصفحة فقط وتختفي عند إغلاق التبويب."}
             </p>
           </div>
 
