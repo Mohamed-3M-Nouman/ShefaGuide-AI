@@ -42,7 +42,9 @@ export default function ChatInterface() {
     sessions,
     activeSession,
     activeSessionId,
+    authStatus,
     createNewSession,
+    deleteSession,
     selectSession,
     appendMessageToSession,
     recordSavedPass,
@@ -150,6 +152,32 @@ export default function ChatInterface() {
     setNetworkError(null);
     setAudioError(null);
     selectSession(sessionId);
+  }
+
+  function handleDeleteSession(session) {
+    const lastSessionNotice =
+      sessions.length === 1 ? " ستظهر جلسة فارغة جديدة تلقائيًا." : "";
+    const confirmed = window.confirm(
+      `هل تريد حذف "${session.title}"؟ سيتم حذف رسائل الجلسة وبطاقات الفرز المرتبطة بها من هذا المتصفح. لا يمكن التراجع عن ذلك.${lastSessionNotice}`
+    );
+    if (!confirmed) return;
+
+    const isActiveSession = session.id === activeSessionId;
+    if (isActiveSession) {
+      discardVoiceRecording({ clearInput: true });
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      setIsLoading(false);
+      setNetworkError(null);
+      setAudioError(null);
+    }
+
+    const result = deleteSession(session.id);
+    if (result.deleted && !result.persisted) {
+      setNetworkError(
+        "تم حذف الجلسة من الصفحة، لكن تعذر حفظ الحذف في تخزين هذا المتصفح. قد تعود بعد إعادة التحميل."
+      );
+    }
   }
 
   async function submitTriageText(rawText) {
@@ -756,30 +784,52 @@ export default function ChatInterface() {
 
         {/* In-Memory Conversation Sessions List */}
         <div className="min-h-0 flex-1 overflow-y-auto p-3 space-y-1.5">
-          <p className="px-2 py-1 text-[11px] font-bold text-slate-400">
-            جلسات الذاكرة المؤقتة ({sessions.length})
-          </p>
+          <div className="px-2 py-1">
+            <p className="text-[11px] font-bold text-slate-500">
+              {authStatus === "authenticated"
+                ? `محادثات محفوظة على هذا الجهاز (${sessions.length})`
+                : `جلسات الذاكرة المؤقتة (${sessions.length})`}
+            </p>
+            <p className="mt-1 text-[10px] leading-4 text-slate-400">
+              {authStatus === "authenticated"
+                ? "تُحفظ في هذا المتصفح فقط، ولا تتم مزامنتها مع أجهزتك الأخرى."
+                : "تختفي هذه الجلسات عند إغلاق التبويب."}
+            </p>
+          </div>
           {sessions.map((sess) => {
             const isCurrent = sess.id === activeSessionId;
             return (
-              <button
+              <div
                 key={sess.id}
-                type="button"
-                onClick={() => handleSelectSession(sess.id)}
-                className={`w-full rounded-xl px-3 py-2.5 text-start transition-colors cursor-pointer ${
-                  isCurrent
-                    ? "bg-teal-50 text-[#0D9488] border border-teal-200 font-bold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800"
-                    : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                }`}
+                className="flex items-stretch gap-1"
               >
-                <div className="truncate text-xs">{sess.title}</div>
-                <div className="mt-1 flex items-center justify-between text-[10px] opacity-70">
-                  <span className="font-en" dir="ltr">
-                    {sess.id}
-                  </span>
-                  <span>{sess.messages.length} رسالة</span>
-                </div>
-              </button>
+                <button
+                  type="button"
+                  onClick={() => handleSelectSession(sess.id)}
+                  className={`min-w-0 flex-1 rounded-xl px-3 py-2.5 text-start transition-colors cursor-pointer ${
+                    isCurrent
+                      ? "bg-teal-50 text-[#0D9488] border border-teal-200 font-bold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800"
+                      : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <div className="truncate text-xs">{sess.title}</div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] opacity-70">
+                    <span className="font-en truncate" dir="ltr">
+                      {sess.id}
+                    </span>
+                    <span className="shrink-0">{sess.messages.length} رسالة</span>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleDeleteSession(sess)}
+                  aria-label={`حذف جلسة ${sess.title}`}
+                  title="حذف الجلسة وبطاقاتها المرتبطة"
+                  className="shrink-0 self-center rounded-lg px-2 py-2 text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                >
+                  حذف
+                </button>
+              </div>
             );
           })}
         </div>
@@ -1178,7 +1228,9 @@ export default function ChatInterface() {
 
               <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
                 <span>
-                  🔒 لا تكتب اسمك أو رقم تليفونك — الجلسة تعمل بخصوصية Zero-PHI في الذاكرة فقط.
+                  {authStatus === "authenticated"
+                    ? "🔒 تُحفظ محادثات حسابك على هذا المتصفح فقط؛ تجنب كتابة اسمك أو رقم هاتفك ويمكنك حذف الجلسة من القائمة."
+                    : "🔒 لا تكتب اسمك أو رقم هاتفك — المحادثة مؤقتة وتختفي عند إغلاق التبويب."}
                 </span>
                 <span className="font-en" dir="ltr">
                   {input.length}/1500

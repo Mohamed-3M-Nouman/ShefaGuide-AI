@@ -71,7 +71,7 @@ General-purpose LLMs struggle with these idioms, introducing dangerous hallucina
 - 🚫 **Strict Prohibition of Definitive Diagnoses:** The system never issues definitive statements like *"You have hepatitis"* or *"Your diagnosis is asthma"*.
 - 🚫 **Zero Medication or Dosage Prescriptions:** Absolute programmatic ban on proposing medication names (e.g., Augmentin, Cataflam, Panadol) or dosage schedules.
 - 🚑 **Instant Emergency Escalation:** Deterministic rules immediately elevate acute presentations to Level 4 emergency care without LLM latency.
-- 🔒 **Zero-PHI Guarantee:** Programmatic stripping of Egyptian National IDs, phone numbers, and full names before processing or persistence.
+- 🔒 **Backend Zero-PHI Guarantee:** Programmatic stripping of Egyptian National IDs, phone numbers, and full names before backend processing or persistence. Signed-in browser history is separate local storage and is described below.
 
 ---
 
@@ -129,6 +129,8 @@ flowchart TD
 - **Egyptian Mobile Numbers:** Captures standard national mobile numbers (`010`, `011`, `012`, `015`) across arbitrary spacing, dashes, and international prefixes (`+20`, `0020`).
 - **Introductory Name Sanitizer:** Identifies Arabic self-introduction templates (`أنا اسمي`, `اسمي`, `المريض`) and Egyptian honorifics (`مدام`, `الحاج`, `الأستاذ`, `دكتور`) while preserving clinical context.
 - **Defence-in-Depth:** Scrubbing runs at ingestion, gateway endpoints, vector search, database writes, and background worker threads.
+
+> **Browser-local history:** For signed-in users, chat sessions and saved doctor passes are also stored in the current browser's `localStorage` so they survive reloads. This copy is not synced to the server or other devices and can include the original text entered in chat. Delete a conversation from the triage sidebar to remove it and its linked saved passes from this browser; the server's scrubbed agent context is separate and expires after 15 minutes of inactivity.
 
 ### 2. Sub-Millisecond Deterministic Red Flags & The Supremacy Rule
 *File: `app/safety/red_flags.py`*
