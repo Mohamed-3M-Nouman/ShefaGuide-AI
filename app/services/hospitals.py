@@ -417,8 +417,14 @@ _SPECIALTY_RULES: tuple[
     ),
     (
         "psychiatry",
-        re.compile(r"(?:نفسية|نفسي|ادمان|صحة\s+نفسية|psychiatr|mental.health|addiction)"),
-        re.compile(r"(?:نفسية|نفسي|ادمان|صحة\s+نفسية|psychiatr|mental.health|addiction)"),
+        re.compile(
+            r"(?:صحه\s+(?:ال)?نفسيه?|(?<!\w)(?:ال)?نفسيه?(?!\w)|"
+            r"(?<!\w)(?:ال)?ادمان(?!\w)|psychiatr|mental.health|addiction)"
+        ),
+        re.compile(
+            r"(?:صحه\s+(?:ال)?نفسيه?|(?<!\w)(?:ال)?نفسيه?(?!\w)|"
+            r"(?<!\w)(?:ال)?ادمان(?!\w)|psychiatr|mental.health|addiction)"
+        ),
         frozenset({"psychiatry", "child_psychiatry", "mental_health", "addiction"}),
     ),
     (
@@ -636,8 +642,8 @@ def find_nearest_hospitals_tool(
 
     def rank_key(
         item: tuple[float, dict[str, Any], set[str]],
-    ) -> tuple[int, int, float]:
-        distance, hospital, categories = item
+    ) -> tuple[int, float]:
+        distance, hospital, _categories = item
         emergency_rank = (
             0
             if is_emergency
@@ -645,15 +651,7 @@ def find_nearest_hospitals_tool(
             and distance <= proximity_cap_km
             else 1
         )
-        if not active_categories:
-            specialty_rank = 0
-        elif categories.intersection(active_categories) and distance <= proximity_cap_km:
-            specialty_rank = 0
-        elif not categories:
-            specialty_rank = 1
-        else:
-            specialty_rank = 2
-        return emergency_rank, specialty_rank, distance
+        return emergency_rank, distance
 
     candidates.sort(key=rank_key)
     return [

@@ -70,8 +70,8 @@ function base64ToBlobUrl(base64, mimeType) {
 
 const HOSPITAL_CACHE_TTL_MS = 30 * 60 * 1000;
 
-function getLiveHospitalsStorageKey(sessionId) {
-  return `shefa_hospitals_${sessionId || "default"}`;
+function getLiveHospitalsStorageKey(sessionId, cacheId) {
+  return `shefa_hospitals_v2_${sessionId || "default"}_${cacheId || "default"}`;
 }
 
 function readLiveHospitalsCache(storageKey, expectedLatitude = null, expectedLongitude = null) {
@@ -146,6 +146,7 @@ export default function TriageCard({
   prefetchedSynthesis = null,
   onSelectClarifyingQuestion,
   sessionId = null,
+  hospitalCacheId = null,
 }) {
   const { openDoctorPass, patientVault, updatePatientVault } = useApp();
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
@@ -153,7 +154,8 @@ export default function TriageCard({
   const [audioError, setAudioError] = useState(null);
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
   const storageKey = getLiveHospitalsStorageKey(
-    sessionId || response?.session_id
+    sessionId || response?.session_id,
+    hospitalCacheId
   );
   const [liveHospitalState, setLiveHospitalState] = useState(() => {
     const cache = readLiveHospitalsCache(storageKey);
@@ -334,6 +336,7 @@ export default function TriageCard({
 
   async function loadHospitalsForCoords(latitude, longitude) {
     updatePatientVault({ latitude, longitude });
+    clearLiveHospitalsCache(storageKey);
     setLiveHospitalState({
       storageKey,
       hospitals: [],
@@ -710,7 +713,9 @@ export default function TriageCard({
         <div className="mt-4 rounded-2xl border border-teal-300/80 bg-white/90 p-4 shadow-xs dark:border-teal-800/70 dark:bg-slate-900/85">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
-              🏥 أقرب 3 مستشفيات حسب موقعك:
+              {Number(urgency_level) === 4
+                ? "🏥 أقرب 3 مستشفيات مناسبة لموقعك — أولوية للطوارئ المسجّلة:"
+                : "🏥 أقرب 3 مستشفيات مناسبة حسب موقعك:"}
             </h3>
             <button
               type="button"
@@ -721,6 +726,14 @@ export default function TriageCard({
               {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
             </button>
           </div>
+
+          {displayedHospitals.length > 0 && (
+            <p className="mt-2 text-[10px] leading-5 text-slate-500 dark:text-slate-400">
+              {hasCurrentLiveResult
+                ? "هذه النتائج محفوظة من آخر بحث GPS لهذا التقييم."
+                : "هذه النتائج محفوظة مع التقييم الأصلي؛ اضغط «تحديد موقعي GPS» لإعادة حسابها لموقعك الحالي."}
+            </p>
+          )}
 
           {geoError && (
             <p

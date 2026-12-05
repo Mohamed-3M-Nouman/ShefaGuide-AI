@@ -688,6 +688,7 @@ export default function ChatInterface() {
                   response={mockResponses[Number(selectedCase)]}
                   patientComplaint="حالة تجريبية منتقاة للمعاينة"
                   sessionId={activeSessionId}
+                  hospitalCacheId={`demo-${selectedCase}`}
                 />
               </div>
             )}
@@ -763,6 +764,7 @@ export default function ChatInterface() {
                         patientComplaint={message.originalInput}
                         prefetchedSynthesis={message.synthesis}
                         sessionId={activeSessionId}
+                        hospitalCacheId={message.id}
                         onSelectClarifyingQuestion={(q) => {
                           setInput((prev) => (prev ? `${prev} — ${q}: ` : `${q}: `));
                           textareaRef.current?.focus();

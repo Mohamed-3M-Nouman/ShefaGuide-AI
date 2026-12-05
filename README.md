@@ -21,9 +21,9 @@
 <p align="center">
   <img src="https://img.shields.io/badge/Clinical_SLOs-100%25_PASSED-00C853?style=flat-square&logo=checkmarx&logoColor=white" alt="SLO Status" />
   <img src="https://img.shields.io/badge/Emergency_Recall-100.00%25-brightgreen?style=flat-square" alt="Recall" />
-  <img src="https://img.shields.io/badge/Specialty_Accuracy-100.00%25-brightgreen?style=flat-square" alt="Accuracy" />
+  <img src="https://img.shields.io/badge/Specialty_Accuracy-89.20%25-brightgreen?style=flat-square" alt="Accuracy" />
   <img src="https://img.shields.io/badge/PHI_Leakage_Rate-0.00%25-success?style=flat-square" alt="Zero-PHI" />
-  <img src="https://img.shields.io/badge/Test_Suite-160_Passed-blue?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/CI_Test_Suite-355_Passed-blue?style=flat-square" alt="Tests" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square" alt="License" />
 </p>
 
@@ -41,6 +41,7 @@
   - [5. LangGraph Agentic State Machine](#5-langgraph-agentic-state-machine)
   - [6. Fault-Tolerant Voice Pipeline & Safe Fallbacks](#6-fault-tolerant-voice-pipeline--safe-fallbacks)
   - [7. Real-Time Emergency SSE Broadcast & Supervisor Dashboard](#7-real-time-emergency-sse-broadcast--supervisor-dashboard)
+  - [8. GPS-Based Hospital Recommendations](#8-gps-based-hospital-recommendations)
 - [Verified DEPI SLO Benchmarks](#-verified-depi-slo-benchmarks)
 - [Interactive UI Showcase](#-interactive-ui-showcase)
 - [Repository Anatomy](#-repository-anatomy)
@@ -165,24 +166,32 @@ flowchart TD
 - Real-time updates push Level 4 emergencies directly to hospital emergency room monitors and supervisor desks without polling.
 - Zero-PHI payload streaming prevents data leakage across hospital networks.
 
+### 8. GPS-Based Hospital Recommendations
+*Files: `app/services/hospitals.py`, `data/egypt_hospitals.json`, `frontend/src/components/TriageCard.jsx`*
+- Uses the user's GPS latitude/longitude for distance calculations; the selected governorate is not treated as a geographic center.
+- Uses a 555-record OpenStreetMap snapshot. It is community-contributed and has not been independently verified as an official hospital directory; see [`data/README.md`](data/README.md).
+- Known incompatible specialties are excluded when a specialty is requested; hospitals with no specialty tags remain general fallbacks.
+- For Level 4, explicit emergency tags receive priority only within a limited nearby range; other results are distance-ranked. Distances are straight-line estimates, not route distances.
+- GPS results are cached per chat message, while results embedded in an older triage response are identified as saved assessment results until GPS is refreshed.
+
 ---
 
 ## 📈 Verified DEPI SLO Benchmarks
 
-Evaluation performed on 100 labeled clinical cases (`eval/labeled_cases.json`):
+Evaluation performed on 500 labeled clinical cases (`eval/labeled_cases.json`):
 
 | Service Level Objective (SLO) | Target Threshold | Measured Score | Audit Status |
 | :--- | :---: | :---: | :---: |
 | **SLO-01: Urgent Escalation Recall** | **100.00%** | **100.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **SLO-02: Specialty Referral Accuracy** | **≥ 80.00%** | **100.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **SLO-02: Specialty Referral Accuracy** | **≥ 80.00%** | **89.20%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-03: Disclaimer & Citation Compliance** | **100.00%** | **100.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **SLO-04: P95 Latency (Fast-Path)** | **< 1500 ms** | **0.860 ms** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **SLO-05: P99 Latency (Fast-Path)** | **< 2000 ms** | **1.316 ms** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **SLO-04: P95 Latency (Fast-Path)** | **< 1500 ms** | **0.423 ms** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **SLO-05: P99 Latency (Fast-Path)** | **< 2000 ms** | **0.529 ms** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-06: Voice STT/TTS Timeout** | **≤ 2500 ms** | **Enforced via async deadline** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-07: Unhandled Exception Rate** | **0.00%** | **0.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-08: Zero-PHI Privacy Leakage Rate** | **0.00%** | **0.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **Qdrant Hybrid Retrieval Recall@5** | **≥ 90.00%** | **91.88%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **Unit & Integration Test Suite** | **100% Pass** | **160 / 160 Passed** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **CI Unit & Integration Test Suite** | **100% Pass** | **355 / 355 Passed** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 
 ---
 
@@ -232,7 +241,12 @@ ShefaGuide-AI/
 │   ├── corpus/                     # Authoritative clinical guidelines (WHO, NHS, Mayo Clinic)
 │   │   ├── clinical_guidelines.json
 │   │   └── medical_guidelines_chunks.json
-│   └── egyptian_medical_slang.json # Egyptian medical colloquial ontology
+│   ├── egyptian_medical_slang.json # Egyptian medical colloquial ontology
+│   ├── egypt_hospitals.json        # Attributed OpenStreetMap hospital snapshot
+│   ├── egypt_hospitals.metadata.json
+│   └── README.md                   # Hospital data provenance and ODbL attribution
+├── scripts/
+│   └── import_osm_hospitals.mjs    # Rebuild the hospital snapshot from OpenStreetMap
 ├── docs/
 │   └── adr/                        # Architecture Decision Records (ADRs)
 ├── eval/                           # Clinical evaluation harness
@@ -240,7 +254,7 @@ ShefaGuide-AI/
 │   ├── run_eval.py                 # DEPI SLO metrics calculation script
 │   └── run_retrieval_eval.py       # Qdrant Hybrid Recall@5 evaluation script
 ├── frontend/                       # Modern React 19 RTL user interface
-├── tests/                          # 160 unit, integration, and contract tests
+├── tests/                          # Unit, integration, and contract tests
 ├── docker-compose.yml              # Multi-container orchestration (API + DB + Vector Store)
 ├── Dockerfile                      # Production backend container build
 ├── requirements.txt                # Python dependencies
@@ -253,8 +267,8 @@ ShefaGuide-AI/
 
 ### Prerequisites
 - **Python 3.11+** (Tested on Python 3.12 and 3.13)
-- **Node.js 18+** & npm (For the frontend interface)
-- **Docker & Docker Compose** (Optional; required for PostgreSQL + Qdrant container setup)
+- **Node.js 22.12+** & npm (Vite 8 frontend)
+- **Docker & Docker Compose** (Optional; runs the bundled PostgreSQL and Qdrant services)
 
 ---
 
@@ -284,9 +298,9 @@ Services are available at:
 
 ---
 
-### Option B: Lightweight Local Run (No Docker Required)
+### Option B: Local Run Without Docker Compose
 
-ShefaGuide AI is designed to gracefully degrade to **SQLite** and an **in-memory Qdrant instance** when external servers are not running:
+PostgreSQL is required for the backend's audit, authentication, and profile storage. The app does not silently fall back to SQLite when PostgreSQL is unavailable. Qdrant can use its embedded local store when `QDRANT_URL` is blank; otherwise, start a Qdrant server and set its URL.
 
 #### 1. Setup Python Virtual Environment:
 ```bash
@@ -309,7 +323,9 @@ copy .env.example .env
 # Linux / macOS
 cp .env.example .env
 ```
-*(Optional: Add your `GEMINI_API_KEY` in `.env` to enable live LLM synthesis, or leave it blank to run entirely on the high-precision deterministic clinical engine).*
+*(Optional: Add `GEMINI_API_KEY` in `.env` to enable live LLM synthesis, or leave it blank to use the deterministic clinical fallback. Set `DATABASE_URL` to your PostgreSQL instance. For embedded Qdrant, set `QDRANT_URL=` and optionally `QDRANT_PATH`.)*
+
+Database tables are created automatically at startup with SQLAlchemy; this repository does not currently use Alembic migrations.
 
 #### 3. Start the FastAPI Server:
 ```bash
@@ -326,8 +342,8 @@ In a separate terminal window:
 ```bash
 cd frontend
 
-# Install dependencies
-npm install
+# Install the locked dependencies
+npm ci
 
 # Start Vite development server
 npm run dev
@@ -341,7 +357,7 @@ Navigate to:
 
 ## 🧪 Clinical Evaluation & Quality Assurance
 
-### 1. Run DEPI Clinical SLO Benchmark (100 Cases):
+### 1. Run DEPI Clinical SLO Benchmark (500 Cases):
 ```bash
 python eval/run_eval.py
 ```
@@ -350,12 +366,12 @@ Output:
 ========================================================================
 ShefaGuide AI — Phase 1 DEPI SLO Evaluation Report
 ========================================================================
-Total Evaluated Cases                    : 100
+Total Evaluated Cases                    : 500
 SLO-01 Urgent Escalation Recall          : 100.00% (Target: 100.00%)
-SLO-02 Specialty Referral Accuracy       : 100.00% (Target: >= 80.00%)
+SLO-02 Specialty Referral Accuracy       : 89.20% (Target: >= 80.00%)
 SLO-03 Disclaimer & Citation Compliance  : 100.00% (Target: 100.00%)
-SLO-04 P95 Latency                       : 0.860 ms
-SLO-05 P99 Latency                       : 1.316 ms
+SLO-04 P95 Latency                       : 0.423 ms
+SLO-05 P99 Latency                       : 0.529 ms
 SLO-07 Unhandled Exception Rate          : 0.00% (Target: 0.00%)
 SLO-08 PHI Leakage Rate                  : 0.00% (Target: 0.00%)
 ------------------------------------------------------------------------
@@ -371,9 +387,9 @@ Builds an evaluation Qdrant index and runs hybrid retrieval across all clinical 
 
 ### 3. Run Pytest Suite:
 ```bash
-pytest tests/ -v
+pytest --ignore=tests/test_hybrid_retriever.py -q
 ```
-Executes all 160 unit, integration, and contract tests across safety shields, database isolation, voice adapters, and API endpoints.
+Matches the current CI unit/integration gate (355 tests at the last verified run). CI sets `SKIP_QDRANT_AUTO_INGEST=1`; the embedding-backed hybrid retriever test is excluded from this gate.
 
 ---
 

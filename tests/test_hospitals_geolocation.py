@@ -144,6 +144,14 @@ def test_specialty_matching_excludes_known_unrelated_hospitals_and_falls_back_to
             "specialties": ["cardiology", "gynaecology"],
         },
         {
+            "id": "nearest-general",
+            "name_ar": "مستشفى عام قريب",
+            "type_ar": "مستشفى",
+            "lat": 30.0001,
+            "lng": 31.0,
+            "specialties": [],
+        },
+        {
             "id": "general",
             "name_ar": "مستشفى عام",
             "type_ar": "مستشفى عام",
@@ -172,7 +180,11 @@ def test_specialty_matching_excludes_known_unrelated_hospitals_and_falls_back_to
         limit=4,
     )
 
-    assert [hospital.id for hospital in results] == ["cardiology", "general"]
+    assert [hospital.id for hospital in results] == [
+        "nearest-general",
+        "cardiology",
+        "general",
+    ]
 
 
 def test_specialty_matching_returns_no_known_mismatch_when_no_general_fallback_exists(
@@ -201,6 +213,50 @@ def test_specialty_matching_returns_no_known_mismatch_when_no_general_fallback_e
         )
         == []
     )
+
+
+def test_respiratory_hint_does_not_match_psychiatric_hospitals(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {
+            "id": "psychiatry",
+            "name_ar": "مستشفى الصحة النفسية",
+            "type_ar": "مستشفى",
+            "lat": 30.0001,
+            "lng": 31.0,
+            "specialties": ["psychiatry"],
+        },
+        {
+            "id": "general",
+            "name_ar": "مستشفى عام",
+            "type_ar": "مستشفى عام",
+            "lat": 30.001,
+            "lng": 31.0,
+            "specialties": [],
+        },
+        {
+            "id": "pulmonology",
+            "name_ar": "مستشفى الأمراض الصدرية والجهاز التنفسي",
+            "type_ar": "مستشفى",
+            "lat": 30.003,
+            "lng": 31.0,
+            "specialties": ["pulmonology"],
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    results = find_nearest_hospitals_tool(
+        30.0,
+        31.0,
+        specialty_hint="الأمراض الصدرية والجهاز التنفسي",
+        limit=3,
+    )
+
+    assert [hospital.id for hospital in results] == ["general", "pulmonology"]
 
 
 def test_emergency_priority_uses_only_explicit_emergency_metadata(
@@ -237,6 +293,14 @@ def test_emergency_priority_uses_only_explicit_emergency_metadata(
     )
 
     assert [hospital.id for hospital in results] == ["tagged-emergency", "university"]
+
+    routine_results = find_nearest_hospitals_tool(
+        30.0,
+        31.0,
+        urgency_level=2,
+        limit=2,
+    )
+    assert [hospital.id for hospital in routine_results] == ["university", "tagged-emergency"]
 
 
 def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> None:

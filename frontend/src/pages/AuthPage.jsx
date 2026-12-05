@@ -24,6 +24,7 @@ export default function AuthPage() {
   const [gender, setGender] = useState("");
   const [chronicConditions, setChronicConditions] = useState("");
   const [allergies, setAllergies] = useState("");
+  const [governorate, setGovernorate] = useState("");
   const [coords, setCoords] = useState(null);
   const [geoStatus, setGeoStatus] = useState(() =>
     typeof navigator === "undefined" || !navigator.geolocation ? "unsupported" : "idle"
@@ -61,25 +62,17 @@ export default function AuthPage() {
         );
       } else if (error?.code === 3) {
         setGeoStatus("timeout");
-        setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. تأكد من تفعيل خدمة الموقع في Windows أو تابع بدون GPS.");
+        setGeoErrorMsg(
+          "انتهت مهلة تحديد الموقع الجغرافي. يمكنك المحاولة مرة أخرى أو المتابعة بدون GPS."
+        );
       } else {
         setGeoStatus("unavailable");
-        setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
+        setGeoErrorMsg(
+          "تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى."
+        );
       }
     }
   }, [applyGeoPosition]);
-
-  const handleGovernorateChange = useCallback(
-    (event) => {
-      const selectedId = event.target.value;
-      if (!selectedId) return;
-      const gov = EGYPT_GOVERNORATE_COORDS.find((item) => item.id === selectedId);
-      if (gov) {
-        applyGeoPosition({ latitude: gov.latitude, longitude: gov.longitude });
-      }
-    },
-    [applyGeoPosition]
-  );
 
   if (authStatus === "loading") {
     return (
@@ -134,6 +127,9 @@ export default function AuthPage() {
             chronic_conditions: splitItems(chronicConditions),
             allergies: splitItems(allergies),
           });
+      if (activeTab === "signup" && governorate) {
+        updatePatientVault({ governorate });
+      }
       setPassword("");
       navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
     } catch (error) {
@@ -230,6 +226,22 @@ export default function AuthPage() {
                   <label htmlFor="auth-allergies" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">حساسية (اختياري)</label>
                   <input id="auth-allergies" className={inputClass} value={allergies} onChange={(e) => setAllergies(e.target.value)} placeholder="بنسلين، أسبرين، فول سوداني" />
                 </div>
+                <div>
+                  <label htmlFor="auth-governorate" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">المحافظة (اختياري)</label>
+                  <select
+                    id="auth-governorate"
+                    className={inputClass}
+                    value={governorate}
+                    onChange={(e) => setGovernorate(e.target.value)}
+                  >
+                    <option value="">اختر المحافظة...</option>
+                    {EGYPT_GOVERNORATE_COORDS.map((gov) => (
+                      <option key={gov.id} value={gov.label}>
+                        {gov.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </>
             )}
 
@@ -242,7 +254,8 @@ export default function AuthPage() {
               <input id="auth-password" className={`${inputClass} font-en`} type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
             </div>
 
-            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side) */}
+            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side, Signup Only) */}
+            {activeTab === "signup" && (
             <div className="rounded-2xl border border-teal-200/80 bg-teal-50/60 p-3.5 dark:border-teal-800/60 dark:bg-teal-950/30">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -257,29 +270,14 @@ export default function AuthPage() {
                       : "اختياري: حدد موقعك الجغرافي لترشيح أقرب 3 مستشفيات عند الحاجة"}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={requestLocation}
-                    disabled={geoStatus === "locating" || geoStatus === "unsupported"}
-                    className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
-                  >
-                    {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
-                  </button>
-                  <select
-                    aria-label="اختر محافظتك يدوياً"
-                    defaultValue=""
-                    onChange={handleGovernorateChange}
-                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 outline-none focus:border-[#0D9488] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
-                  >
-                    <option value="">🗺️ أو اختر محافظتك...</option>
-                    {EGYPT_GOVERNORATE_COORDS.map((gov) => (
-                      <option key={gov.id} value={gov.id}>
-                        {gov.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <button
+                  type="button"
+                  onClick={requestLocation}
+                  disabled={geoStatus === "locating" || geoStatus === "unsupported"}
+                  className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+                >
+                  {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
+                </button>
               </div>
               {geoErrorMsg && (
                 <p
@@ -290,6 +288,7 @@ export default function AuthPage() {
                 </p>
               )}
             </div>
+            )}
 
             {formNotice && (
               <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
