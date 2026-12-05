@@ -20,6 +20,7 @@ export default function AuthPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [age, setAge] = useState("");
   const [gender, setGender] = useState("");
   const [chronicConditions, setChronicConditions] = useState("");
@@ -131,6 +132,7 @@ export default function AuthPage() {
         updatePatientVault({ governorate });
       }
       setPassword("");
+      setShowPassword(false);
       navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
     } catch (error) {
       setFormNotice(error?.message || "تعذر إتمام العملية بنجاح. حاول مرة أخرى.");
@@ -183,6 +185,7 @@ export default function AuthPage() {
                 onClick={() => {
                   setActiveTab(tab.id);
                   setFormNotice("");
+                  setShowPassword(false);
                 }}
                 className={`flex-1 rounded-xl py-2.5 text-sm font-bold transition-all cursor-pointer ${
                   activeTab === tab.id
@@ -251,7 +254,44 @@ export default function AuthPage() {
             </div>
             <div>
               <label htmlFor="auth-password" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">كلمة المرور</label>
-              <input id="auth-password" className={`${inputClass} font-en`} type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
+              <div className="relative">
+                <input id="auth-password" className={`${inputClass} pr-12 font-en`} type={showPassword ? "text" : "password"} dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  aria-pressed={showPassword}
+                  title={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  className="absolute inset-y-0 right-3 flex items-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="19"
+                    height="19"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    {showPassword ? (
+                      <>
+                        <path d="M3 3l18 18" />
+                        <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                        <path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c5 0 8.3 4.5 9 7-.3 1.1-1 2.2-2 3.2" />
+                        <path d="M6.2 6.2C4.4 7.4 3.3 9.3 3 12c.5 2.1 3.7 7 9 7 1.3 0 2.5-.3 3.5-.8" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </>
+                    )}
+                  </svg>
+                </button>
+              </div>
             </div>
 
             {/* On-Demand GPS Location Capture Banner (Strictly Client-Side, Signup Only) */}

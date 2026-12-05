@@ -225,6 +225,16 @@
           "name": "الوحدة الصحية بالعصافرة",
           "name:en": "Al-Asafra Health Center"
         }
+      },
+      {
+        "type": "way",
+        "id": 1144263591,
+        "url": "https://www.openstreetmap.org/way/1144263591",
+        "tags": {
+          "building": "hospital",
+          "name": "الوحدة الصحية بالعصافرة",
+          "name:en": "Al-Asafra Health Center"
+        }
       }
     ]
   },
@@ -800,6 +810,37 @@
           "name": "مستشفى ماري مرقص",
           "name:ar": "مستشفى ماري مرقص",
           "name:en": "Al-Qiddissin"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-11931736707",
+    "name_ar": "الوحدة الصحية بأبو جلال",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2826333,
+    "lng": 31.561935,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/11931736707",
+    "source_location_kind": "point",
+    "source_tags": {
+      "healthcare": "hospital",
+      "name": "الوحدة الصحية بأبو جلال"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 11931736707,
+        "url": "https://www.openstreetmap.org/node/11931736707",
+        "tags": {
+          "healthcare": "hospital",
+          "name": "الوحدة الصحية بأبو جلال"
         }
       }
     ]
@@ -2947,6 +2988,61 @@
     ]
   },
   {
+    "id": "osm-node-13918712584",
+    "name_ar": "صيدلية الشوا - Elshawwa Pharmacy",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "شارع العباسي، المنصورة",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0421984,
+    "lng": 31.3782866,
+    "emergency": true,
+    "specialties": [
+      "phrmacy"
+    ],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/13918712584",
+    "source_location_kind": "point",
+    "source_tags": {
+      "addr:city": "المنصورة",
+      "addr:postcode": "35511",
+      "addr:street": "شارع العباسي",
+      "alt_name": "صيدلية الشوا",
+      "amenity": "صيدلية",
+      "contact:facebook": "https://www.facebook.com/PharmacyElShawwa/",
+      "emergency": "yes",
+      "healthcare": "hospital",
+      "healthcare:speciality": "phrmacy",
+      "name": "صيدلية الشوا - Elshawwa Pharmacy",
+      "opening_hours": "24/7",
+      "operator": "صيدلية",
+      "operator:type": "private"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 13918712584,
+        "url": "https://www.openstreetmap.org/node/13918712584",
+        "tags": {
+          "addr:city": "المنصورة",
+          "addr:postcode": "35511",
+          "addr:street": "شارع العباسي",
+          "alt_name": "صيدلية الشوا",
+          "amenity": "صيدلية",
+          "contact:facebook": "https://www.facebook.com/PharmacyElShawwa/",
+          "emergency": "yes",
+          "healthcare": "hospital",
+          "healthcare:speciality": "phrmacy",
+          "name": "صيدلية الشوا - Elshawwa Pharmacy",
+          "opening_hours": "24/7",
+          "operator": "صيدلية",
+          "operator:type": "private"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-node-13952524688",
     "name_ar": "المركز الطبى حدائق العاصمة",
     "name_en": null,
@@ -4473,6 +4569,16 @@
           "name:ar": "معهد البحوث الطبيه",
           "name:en": "Institute for Medical Research"
         }
+      },
+      {
+        "type": "way",
+        "id": 303226928,
+        "url": "https://www.openstreetmap.org/way/303226928",
+        "tags": {
+          "building": "hospital",
+          "name": "Institute of Medical Research Centre",
+          "name:ar": "معهد البحوث الطبية"
+        }
       }
     ]
   },
@@ -5129,6 +5235,80 @@
     ]
   },
   {
+    "id": "osm-node-2868755127",
+    "name_ar": "El Gezera",
+    "name_en": "El Gezera",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.9737166,
+    "lng": 31.2815718,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/2868755127",
+    "source_location_kind": "point",
+    "source_tags": {
+      "building": "hospital",
+      "name": "El Gezera",
+      "shop": "supermarket"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 2868755127,
+        "url": "https://www.openstreetmap.org/node/2868755127",
+        "tags": {
+          "building": "hospital",
+          "name": "El Gezera",
+          "shop": "supermarket"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-3106812028",
+    "name_ar": "المركز الطبى الدولى",
+    "name_en": "International Medical Center",
+    "governorate_ar": null,
+    "address_ar": "طريق الواحات، حى النسايم",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": "+20111 186 5060",
+    "lat": 29.9756632,
+    "lng": 30.9993899,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/3106812028",
+    "source_location_kind": "point",
+    "source_tags": {
+      "addr:city": "حى النسايم",
+      "addr:street": "طريق الواحات",
+      "building": "hospital",
+      "name": "المركز الطبى الدولى",
+      "name:ar": "المركز الطبى الدولى",
+      "name:en": "International Medical Center",
+      "phone": "+20111 186 5060"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 3106812028,
+        "url": "https://www.openstreetmap.org/node/3106812028",
+        "tags": {
+          "addr:city": "حى النسايم",
+          "addr:street": "طريق الواحات",
+          "building": "hospital",
+          "name": "المركز الطبى الدولى",
+          "name:ar": "المركز الطبى الدولى",
+          "name:en": "International Medical Center",
+          "phone": "+20111 186 5060"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-node-3118523495",
     "name_ar": "مستشفى الجزيرة الدولى - السلاب",
     "name_en": "Gezeera International Hospital - El Sallab",
@@ -5169,6 +5349,78 @@
           "phone": "+20 50 2370051",
           "website": "https://www.elsallabhospital.org/",
           "wheelchair": "limited"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-3118641470",
+    "name_ar": "مستشفى الكلى والمسالك البولية - غنيم",
+    "name_en": "Hospital kidney and urinary tract - Ghoneim",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0438557,
+    "lng": 31.3655366,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/3118641470",
+    "source_location_kind": "point",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الكلى والمسالك البولية - غنيم",
+      "name:ar": "مستشفى الكلى والمسالك البولية - غنيم",
+      "name:en": "Hospital kidney and urinary tract - Ghoneim"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 3118641470,
+        "url": "https://www.openstreetmap.org/node/3118641470",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الكلى والمسالك البولية - غنيم",
+          "name:ar": "مستشفى الكلى والمسالك البولية - غنيم",
+          "name:en": "Hospital kidney and urinary tract - Ghoneim"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-3118641493",
+    "name_ar": "مستشفى الدلتا",
+    "name_en": "El Delta Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": "+20 50 2241905",
+    "lat": 31.0432851,
+    "lng": 31.3652283,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/3118641493",
+    "source_location_kind": "point",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الدلتا",
+      "name:ar": "مستشفى الدلتا",
+      "name:en": "El Delta Hospital",
+      "phone": "+20 50 2241905"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 3118641493,
+        "url": "https://www.openstreetmap.org/node/3118641493",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الدلتا",
+          "name:ar": "مستشفى الدلتا",
+          "name:en": "El Delta Hospital",
+          "phone": "+20 50 2241905"
         }
       }
     ]
@@ -5309,6 +5561,39 @@
           "name": "مستشفى 6 اكتوبر",
           "name:ar": "مستشفى 6 اكتوبر",
           "name:en": "6 October Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-3240991895",
+    "name_ar": "الوحده الصحيه باسطنها",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.4689095,
+    "lng": 31.1182447,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/3240991895",
+    "source_location_kind": "point",
+    "source_tags": {
+      "building": "hospital",
+      "name": "الوحده الصحيه باسطنها",
+      "name:ar": "الوحده الصحيه باسطنها"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 3240991895,
+        "url": "https://www.openstreetmap.org/node/3240991895",
+        "tags": {
+          "building": "hospital",
+          "name": "الوحده الصحيه باسطنها",
+          "name:ar": "الوحده الصحيه باسطنها"
         }
       }
     ]
@@ -5678,6 +5963,41 @@
           "healthcare": "hospital",
           "name": "مجلس طبي وزارة الطيران المدنى",
           "name:ar": "مجلس طبي وزارة الطيران المدنى"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-node-3966622104",
+    "name_ar": "مركذ الرواد التخصصي للعيون",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.0814015,
+    "lng": 31.0795119,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/3966622104",
+    "source_location_kind": "point",
+    "source_tags": {
+      "healthcare": "hospital",
+      "name": "مركذ الرواد التخصصي للعيون",
+      "name:ar": "مركذ الرواد التخصصي للعيون",
+      "user_defined_other": "بني سويف"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 3966622104,
+        "url": "https://www.openstreetmap.org/node/3966622104",
+        "tags": {
+          "healthcare": "hospital",
+          "name": "مركذ الرواد التخصصي للعيون",
+          "name:ar": "مركذ الرواد التخصصي للعيون",
+          "user_defined_other": "بني سويف"
         }
       }
     ]
@@ -7284,7 +7604,7 @@
     "phone": null,
     "lat": 30.367109,
     "lng": 30.5059541,
-    "emergency": null,
+    "emergency": true,
     "specialties": [],
     "source": "OpenStreetMap",
     "source_url": "https://www.openstreetmap.org/node/4542663991",
@@ -7303,6 +7623,17 @@
           "amenity": "hospital",
           "name": "مستشفي السادات العام",
           "name:ar": "مستشفي السادات العام"
+        }
+      },
+      {
+        "type": "way",
+        "id": 210628595,
+        "url": "https://www.openstreetmap.org/way/210628595",
+        "tags": {
+          "amenity": "hospital",
+          "emergency": "yes",
+          "name": "مستشفى السادات العام",
+          "name:ar": "مستشفى السادات العام"
         }
       }
     ]
@@ -7735,6 +8066,15 @@
           "name": "مستشفي الحلمية العسكري",
           "name:ar": "مستشفي الحلمية العسكري",
           "name:en": "El helmya hospital"
+        }
+      },
+      {
+        "type": "node",
+        "id": 9974961422,
+        "url": "https://www.openstreetmap.org/node/9974961422",
+        "tags": {
+          "amenity": "hospital",
+          "name": "مستشفى الحلميه العسكرى"
         }
       }
     ]
@@ -9173,7 +9513,7 @@
   {
     "id": "osm-node-5350940121",
     "name_ar": "مستشفى البنك الاهلي",
-    "name_en": null,
+    "name_en": "El Ahly Bank Hospital",
     "governorate_ar": null,
     "address_ar": "الطريق الدائرى",
     "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
@@ -9203,6 +9543,16 @@
           "healthcare": "hospital",
           "name": "مستشفى البنك الاهلي",
           "name:ar": "مستشفى البنك الاهلي"
+        }
+      },
+      {
+        "type": "way",
+        "id": 309088055,
+        "url": "https://www.openstreetmap.org/way/309088055",
+        "tags": {
+          "amenity": "hospital",
+          "healthcare": "hospital",
+          "name": "El Ahly Bank Hospital"
         }
       }
     ]
@@ -12084,6 +12434,49 @@
     ]
   },
   {
+    "id": "osm-node-8764103654",
+    "name_ar": "العيادات التخصصية",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "شارع جيهان السادات، Mansoura",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0425994,
+    "lng": 31.3651043,
+    "emergency": false,
+    "specialties": [
+      "paediatrics"
+    ],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/node/8764103654",
+    "source_location_kind": "point",
+    "source_tags": {
+      "addr:city": "Mansoura",
+      "addr:housenumber": "2",
+      "addr:street": "شارع جيهان السادات",
+      "emergency": "no",
+      "healthcare": "hospital",
+      "healthcare:speciality": "paediatrics",
+      "name": "العيادات التخصصية"
+    },
+    "source_records": [
+      {
+        "type": "node",
+        "id": 8764103654,
+        "url": "https://www.openstreetmap.org/node/8764103654",
+        "tags": {
+          "addr:city": "Mansoura",
+          "addr:housenumber": "2",
+          "addr:street": "شارع جيهان السادات",
+          "emergency": "no",
+          "healthcare": "hospital",
+          "healthcare:speciality": "paediatrics",
+          "name": "العيادات التخصصية"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-node-8819019261",
     "name_ar": "الوحدة الصحية بقرية المقاطع",
     "name_en": null,
@@ -12794,37 +13187,6 @@
     ]
   },
   {
-    "id": "osm-node-9974961422",
-    "name_ar": "مستشفى الحلميه العسكرى",
-    "name_en": null,
-    "governorate_ar": null,
-    "address_ar": null,
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 30.1139213,
-    "lng": 31.3182019,
-    "emergency": null,
-    "specialties": [],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/node/9974961422",
-    "source_location_kind": "point",
-    "source_tags": {
-      "amenity": "hospital",
-      "name": "مستشفى الحلميه العسكرى"
-    },
-    "source_records": [
-      {
-        "type": "node",
-        "id": 9974961422,
-        "url": "https://www.openstreetmap.org/node/9974961422",
-        "tags": {
-          "amenity": "hospital",
-          "name": "مستشفى الحلميه العسكرى"
-        }
-      }
-    ]
-  },
-  {
     "id": "osm-relation-12148487",
     "name_ar": "مستشفى جنوب سيناء",
     "name_en": "South Sinai Hospital",
@@ -12858,6 +13220,74 @@
           "name": "مستشفى جنوب سيناء",
           "name:ar": "مستشفى جنوب سيناء",
           "name:en": "South Sinai Hospital",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-1403622",
+    "name_ar": "مستشفي جامعة الأزهر فرع أسيوط",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 27.2005617,
+    "lng": 31.1711994,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/1403622",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفي جامعة الأزهر فرع أسيوط",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 1403622,
+        "url": "https://www.openstreetmap.org/relation/1403622",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفي جامعة الأزهر فرع أسيوط",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-16693174",
+    "name_ar": "مستشفى النساءوالتوليد جامعة عين شمس",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0752715,
+    "lng": 31.2803245,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/16693174",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى النساءوالتوليد جامعة عين شمس",
+      "name:ar": "مستشفى النساءوالتوليد جامعة عين شمس",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 16693174,
+        "url": "https://www.openstreetmap.org/relation/16693174",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى النساءوالتوليد جامعة عين شمس",
+          "name:ar": "مستشفى النساءوالتوليد جامعة عين شمس",
           "type": "multipolygon"
         }
       }
@@ -12900,6 +13330,338 @@
           "name:en": "Cairo University Hospitals",
           "type": "multipolygon",
           "wikidata": "Q64576136"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-16919913",
+    "name_ar": "مستشفى الشيخ زايد التخصيصى",
+    "name_en": "Sheikh Zayed Specialized Hospital",
+    "governorate_ar": null,
+    "address_ar": "شارع دكتور علي لطفي، مدينة الشيخ زايد",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0322535,
+    "lng": 31.0035661,
+    "emergency": true,
+    "specialties": [
+      "general_surgery",
+      "internal_medicine",
+      "cardiothoracic_surgery",
+      "neurosurgery",
+      "vascular_suregery",
+      "laparoscopic_surgery",
+      "gynaecology",
+      "ent",
+      "ophthalmology",
+      "cardiology",
+      "gastroenterology",
+      "emergency_medicine",
+      "anaesthesiology",
+      "physiotherapy",
+      "urology",
+      "nephrology",
+      "chest",
+      "orthopedics"
+    ],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/16919913",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الشيخ زايد التخصيصى",
+      "name:ar": "مستشفى الشيخ زايد التخصيصى",
+      "name:en": "Sheikh Zayed Specialized Hospital",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 16919913,
+        "url": "https://www.openstreetmap.org/relation/16919913",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الشيخ زايد التخصيصى",
+          "name:ar": "مستشفى الشيخ زايد التخصيصى",
+          "name:en": "Sheikh Zayed Specialized Hospital",
+          "type": "multipolygon"
+        }
+      },
+      {
+        "type": "way",
+        "id": 771243782,
+        "url": "https://www.openstreetmap.org/way/771243782",
+        "tags": {
+          "addr:city": "مدينة الشيخ زايد",
+          "addr:city:en": "El Sheikh Zayed City",
+          "addr:street": "شارع دكتور علي لطفي",
+          "addr:street:en": "Doctor Ali Lotfy Street",
+          "amenity": "hospital",
+          "emergency": "yes",
+          "healthcare:speciality": "General_Surgery;Internal_Medicine;Cardiothoracic_Surgery;neurosurgery;Vascular_Suregery;Laparoscopic_Surgery;gynaecology;ENT;Ophthalmology;cardiology;Gastroenterology;Emergency_Medicine;Anaesthesiology;Physiotherapy;urology;Nephrology;chest;orthopedics",
+          "name": "مستشفى الشيخ زايد التخصصي",
+          "name:ar": "مستشفى الشيخ زايد التخصصي",
+          "name:en": "Sheikh Zayed Specialized Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17035835",
+    "name_ar": "مركز طب و جراحة العيون",
+    "name_en": "Ophthalmic Center",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.044473,
+    "lng": 31.358249,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17035835",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز طب و جراحة العيون",
+      "name:ar": "مركز طب و جراحة العيون",
+      "name:en": "Ophthalmic Center",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17035835,
+        "url": "https://www.openstreetmap.org/relation/17035835",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز طب و جراحة العيون",
+          "name:ar": "مركز طب و جراحة العيون",
+          "name:en": "Ophthalmic Center",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17039251",
+    "name_ar": "مستشفى الباطنة التخصصى",
+    "name_en": "Specialized Medical Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0444382,
+    "lng": 31.3589081,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17039251",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الباطنة التخصصى",
+      "name:ar": "مستشفى الباطنة التخصصى",
+      "name:en": "Specialized Medical Hospital",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17039251,
+        "url": "https://www.openstreetmap.org/relation/17039251",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الباطنة التخصصى",
+          "name:ar": "مستشفى الباطنة التخصصى",
+          "name:en": "Specialized Medical Hospital",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17039431",
+    "name_ar": "مستشفى الأطفال الجامعى",
+    "name_en": "University Children's Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0445149,
+    "lng": 31.3595362,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17039431",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الأطفال الجامعى",
+      "name:ar": "مستشفى الأطفال الجامعى",
+      "name:en": "University Children's Hospital",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17039431,
+        "url": "https://www.openstreetmap.org/relation/17039431",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الأطفال الجامعى",
+          "name:ar": "مستشفى الأطفال الجامعى",
+          "name:en": "University Children's Hospital",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17069338",
+    "name_ar": "مركز الكلى و المسالك البولية",
+    "name_en": "Urology and Nephrology Center",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0440687,
+    "lng": 31.3624804,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17069338",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز الكلى و المسالك البولية",
+      "name:ar": "مركز الكلى و المسالك البولية",
+      "name:en": "Urology and Nephrology Center",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17069338,
+        "url": "https://www.openstreetmap.org/relation/17069338",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز الكلى و المسالك البولية",
+          "name:ar": "مركز الكلى و المسالك البولية",
+          "name:en": "Urology and Nephrology Center",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17073302",
+    "name_ar": "مركز الاورام - جامعة المنصورة - او سى ام يو",
+    "name_en": "Oncology Center - Mansoura University - OCMU",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0427304,
+    "lng": 31.3628584,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17073302",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز الاورام - جامعة المنصورة - او سى ام يو",
+      "name:ar": "مركز الاورام - جامعة المنصورة - او سى ام يو",
+      "name:en": "Oncology Center - Mansoura University - OCMU",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17073302,
+        "url": "https://www.openstreetmap.org/relation/17073302",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز الاورام - جامعة المنصورة - او سى ام يو",
+          "name:ar": "مركز الاورام - جامعة المنصورة - او سى ام يو",
+          "name:en": "Oncology Center - Mansoura University - OCMU",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17073303",
+    "name_ar": "مركز جراحة الجهاز الهضمى",
+    "name_en": "Center of Gastrointestinal Surgery",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0425733,
+    "lng": 31.3640657,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17073303",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز جراحة الجهاز الهضمى",
+      "name:ar": "مركز جراحة الجهاز الهضمى",
+      "name:en": "Center of Gastrointestinal Surgery",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17073303,
+        "url": "https://www.openstreetmap.org/relation/17073303",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز جراحة الجهاز الهضمى",
+          "name:ar": "مركز جراحة الجهاز الهضمى",
+          "name:en": "Center of Gastrointestinal Surgery",
+          "type": "multipolygon"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-relation-17091294",
+    "name_ar": "مستشفى المنصورة الجامعى",
+    "name_en": "Mansoura University Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0438303,
+    "lng": 31.3632848,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/relation/17091294",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى المنصورة الجامعى",
+      "name:ar": "مستشفى المنصورة الجامعى",
+      "name:en": "Mansoura University Hospital",
+      "type": "multipolygon"
+    },
+    "source_records": [
+      {
+        "type": "relation",
+        "id": 17091294,
+        "url": "https://www.openstreetmap.org/relation/17091294",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى المنصورة الجامعى",
+          "name:ar": "مستشفى المنصورة الجامعى",
+          "name:en": "Mansoura University Hospital",
+          "type": "multipolygon"
         }
       }
     ]
@@ -12965,6 +13727,30 @@
           "payment:mastercard": "yes",
           "payment:visa": "yes",
           "type": "multipolygon"
+        }
+      },
+      {
+        "type": "way",
+        "id": 769964776,
+        "url": "https://www.openstreetmap.org/way/769964776",
+        "tags": {
+          "amenity": "hospital",
+          "check_date": "2026-08-22",
+          "emergency": "yes",
+          "healthcare": "hospital",
+          "name": "مستشفى السلام الدولى",
+          "name:ar": "مستشفى السلام الدولى",
+          "name:en": "As-Salam International Hospital",
+          "opening_hours": "24/7",
+          "operator": "Alameda",
+          "operator:type": "private",
+          "payment:cash": "yes",
+          "payment:credit_cards": "yes",
+          "payment:debit_cards": "yes",
+          "payment:mastercard": "yes",
+          "payment:visa": "yes",
+          "website": "https://assalammaadi.alameda-hc.com/",
+          "wheelchair": "yes"
         }
       }
     ]
@@ -13152,6 +13938,45 @@
     ]
   },
   {
+    "id": "osm-way-100428169",
+    "name_ar": "مستشفي الزهور",
+    "name_en": "Al-Zohour Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.983194,
+    "lng": 30.9364569,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/100428169",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "emergency": "yes",
+      "healthcare": "hospital",
+      "name": "مستشفي الزهور",
+      "name:ar": "مستشفي الزهور",
+      "name:en": "Al-Zohour Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 100428169,
+        "url": "https://www.openstreetmap.org/way/100428169",
+        "tags": {
+          "building": "hospital",
+          "emergency": "yes",
+          "healthcare": "hospital",
+          "name": "مستشفي الزهور",
+          "name:ar": "مستشفي الزهور",
+          "name:en": "Al-Zohour Hospital"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1005507334",
     "name_ar": "مستشفى التأمين الصحى",
     "name_en": "Health Insurance Hospital",
@@ -13191,6 +14016,39 @@
     ]
   },
   {
+    "id": "osm-way-1006705821",
+    "name_ar": "Mubarak Central Hospital",
+    "name_en": "Mubarak Central Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.1813022,
+    "lng": 31.1060697,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1006705821",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "healthcare": "hospital",
+      "name": "Mubarak Central Hospital",
+      "opening_hours": "Mo-Su 08:00-16:00"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1006705821,
+        "url": "https://www.openstreetmap.org/way/1006705821",
+        "tags": {
+          "healthcare": "hospital",
+          "name": "Mubarak Central Hospital",
+          "opening_hours": "Mo-Su 08:00-16:00"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1009600318",
     "name_ar": "مستشفي برنيس العسكري",
     "name_en": "Berenice Military Hospital",
@@ -13221,6 +14079,77 @@
           "barrier": "wall",
           "name": "مستشفي برنيس العسكري",
           "name:en": "Berenice Military Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1011996544",
+    "name_ar": "Sharq Almadinah",
+    "name_en": "Sharq Almadinah",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2624347,
+    "lng": 29.991902,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1011996544",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Sharq Almadinah"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1011996544,
+        "url": "https://www.openstreetmap.org/way/1011996544",
+        "tags": {
+          "building": "hospital",
+          "name": "Sharq Almadinah"
+        }
+      },
+      {
+        "type": "way",
+        "id": 1011996545,
+        "url": "https://www.openstreetmap.org/way/1011996545",
+        "tags": {
+          "building": "hospital",
+          "name": "Sharq Almadinah"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1019988558",
+    "name_ar": "مركز صحة سرايا القبة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0988446,
+    "lng": 31.3061988,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1019988558",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز صحة سرايا القبة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1019988558,
+        "url": "https://www.openstreetmap.org/way/1019988558",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز صحة سرايا القبة"
         }
       }
     ]
@@ -13419,6 +14348,39 @@
           "name:ar": "مستشفى جامعة الأزهر التخصصى",
           "name:en": "Al-Azhar University Specialized Hospital",
           "operator": "جامعة الأزهر"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1085309207",
+    "name_ar": "مستشفى شفا",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0208479,
+    "lng": 31.4357842,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1085309207",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى شفا",
+      "name:ar": "مستشفى شفا"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1085309207,
+        "url": "https://www.openstreetmap.org/way/1085309207",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى شفا",
+          "name:ar": "مستشفى شفا"
         }
       }
     ]
@@ -13624,6 +14586,39 @@
     ]
   },
   {
+    "id": "osm-way-1132613201",
+    "name_ar": "مستشفى الحوامدية العام",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8879291,
+    "lng": 31.2734933,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1132613201",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "layer": "1",
+      "name": "مستشفى الحوامدية العام"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1132613201,
+        "url": "https://www.openstreetmap.org/way/1132613201",
+        "tags": {
+          "building": "hospital",
+          "layer": "1",
+          "name": "مستشفى الحوامدية العام"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1134882634",
     "name_ar": "المعهد القومي للأورام",
     "name_en": "National Cancer Institute",
@@ -13757,6 +14752,84 @@
     ]
   },
   {
+    "id": "osm-way-1154607672",
+    "name_ar": "مركز طب الأسرة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "شارع المستشفى، Ras Sudr",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.5879999,
+    "lng": 32.7121186,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1154607672",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "Ras Sudr",
+      "addr:street": "شارع المستشفى",
+      "building": "hospital",
+      "building:levels": "3",
+      "height": "11.4",
+      "name": "مركز طب الأسرة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1154607672,
+        "url": "https://www.openstreetmap.org/way/1154607672",
+        "tags": {
+          "addr:city": "Ras Sudr",
+          "addr:street": "شارع المستشفى",
+          "building": "hospital",
+          "building:levels": "3",
+          "height": "11.4",
+          "name": "مركز طب الأسرة"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1156806560",
+    "name_ar": "مستشفى الاستقبال والطوارئ",
+    "name_en": "Reception And Emergency Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0299443,
+    "lng": 31.2255288,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1156806560",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "designation": "الطوارئ",
+      "emergency": "yes",
+      "name": "مستشفى الاستقبال والطوارئ",
+      "name:ar": "مستشفى الاستقبال والطوارئ",
+      "name:en": "Reception And Emergency Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1156806560,
+        "url": "https://www.openstreetmap.org/way/1156806560",
+        "tags": {
+          "building": "hospital",
+          "designation": "الطوارئ",
+          "emergency": "yes",
+          "name": "مستشفى الاستقبال والطوارئ",
+          "name:ar": "مستشفى الاستقبال والطوارئ",
+          "name:en": "Reception And Emergency Hospital"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1176542035",
     "name_ar": "الوحدة الصحية بالشرفا",
     "name_en": null,
@@ -13818,6 +14891,39 @@
           "amenity": "hospital",
           "building": "yes",
           "name": "دار ابو السعود الطبى بالشرفا"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1176543169",
+    "name_ar": "مستشفى زهور الحياة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 28.8183219,
+    "lng": 30.8996109,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1176543169",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "14",
+      "name:ar": "مستشفى زهور الحياة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1176543169,
+        "url": "https://www.openstreetmap.org/way/1176543169",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "14",
+          "name:ar": "مستشفى زهور الحياة"
         }
       }
     ]
@@ -14068,6 +15174,41 @@
     ]
   },
   {
+    "id": "osm-way-1222253457",
+    "name_ar": "وحدة السايبر نايف",
+    "name_en": "Cyberknife Unit",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.023372,
+    "lng": 31.238086,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1222253457",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "وحدة السايبر نايف",
+      "name:ar": "وحدة السايبر نايف",
+      "name:en": "Cyberknife Unit"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1222253457,
+        "url": "https://www.openstreetmap.org/way/1222253457",
+        "tags": {
+          "building": "hospital",
+          "name": "وحدة السايبر نايف",
+          "name:ar": "وحدة السايبر نايف",
+          "name:en": "Cyberknife Unit"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1222266172",
     "name_ar": "مستشفى الطلبة",
     "name_en": "Student Hospital",
@@ -14183,6 +15324,43 @@
     ]
   },
   {
+    "id": "osm-way-1227370363",
+    "name_ar": "مستشفي طب الأسنان",
+    "name_en": "Dental Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0279614,
+    "lng": 31.4921479,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1227370363",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفي طب الأسنان",
+      "name:ar": "مستشفي طب الأسنان",
+      "name:en": "Dental Hospital",
+      "operator": "Future University in Egypt"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1227370363,
+        "url": "https://www.openstreetmap.org/way/1227370363",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفي طب الأسنان",
+          "name:ar": "مستشفي طب الأسنان",
+          "name:en": "Dental Hospital",
+          "operator": "Future University in Egypt"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1230107731",
     "name_ar": "New Cairo Hospital",
     "name_en": "New Cairo Hospital",
@@ -14217,6 +15395,325 @@
           "healthcare": "hospital",
           "name": "New Cairo Hospital",
           "name:en": "New Cairo Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1236905276",
+    "name_ar": "Al Salam International Hospital",
+    "name_en": "Al Salam International Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0076043,
+    "lng": 31.428189,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1236905276",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Al Salam International Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1236905276,
+        "url": "https://www.openstreetmap.org/way/1236905276",
+        "tags": {
+          "building": "hospital",
+          "name": "Al Salam International Hospital"
+        }
+      },
+      {
+        "type": "way",
+        "id": 769942974,
+        "url": "https://www.openstreetmap.org/way/769942974",
+        "tags": {
+          "amenity": "hospital",
+          "building": "yes",
+          "emergency": "yes",
+          "healthcare": "hospital",
+          "hospital": "hospital",
+          "layer": "4",
+          "name": "Al Salam International Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1239838166",
+    "name_ar": "مستشفى الطب الرياضي",
+    "name_en": "Sports Medicine Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8957988,
+    "lng": 31.6829643,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1239838166",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى الطب الرياضي",
+      "name:ar": "مستشفى الطب الرياضي",
+      "name:en": "Sports Medicine Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1239838166,
+        "url": "https://www.openstreetmap.org/way/1239838166",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى الطب الرياضي",
+          "name:ar": "مستشفى الطب الرياضي",
+          "name:en": "Sports Medicine Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1240568232",
+    "name_ar": "مستشفيات جامعة أسوان",
+    "name_en": "Aswan Surgical University Hospital",
+    "governorate_ar": null,
+    "address_ar": "أسوان",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 24.0864691,
+    "lng": 32.9076154,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1240568232",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "أسوان",
+      "building": "hospital",
+      "name": "مستشفيات جامعة أسوان",
+      "name:ar": "مستشفيات جامعة أسوان",
+      "name:en": "Aswan Surgical University Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1240568232,
+        "url": "https://www.openstreetmap.org/way/1240568232",
+        "tags": {
+          "addr:city": "أسوان",
+          "building": "hospital",
+          "name": "مستشفيات جامعة أسوان",
+          "name:ar": "مستشفيات جامعة أسوان",
+          "name:en": "Aswan Surgical University Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1240568233",
+    "name_ar": "Aswan Emergency University Hospital",
+    "name_en": "Aswan Emergency University Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 24.0860705,
+    "lng": 32.9075944,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1240568233",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Aswan Emergency University Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1240568233,
+        "url": "https://www.openstreetmap.org/way/1240568233",
+        "tags": {
+          "building": "hospital",
+          "name": "Aswan Emergency University Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1240568234",
+    "name_ar": "Aswan Internal Medicine University Hospital",
+    "name_en": "Aswan Internal Medicine University Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 24.0853696,
+    "lng": 32.908147,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1240568234",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Aswan Internal Medicine University Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1240568234,
+        "url": "https://www.openstreetmap.org/way/1240568234",
+        "tags": {
+          "building": "hospital",
+          "name": "Aswan Internal Medicine University Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1242448734",
+    "name_ar": "مركز زراعة الكبد",
+    "name_en": "Liver Transplant Center",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0425987,
+    "lng": 31.3637371,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1242448734",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز زراعة الكبد",
+      "name:ar": "مركز زراعة الكبد",
+      "name:en": "Liver Transplant Center"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1242448734,
+        "url": "https://www.openstreetmap.org/way/1242448734",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز زراعة الكبد",
+          "name:ar": "مركز زراعة الكبد",
+          "name:en": "Liver Transplant Center"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1242448735",
+    "name_ar": "مركز جراحة القلب و الصدر و جراحة الأوعية الدموية",
+    "name_en": "Center for Cardiothoracic and Vascular Surgery",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0427808,
+    "lng": 31.3637156,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1242448735",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مركز جراحة القلب و الصدر و جراحة الأوعية الدموية",
+      "name:ar": "مركز جراحة القلب و الصدر و جراحة الأوعية الدموية",
+      "name:en": "Center for Cardiothoracic and Vascular Surgery"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1242448735,
+        "url": "https://www.openstreetmap.org/way/1242448735",
+        "tags": {
+          "building": "hospital",
+          "name": "مركز جراحة القلب و الصدر و جراحة الأوعية الدموية",
+          "name:ar": "مركز جراحة القلب و الصدر و جراحة الأوعية الدموية",
+          "name:en": "Center for Cardiothoracic and Vascular Surgery"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1243648332",
+    "name_ar": "وحدة الغسيل الكلوي",
+    "name_en": "Dialysis Unit",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0435893,
+    "lng": 31.3646564,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1243648332",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "وحدة الغسيل الكلوي",
+      "name:ar": "وحدة الغسيل الكلوي",
+      "name:en": "Dialysis Unit"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1243648332,
+        "url": "https://www.openstreetmap.org/way/1243648332",
+        "tags": {
+          "building": "hospital",
+          "name": "وحدة الغسيل الكلوي",
+          "name:ar": "وحدة الغسيل الكلوي",
+          "name:en": "Dialysis Unit"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1244205714",
+    "name_ar": "مستشفي مركز الإصلاح والتأهيل",
+    "name_en": "Rehabilitation Center Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 26.4727127,
+    "lng": 31.8638234,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1244205714",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفي مركز الإصلاح والتأهيل",
+      "name:ar": "مستشفي مركز الإصلاح والتأهيل",
+      "name:en": "Rehabilitation Center Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1244205714,
+        "url": "https://www.openstreetmap.org/way/1244205714",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفي مركز الإصلاح والتأهيل",
+          "name:ar": "مستشفي مركز الإصلاح والتأهيل",
+          "name:en": "Rehabilitation Center Hospital"
         }
       }
     ]
@@ -14336,6 +15833,74 @@
           "healthcare": "hospital",
           "name": "ss",
           "operator": "ff"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1310608233",
+    "name_ar": "مستشفى السلام",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "شارع محطة الكهرباء، محله ابو على القنطره",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.9747924,
+    "lng": 31.1957284,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1310608233",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "محله ابو على القنطره",
+      "addr:postcode": "31814",
+      "addr:street": "شارع محطة الكهرباء",
+      "building": "hospital",
+      "name": "مستشفى السلام"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1310608233,
+        "url": "https://www.openstreetmap.org/way/1310608233",
+        "tags": {
+          "addr:city": "محله ابو على القنطره",
+          "addr:postcode": "31814",
+          "addr:street": "شارع محطة الكهرباء",
+          "building": "hospital",
+          "name": "مستشفى السلام"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1310735258",
+    "name_ar": "الوحدة الصحية، محلة موسى",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0960634,
+    "lng": 30.9020953,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1310735258",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "الوحدة الصحية، محلة موسى"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1310735258,
+        "url": "https://www.openstreetmap.org/way/1310735258",
+        "tags": {
+          "building": "hospital",
+          "name": "الوحدة الصحية، محلة موسى"
         }
       }
     ]
@@ -14501,15 +16066,15 @@
     ]
   },
   {
-    "id": "osm-way-1422257968",
-    "name_ar": "Alaa Ezzat Hospital",
+    "id": "osm-way-1421744570",
+    "name_ar": "مستشفى علاء عزت",
     "name_en": "Alaa Ezzat Hospital",
     "governorate_ar": null,
     "address_ar": null,
     "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
     "phone": null,
-    "lat": 29.9627679,
-    "lng": 31.2496786,
+    "lat": 29.9627814,
+    "lng": 31.2497158,
     "emergency": true,
     "specialties": [
       "intensive",
@@ -14517,17 +16082,24 @@
       "emergency"
     ],
     "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/1422257968",
+    "source_url": "https://www.openstreetmap.org/way/1421744570",
     "source_location_kind": "geometry_center",
     "source_tags": {
-      "amenity": "hospital",
-      "check_date": "2025-11-24",
-      "emergency": "yes",
-      "healthcare": "hospital",
-      "healthcare:speciality": "intensive;general;emergency",
-      "name": "Alaa Ezzat Hospital"
+      "building": "hospital",
+      "name": "مستشفى علاء عزت",
+      "name:en": "Alaa Ezzat Hospital"
     },
     "source_records": [
+      {
+        "type": "way",
+        "id": 1421744570,
+        "url": "https://www.openstreetmap.org/way/1421744570",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى علاء عزت",
+          "name:en": "Alaa Ezzat Hospital"
+        }
+      },
       {
         "type": "way",
         "id": 1422257968,
@@ -14672,6 +16244,70 @@
           "name:en": "Al MASSA hospital",
           "opening_hours": "24/7",
           "phone": "+202-2357-5162;+202-2357-5163"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1436763503",
+    "name_ar": "الوحدة الصحية بالكرنك",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 25.0689275,
+    "lng": 32.8314309,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1436763503",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "الوحدة الصحية بالكرنك"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1436763503,
+        "url": "https://www.openstreetmap.org/way/1436763503",
+        "tags": {
+          "building": "hospital",
+          "name": "الوحدة الصحية بالكرنك"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1436763507",
+    "name_ar": "مستشفى كلح الجبل",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "El-Saida",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 25.0651781,
+    "lng": 32.8210313,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1436763507",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "El-Saida",
+      "building": "hospital",
+      "name": "مستشفى كلح الجبل"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1436763507,
+        "url": "https://www.openstreetmap.org/way/1436763507",
+        "tags": {
+          "addr:city": "El-Saida",
+          "building": "hospital",
+          "name": "مستشفى كلح الجبل"
         }
       }
     ]
@@ -14831,6 +16467,37 @@
           "operator:type": "government",
           "wikidata": "Q126009914",
           "wikipedia": "ar:مستشفى الأمراض الصدرية بالعباسية"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1476638141",
+    "name_ar": "Abu Kbeer Central Hospital",
+    "name_en": "Abu Kbeer Central Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.7199422,
+    "lng": 31.6595411,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1476638141",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Abu Kbeer Central Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1476638141,
+        "url": "https://www.openstreetmap.org/way/1476638141",
+        "tags": {
+          "building": "hospital",
+          "name": "Abu Kbeer Central Hospital"
         }
       }
     ]
@@ -15239,6 +16906,49 @@
     ]
   },
   {
+    "id": "osm-way-157362862",
+    "name_ar": "مستشفى مبرة دسوق",
+    "name_en": "Mabarret Desouk Hospital",
+    "governorate_ar": null,
+    "address_ar": "الشركات، دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.1323613,
+    "lng": 30.6399192,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/157362862",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "addr:street": "الشركات",
+      "building": "hospital",
+      "building:levels": "16",
+      "emergency": "yes",
+      "name": "مستشفى مبرة دسوق",
+      "name:ar": "مستشفى مبرة دسوق",
+      "name:en": "Mabarret Desouk Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 157362862,
+        "url": "https://www.openstreetmap.org/way/157362862",
+        "tags": {
+          "addr:city": "دسوق",
+          "addr:street": "الشركات",
+          "building": "hospital",
+          "building:levels": "16",
+          "emergency": "yes",
+          "name": "مستشفى مبرة دسوق",
+          "name:ar": "مستشفى مبرة دسوق",
+          "name:en": "Mabarret Desouk Hospital"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-1580683278",
     "name_ar": "مستشفى الدكة",
     "name_en": null,
@@ -15271,6 +16981,74 @@
           "healthcare": "hospital",
           "name": "مستشفى الدكة",
           "note": "كوبري دهميت"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1585578302",
+    "name_ar": "ahl masr",
+    "name_en": "ahl masr",
+    "governorate_ar": null,
+    "address_ar": "القاهرة الجديدة",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0476458,
+    "lng": 31.5191057,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1585578302",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "القاهرة الجديدة",
+      "building": "hospital",
+      "name": "ahl masr",
+      "smoking": "no",
+      "website": "https://ahl-masr.ngo"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1585578302,
+        "url": "https://www.openstreetmap.org/way/1585578302",
+        "tags": {
+          "addr:city": "القاهرة الجديدة",
+          "building": "hospital",
+          "name": "ahl masr",
+          "smoking": "no",
+          "website": "https://ahl-masr.ngo"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-1585580760",
+    "name_ar": "Primary Health Center",
+    "name_en": "Primary Health Center",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0549554,
+    "lng": 31.4490757,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/1585580760",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "Primary Health Center"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 1585580760,
+        "url": "https://www.openstreetmap.org/way/1585580760",
+        "tags": {
+          "building": "hospital",
+          "name": "Primary Health Center"
         }
       }
     ]
@@ -15936,6 +17714,59 @@
     ]
   },
   {
+    "id": "osm-way-198675636",
+    "name_ar": "Air Force Hospital",
+    "name_en": "Air Force Hospital",
+    "governorate_ar": "القاهرة",
+    "address_ar": "شارع التسعين الجنوبي، القاهرة الجديدة",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0175691,
+    "lng": 31.4345917,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/198675636",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "القاهرة الجديدة",
+      "addr:city:en": "New Cairo",
+      "addr:country": "EG",
+      "addr:district": "القطاع الأول",
+      "addr:district:en": "First Sector",
+      "addr:housenumber": "168",
+      "addr:postcode": "11865",
+      "addr:province": "القاهرة",
+      "addr:province:en": "Cairo",
+      "addr:street": "شارع التسعين الجنوبي",
+      "addr:street:en": "Al Tesein Southern Street",
+      "building": "hospital",
+      "name": "Air Force Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 198675636,
+        "url": "https://www.openstreetmap.org/way/198675636",
+        "tags": {
+          "addr:city": "القاهرة الجديدة",
+          "addr:city:en": "New Cairo",
+          "addr:country": "EG",
+          "addr:district": "القطاع الأول",
+          "addr:district:en": "First Sector",
+          "addr:housenumber": "168",
+          "addr:postcode": "11865",
+          "addr:province": "القاهرة",
+          "addr:province:en": "Cairo",
+          "addr:street": "شارع التسعين الجنوبي",
+          "addr:street:en": "Al Tesein Southern Street",
+          "building": "hospital",
+          "name": "Air Force Hospital"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-200440153",
     "name_ar": "مستشفى أم المصريين العام",
     "name_en": "Om El Masryeen Hospital",
@@ -16016,6 +17847,47 @@
     ]
   },
   {
+    "id": "osm-way-209216739",
+    "name_ar": "مستشفى هرمل التذكاري",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "طه حسين، مدينة السادات",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.3742712,
+    "lng": 30.5001539,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/209216739",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "مدينة السادات",
+      "addr:street": "طه حسين",
+      "building": "hospital",
+      "building:levels": "3",
+      "emergency": "yes",
+      "name": "مستشفى هرمل التذكاري",
+      "name:ar": "مستشفى هرمل التذكاري"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 209216739,
+        "url": "https://www.openstreetmap.org/way/209216739",
+        "tags": {
+          "addr:city": "مدينة السادات",
+          "addr:street": "طه حسين",
+          "building": "hospital",
+          "building:levels": "3",
+          "emergency": "yes",
+          "name": "مستشفى هرمل التذكاري",
+          "name:ar": "مستشفى هرمل التذكاري"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-210145471",
     "name_ar": "مستشفى الحميات",
     "name_en": null,
@@ -16048,41 +17920,6 @@
           "emergency": "yes",
           "name": "مستشفى الحميات",
           "name:ar": "مستشفى الحميات"
-        }
-      }
-    ]
-  },
-  {
-    "id": "osm-way-210628595",
-    "name_ar": "مستشفى السادات العام",
-    "name_en": null,
-    "governorate_ar": null,
-    "address_ar": null,
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 30.3671095,
-    "lng": 30.5059539,
-    "emergency": true,
-    "specialties": [],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/210628595",
-    "source_location_kind": "geometry_center",
-    "source_tags": {
-      "amenity": "hospital",
-      "emergency": "yes",
-      "name": "مستشفى السادات العام",
-      "name:ar": "مستشفى السادات العام"
-    },
-    "source_records": [
-      {
-        "type": "way",
-        "id": 210628595,
-        "url": "https://www.openstreetmap.org/way/210628595",
-        "tags": {
-          "amenity": "hospital",
-          "emergency": "yes",
-          "name": "مستشفى السادات العام",
-          "name:ar": "مستشفى السادات العام"
         }
       }
     ]
@@ -16309,6 +18146,78 @@
           "name:ar": "نقطة إسعاف الشريف",
           "name:en": "Ambulance",
           "operator": "وزارة الصحة والسكان"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-228958674",
+    "name_ar": "المركز الطبي الحضري",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.136627,
+    "lng": 30.6538536,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/228958674",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "المركز الطبي الحضري",
+      "name:ar": "المركز الطبي الحضري"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 228958674,
+        "url": "https://www.openstreetmap.org/way/228958674",
+        "tags": {
+          "building": "hospital",
+          "name": "المركز الطبي الحضري",
+          "name:ar": "المركز الطبي الحضري"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-228958690",
+    "name_ar": "مستشفى فيصل سعود الفليج لأمراض الكلى",
+    "name_en": "Faisal Hospital for Kidney Diseases",
+    "governorate_ar": null,
+    "address_ar": "دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.1370591,
+    "lng": 30.6549698,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/228958690",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "building": "hospital",
+      "emergency": "yes",
+      "name": "مستشفى فيصل سعود الفليج لأمراض الكلى",
+      "name:ar": "مستشفى فيصل سعود الفليج لأمراض الكلى",
+      "name:en": "Faisal Hospital for Kidney Diseases"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 228958690,
+        "url": "https://www.openstreetmap.org/way/228958690",
+        "tags": {
+          "addr:city": "دسوق",
+          "building": "hospital",
+          "emergency": "yes",
+          "name": "مستشفى فيصل سعود الفليج لأمراض الكلى",
+          "name:ar": "مستشفى فيصل سعود الفليج لأمراض الكلى",
+          "name:en": "Faisal Hospital for Kidney Diseases"
         }
       }
     ]
@@ -17382,6 +19291,43 @@
     ]
   },
   {
+    "id": "osm-way-30064903",
+    "name_ar": "مستشفى امبابه العام",
+    "name_en": "Imbaba General Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0654679,
+    "lng": 31.2076309,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/30064903",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى امبابه العام",
+      "name:ar": "مستشفى امبابه العام",
+      "name:en": "Imbaba General Hospital",
+      "note": "tag name --> arabic"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 30064903,
+        "url": "https://www.openstreetmap.org/way/30064903",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى امبابه العام",
+          "name:ar": "مستشفى امبابه العام",
+          "name:en": "Imbaba General Hospital",
+          "note": "tag name --> arabic"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-30065029",
     "name_ar": "مستشفى الحميات",
     "name_en": "Mustashfa Al-Hummiyat",
@@ -17414,6 +19360,100 @@
           "name": "مستشفى الهميات",
           "name:ar": "مستشفى الحميات",
           "name:en": "Mustashfa Al-Hummiyat"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-303226929",
+    "name_ar": "مستشفى جمال عبد الناصر",
+    "name_en": "Gamal Abd El Nasser Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2045909,
+    "lng": 29.9261184,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/303226929",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى جمال عبد الناصر",
+      "name:ar": "مستشفى جمال عبد الناصر",
+      "name:en": "Gamal Abd El Nasser Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 303226929,
+        "url": "https://www.openstreetmap.org/way/303226929",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى جمال عبد الناصر",
+          "name:ar": "مستشفى جمال عبد الناصر",
+          "name:en": "Gamal Abd El Nasser Hospital"
+        }
+      },
+      {
+        "type": "way",
+        "id": 773041859,
+        "url": "https://www.openstreetmap.org/way/773041859",
+        "tags": {
+          "amenity": "hospital",
+          "emergency": "yes",
+          "healthcare": "hospital",
+          "name": "مستشفي جمال عبد الناصر",
+          "name:ar": "مستشفي جمال عبد الناصر",
+          "name:en": "Gamal Abd El Nasser Hospital",
+          "wikidata": "Q124518150",
+          "wikimedia_commons": "Category:Gamal Abdel Nasser Hospital",
+          "wikipedia": "ar:مستشفى جمال عبد الناصر"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-303232649",
+    "name_ar": "كلية طب مستشفى المواساة",
+    "name_en": "El Muwasah Hospital Building",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2033136,
+    "lng": 29.9275379,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/303232649",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "6",
+      "name": "مستشفى المواساة",
+      "name:ar": "كلية طب مستشفى المواساة",
+      "name:en": "El Muwasah Hospital Building",
+      "wikidata": "Q6856606",
+      "wikimedia_commons": "Category:Al Mouwasat University Hospital",
+      "wikipedia": "ar:مستشفى المواساة الجامعي (الإسكندرية)"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 303232649,
+        "url": "https://www.openstreetmap.org/way/303232649",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "6",
+          "name": "مستشفى المواساة",
+          "name:ar": "كلية طب مستشفى المواساة",
+          "name:en": "El Muwasah Hospital Building",
+          "wikidata": "Q6856606",
+          "wikimedia_commons": "Category:Al Mouwasat University Hospital",
+          "wikipedia": "ar:مستشفى المواساة الجامعي (الإسكندرية)"
         }
       }
     ]
@@ -17458,34 +19498,36 @@
     ]
   },
   {
-    "id": "osm-way-309088055",
-    "name_ar": "El Ahly Bank Hospital",
-    "name_en": "El Ahly Bank Hospital",
+    "id": "osm-way-306853438",
+    "name_ar": "مستشفي الطورائ",
+    "name_en": "Emergency Hospital",
     "governorate_ar": null,
     "address_ar": null,
     "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
     "phone": null,
-    "lat": 29.9824474,
-    "lng": 31.3459353,
+    "lat": 31.0431478,
+    "lng": 31.3646069,
     "emergency": null,
     "specialties": [],
     "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/309088055",
+    "source_url": "https://www.openstreetmap.org/way/306853438",
     "source_location_kind": "geometry_center",
     "source_tags": {
-      "amenity": "hospital",
-      "healthcare": "hospital",
-      "name": "El Ahly Bank Hospital"
+      "building": "hospital",
+      "name": "مستشفي الطورائ",
+      "name:ar": "مستشفي الطورائ",
+      "name:en": "Emergency Hospital"
     },
     "source_records": [
       {
         "type": "way",
-        "id": 309088055,
-        "url": "https://www.openstreetmap.org/way/309088055",
+        "id": 306853438,
+        "url": "https://www.openstreetmap.org/way/306853438",
         "tags": {
-          "amenity": "hospital",
-          "healthcare": "hospital",
-          "name": "El Ahly Bank Hospital"
+          "building": "hospital",
+          "name": "مستشفي الطورائ",
+          "name:ar": "مستشفي الطورائ",
+          "name:en": "Emergency Hospital"
         }
       }
     ]
@@ -17894,6 +19936,74 @@
           "name": "مستشفى مدينة نصر التخصصى",
           "name:ar": "مستشفى مدينة نصر التخصصى",
           "name:en": "Nasr City Specialized Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-384829521",
+    "name_ar": "مستشفى حساب",
+    "name_en": "Hassaab Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.1956073,
+    "lng": 29.9156122,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/384829521",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى حساب",
+      "name:ar": "مستشفى حساب",
+      "name:en": "Hassaab Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 384829521,
+        "url": "https://www.openstreetmap.org/way/384829521",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى حساب",
+          "name:ar": "مستشفى حساب",
+          "name:en": "Hassaab Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-386706965",
+    "name_ar": "مستشفى طلبة الجامعة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2026595,
+    "lng": 29.9200639,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/386706965",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفى طلبة الجامعة",
+      "name:ar": "مستشفى طلبة الجامعة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 386706965,
+        "url": "https://www.openstreetmap.org/way/386706965",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفى طلبة الجامعة",
+          "name:ar": "مستشفى طلبة الجامعة"
         }
       }
     ]
@@ -18765,6 +20875,193 @@
     ]
   },
   {
+    "id": "osm-way-547654675",
+    "name_ar": "مستشفى الطب النفسي ومكافحة الإدمان",
+    "name_en": "Psychiatry And Addiction Control Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0314806,
+    "lng": 31.2281689,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/547654675",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "healthcare": "hospital",
+      "name": "مستشفى الطب النفسي ومكافحة الإدمان",
+      "name:ar": "مستشفى الطب النفسي ومكافحة الإدمان",
+      "name:en": "Psychiatry And Addiction Control Hospital"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 547654675,
+        "url": "https://www.openstreetmap.org/way/547654675",
+        "tags": {
+          "building": "hospital",
+          "healthcare": "hospital",
+          "name": "مستشفى الطب النفسي ومكافحة الإدمان",
+          "name:ar": "مستشفى الطب النفسي ومكافحة الإدمان",
+          "name:en": "Psychiatry And Addiction Control Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-547654676",
+    "name_ar": "العيادات الخارجية",
+    "name_en": "Outpatient Clinics",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0319001,
+    "lng": 31.2283243,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/547654676",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "healthcare": "hospital",
+      "name": "العيادات الخارجية",
+      "name:ar": "العيادات الخارجية",
+      "name:en": "Outpatient Clinics"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 547654676,
+        "url": "https://www.openstreetmap.org/way/547654676",
+        "tags": {
+          "building": "hospital",
+          "healthcare": "hospital",
+          "name": "العيادات الخارجية",
+          "name:ar": "العيادات الخارجية",
+          "name:en": "Outpatient Clinics"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-547654678",
+    "name_ar": "بنك الدم",
+    "name_en": "Blood Bank",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0314251,
+    "lng": 31.2291782,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/547654678",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "healthcare": "hospital",
+      "name": "بنك الدم",
+      "name:ar": "بنك الدم",
+      "name:en": "Blood Bank"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 547654678,
+        "url": "https://www.openstreetmap.org/way/547654678",
+        "tags": {
+          "building": "hospital",
+          "healthcare": "hospital",
+          "name": "بنك الدم",
+          "name:ar": "بنك الدم",
+          "name:en": "Blood Bank"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-563259039",
+    "name_ar": "مستشفى الزهراء",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "الجيش، دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.1290744,
+    "lng": 30.6412426,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/563259039",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "addr:street": "الجيش",
+      "building": "hospital",
+      "name": "مستشفى الزهراء",
+      "name:ar": "مستشفى الزهراء"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 563259039,
+        "url": "https://www.openstreetmap.org/way/563259039",
+        "tags": {
+          "addr:city": "دسوق",
+          "addr:street": "الجيش",
+          "building": "hospital",
+          "name": "مستشفى الزهراء",
+          "name:ar": "مستشفى الزهراء"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-563331508",
+    "name_ar": "مستشفى النيل",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "الجيش، دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.122259,
+    "lng": 30.6477941,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/563331508",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "addr:street": "الجيش",
+      "building": "hospital",
+      "building:levels": "7",
+      "name": "مستشفى النيل",
+      "name:ar": "مستشفى النيل"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 563331508,
+        "url": "https://www.openstreetmap.org/way/563331508",
+        "tags": {
+          "addr:city": "دسوق",
+          "addr:street": "الجيش",
+          "building": "hospital",
+          "building:levels": "7",
+          "name": "مستشفى النيل",
+          "name:ar": "مستشفى النيل"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-563331515",
     "name_ar": "مستشفى الحميات",
     "name_en": null,
@@ -18854,6 +21151,43 @@
           "name:ar": "مستشفى دسوق العام",
           "name:en": "Desouk General Hospital",
           "operator": "وزارة الصحة والسكان"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-564565058",
+    "name_ar": "مستشفى الأمومة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "الشركات، دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.1357814,
+    "lng": 30.6478935,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/564565058",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "addr:street": "الشركات",
+      "building": "hospital",
+      "name": "مستشفى الأمومة",
+      "name:ar": "مستشفى الأمومة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 564565058,
+        "url": "https://www.openstreetmap.org/way/564565058",
+        "tags": {
+          "addr:city": "دسوق",
+          "addr:street": "الشركات",
+          "building": "hospital",
+          "name": "مستشفى الأمومة",
+          "name:ar": "مستشفى الأمومة"
         }
       }
     ]
@@ -18988,6 +21322,53 @@
     ]
   },
   {
+    "id": "osm-way-588324465",
+    "name_ar": "مستشفى أجيال",
+    "name_en": "Agial Hospital",
+    "governorate_ar": null,
+    "address_ar": "دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": "0020472560590",
+    "lat": 31.1339883,
+    "lng": 30.6489768,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/588324465",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "building": "hospital",
+      "building:levels": "5",
+      "email": "info@agialhospital-eg.com",
+      "name": "مستشفى أجيال",
+      "name:ar": "مستشفى أجيال",
+      "name:en": "Agial Hospital",
+      "phone": "0020472560590",
+      "website": "www.agialhospital-eg.com",
+      "wheelchair": "yes"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 588324465,
+        "url": "https://www.openstreetmap.org/way/588324465",
+        "tags": {
+          "addr:city": "دسوق",
+          "building": "hospital",
+          "building:levels": "5",
+          "email": "info@agialhospital-eg.com",
+          "name": "مستشفى أجيال",
+          "name:ar": "مستشفى أجيال",
+          "name:en": "Agial Hospital",
+          "phone": "0020472560590",
+          "website": "www.agialhospital-eg.com",
+          "wheelchair": "yes"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-589912462",
     "name_ar": "التامين الصحي",
     "name_en": null,
@@ -19067,6 +21448,76 @@
           "name:ar": "مستشفي دار الحكمة",
           "name:en": "Dar Al-Hekma Hospital",
           "website": "http://www.daralhekma-hospital.com/"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-59837856",
+    "name_ar": "Mostafa Kamel",
+    "name_en": "Mostafa Kamel",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.225802,
+    "lng": 29.9407647,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/59837856",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "7",
+      "emergency": "yes",
+      "name": "Mostafa Kamel"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 59837856,
+        "url": "https://www.openstreetmap.org/way/59837856",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "7",
+          "emergency": "yes",
+          "name": "Mostafa Kamel"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-602748051",
+    "name_ar": "دار الجنين للحقن المجهري",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": "دسوق",
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.141883,
+    "lng": 30.6499295,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/602748051",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "addr:city": "دسوق",
+      "building": "hospital",
+      "name": "دار الجنين للحقن المجهري",
+      "name:ar": "دار الجنين للحقن المجهري"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 602748051,
+        "url": "https://www.openstreetmap.org/way/602748051",
+        "tags": {
+          "addr:city": "دسوق",
+          "building": "hospital",
+          "name": "دار الجنين للحقن المجهري",
+          "name:ar": "دار الجنين للحقن المجهري"
         }
       }
     ]
@@ -19326,6 +21777,41 @@
     ]
   },
   {
+    "id": "osm-way-769914933",
+    "name_ar": "المركز الطبى الجديد اسكندرية",
+    "name_en": "Alexandria New Medical Center",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.2135908,
+    "lng": 29.9502426,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/769914933",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "المركز الطبى الجديد اسكندرية",
+      "name:ar": "المركز الطبى الجديد اسكندرية",
+      "name:en": "Alexandria New Medical Center"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 769914933,
+        "url": "https://www.openstreetmap.org/way/769914933",
+        "tags": {
+          "building": "hospital",
+          "name": "المركز الطبى الجديد اسكندرية",
+          "name:ar": "المركز الطبى الجديد اسكندرية",
+          "name:en": "Alexandria New Medical Center"
+        }
+      }
+    ]
+  },
+  {
     "id": "osm-way-769927141",
     "name_ar": "مستشفى الشروق",
     "name_en": "El Shorouk Hospital",
@@ -19436,108 +21922,6 @@
           "name": "المركز الطبى المقاولون العرب",
           "name:ar": "المركز الطبى المقاولون العرب",
           "name:en": "The Arab Contractors Medical Center"
-        }
-      }
-    ]
-  },
-  {
-    "id": "osm-way-769942974",
-    "name_ar": "Al Salam International Hospital",
-    "name_en": "Al Salam International Hospital",
-    "governorate_ar": null,
-    "address_ar": null,
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 30.00759,
-    "lng": 31.4281577,
-    "emergency": true,
-    "specialties": [],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/769942974",
-    "source_location_kind": "geometry_center",
-    "source_tags": {
-      "amenity": "hospital",
-      "building": "yes",
-      "emergency": "yes",
-      "healthcare": "hospital",
-      "hospital": "hospital",
-      "layer": "4",
-      "name": "Al Salam International Hospital"
-    },
-    "source_records": [
-      {
-        "type": "way",
-        "id": 769942974,
-        "url": "https://www.openstreetmap.org/way/769942974",
-        "tags": {
-          "amenity": "hospital",
-          "building": "yes",
-          "emergency": "yes",
-          "healthcare": "hospital",
-          "hospital": "hospital",
-          "layer": "4",
-          "name": "Al Salam International Hospital"
-        }
-      }
-    ]
-  },
-  {
-    "id": "osm-way-769964776",
-    "name_ar": "مستشفى السلام الدولى",
-    "name_en": "As-Salam International Hospital",
-    "governorate_ar": null,
-    "address_ar": null,
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 29.9848384,
-    "lng": 31.2306064,
-    "emergency": true,
-    "specialties": [],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/769964776",
-    "source_location_kind": "geometry_center",
-    "source_tags": {
-      "amenity": "hospital",
-      "check_date": "2026-08-22",
-      "emergency": "yes",
-      "healthcare": "hospital",
-      "name": "مستشفى السلام الدولى",
-      "name:ar": "مستشفى السلام الدولى",
-      "name:en": "As-Salam International Hospital",
-      "opening_hours": "24/7",
-      "operator": "Alameda",
-      "operator:type": "private",
-      "payment:cash": "yes",
-      "payment:credit_cards": "yes",
-      "payment:debit_cards": "yes",
-      "payment:mastercard": "yes",
-      "payment:visa": "yes",
-      "website": "https://assalammaadi.alameda-hc.com/",
-      "wheelchair": "yes"
-    },
-    "source_records": [
-      {
-        "type": "way",
-        "id": 769964776,
-        "url": "https://www.openstreetmap.org/way/769964776",
-        "tags": {
-          "amenity": "hospital",
-          "check_date": "2026-08-22",
-          "emergency": "yes",
-          "healthcare": "hospital",
-          "name": "مستشفى السلام الدولى",
-          "name:ar": "مستشفى السلام الدولى",
-          "name:en": "As-Salam International Hospital",
-          "opening_hours": "24/7",
-          "operator": "Alameda",
-          "operator:type": "private",
-          "payment:cash": "yes",
-          "payment:credit_cards": "yes",
-          "payment:debit_cards": "yes",
-          "payment:mastercard": "yes",
-          "payment:visa": "yes",
-          "website": "https://assalammaadi.alameda-hc.com/",
-          "wheelchair": "yes"
         }
       }
     ]
@@ -19826,72 +22210,6 @@
           "name": "مستشفى السلام",
           "name:ar": "مستشفى السلام",
           "name:en": "El Salam Hospital"
-        }
-      }
-    ]
-  },
-  {
-    "id": "osm-way-771243782",
-    "name_ar": "مستشفى الشيخ زايد التخصصي",
-    "name_en": "Sheikh Zayed Specialized Hospital",
-    "governorate_ar": null,
-    "address_ar": "شارع دكتور علي لطفي، مدينة الشيخ زايد",
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 30.0321422,
-    "lng": 31.0034084,
-    "emergency": true,
-    "specialties": [
-      "general_surgery",
-      "internal_medicine",
-      "cardiothoracic_surgery",
-      "neurosurgery",
-      "vascular_suregery",
-      "laparoscopic_surgery",
-      "gynaecology",
-      "ent",
-      "ophthalmology",
-      "cardiology",
-      "gastroenterology",
-      "emergency_medicine",
-      "anaesthesiology",
-      "physiotherapy",
-      "urology",
-      "nephrology",
-      "chest",
-      "orthopedics"
-    ],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/771243782",
-    "source_location_kind": "geometry_center",
-    "source_tags": {
-      "addr:city": "مدينة الشيخ زايد",
-      "addr:city:en": "El Sheikh Zayed City",
-      "addr:street": "شارع دكتور علي لطفي",
-      "addr:street:en": "Doctor Ali Lotfy Street",
-      "amenity": "hospital",
-      "emergency": "yes",
-      "healthcare:speciality": "General_Surgery;Internal_Medicine;Cardiothoracic_Surgery;neurosurgery;Vascular_Suregery;Laparoscopic_Surgery;gynaecology;ENT;Ophthalmology;cardiology;Gastroenterology;Emergency_Medicine;Anaesthesiology;Physiotherapy;urology;Nephrology;chest;orthopedics",
-      "name": "مستشفى الشيخ زايد التخصصي",
-      "name:ar": "مستشفى الشيخ زايد التخصصي",
-      "name:en": "Sheikh Zayed Specialized Hospital"
-    },
-    "source_records": [
-      {
-        "type": "way",
-        "id": 771243782,
-        "url": "https://www.openstreetmap.org/way/771243782",
-        "tags": {
-          "addr:city": "مدينة الشيخ زايد",
-          "addr:city:en": "El Sheikh Zayed City",
-          "addr:street": "شارع دكتور علي لطفي",
-          "addr:street:en": "Doctor Ali Lotfy Street",
-          "amenity": "hospital",
-          "emergency": "yes",
-          "healthcare:speciality": "General_Surgery;Internal_Medicine;Cardiothoracic_Surgery;neurosurgery;Vascular_Suregery;Laparoscopic_Surgery;gynaecology;ENT;Ophthalmology;cardiology;Gastroenterology;Emergency_Medicine;Anaesthesiology;Physiotherapy;urology;Nephrology;chest;orthopedics",
-          "name": "مستشفى الشيخ زايد التخصصي",
-          "name:ar": "مستشفى الشيخ زايد التخصصي",
-          "name:en": "Sheikh Zayed Specialized Hospital"
         }
       }
     ]
@@ -20191,51 +22509,6 @@
     ]
   },
   {
-    "id": "osm-way-773041859",
-    "name_ar": "مستشفي جمال عبد الناصر",
-    "name_en": "Gamal Abd El Nasser Hospital",
-    "governorate_ar": null,
-    "address_ar": null,
-    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-    "phone": null,
-    "lat": 31.2042933,
-    "lng": 29.9262673,
-    "emergency": true,
-    "specialties": [],
-    "source": "OpenStreetMap",
-    "source_url": "https://www.openstreetmap.org/way/773041859",
-    "source_location_kind": "geometry_center",
-    "source_tags": {
-      "amenity": "hospital",
-      "emergency": "yes",
-      "healthcare": "hospital",
-      "name": "مستشفي جمال عبد الناصر",
-      "name:ar": "مستشفي جمال عبد الناصر",
-      "name:en": "Gamal Abd El Nasser Hospital",
-      "wikidata": "Q124518150",
-      "wikimedia_commons": "Category:Gamal Abdel Nasser Hospital",
-      "wikipedia": "ar:مستشفى جمال عبد الناصر"
-    },
-    "source_records": [
-      {
-        "type": "way",
-        "id": 773041859,
-        "url": "https://www.openstreetmap.org/way/773041859",
-        "tags": {
-          "amenity": "hospital",
-          "emergency": "yes",
-          "healthcare": "hospital",
-          "name": "مستشفي جمال عبد الناصر",
-          "name:ar": "مستشفي جمال عبد الناصر",
-          "name:en": "Gamal Abd El Nasser Hospital",
-          "wikidata": "Q124518150",
-          "wikimedia_commons": "Category:Gamal Abdel Nasser Hospital",
-          "wikipedia": "ar:مستشفى جمال عبد الناصر"
-        }
-      }
-    ]
-  },
-  {
     "id": "osm-way-773724802",
     "name_ar": "مستشفى فلسطين",
     "name_en": "Palestine Hospital",
@@ -20403,6 +22676,47 @@
           "name:ar": "مستشفى الندى",
           "name:en": "Al-Nada Hospital",
           "wheelchair": "no"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-775642084",
+    "name_ar": "مستشفى أمراض النساء والتوليد",
+    "name_en": "Obstetrics And Gynecology Hospital",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0336817,
+    "lng": 31.2281362,
+    "emergency": true,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/775642084",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "designation": "النساء والتوليد",
+      "emergency": "yes",
+      "name": "مستشفى أمراض النساء والتوليد",
+      "name:ar": "مستشفى أمراض النساء والتوليد",
+      "name:en": "Obstetrics And Gynecology Hospital",
+      "roof:shape": "flat"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 775642084,
+        "url": "https://www.openstreetmap.org/way/775642084",
+        "tags": {
+          "building": "hospital",
+          "designation": "النساء والتوليد",
+          "emergency": "yes",
+          "name": "مستشفى أمراض النساء والتوليد",
+          "name:ar": "مستشفى أمراض النساء والتوليد",
+          "name:en": "Obstetrics And Gynecology Hospital",
+          "roof:shape": "flat"
         }
       }
     ]
@@ -20659,6 +22973,18 @@
           "operator": "وزارة الصحة",
           "operator:type": "government"
         }
+      },
+      {
+        "type": "way",
+        "id": 884218886,
+        "url": "https://www.openstreetmap.org/way/884218886",
+        "tags": {
+          "addr:city": "قلين البلد",
+          "addr:postcode": "33651",
+          "addr:street": "شارع الجمهوريه",
+          "building": "hospital",
+          "name": "مستشفي قلين المركزي"
+        }
       }
     ]
   },
@@ -20697,6 +23023,37 @@
           "name": "الوحدة",
           "operator": "وزارة الصحة",
           "operator:type": "government"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-884218927",
+    "name_ar": "الرحمة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 31.0483959,
+    "lng": 30.833598,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/884218927",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "الرحمة"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 884218927,
+        "url": "https://www.openstreetmap.org/way/884218927",
+        "tags": {
+          "building": "hospital",
+          "name": "الرحمة"
         }
       }
     ]
@@ -20803,6 +23160,291 @@
           "payment:debit_cards": "yes",
           "phone": "+20228166610; 16984",
           "website": "https://behman.com/"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707030",
+    "name_ar": "Hopsital Administration",
+    "name_en": "Hopsital Administration",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8552807,
+    "lng": 31.3392386,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707030",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "Hopsital Administration"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707030,
+        "url": "https://www.openstreetmap.org/way/900707030",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Hopsital Administration"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707034",
+    "name_ar": "The Lodge",
+    "name_en": "The Lodge",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8553857,
+    "lng": 31.3389002,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707034",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "The Lodge"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707034,
+        "url": "https://www.openstreetmap.org/way/900707034",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "The Lodge"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707038",
+    "name_ar": "Rehabilitation Department",
+    "name_en": "Rehabilitation Department",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8545744,
+    "lng": 31.3384114,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707038",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "4",
+      "name": "Rehabilitation Department"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707038,
+        "url": "https://www.openstreetmap.org/way/900707038",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "4",
+          "name": "Rehabilitation Department"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707039",
+    "name_ar": "Addiction Department",
+    "name_en": "Addiction Department",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8548761,
+    "lng": 31.3389433,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707039",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "Addiction Department",
+      "nohousenumber": "yes"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707039,
+        "url": "https://www.openstreetmap.org/way/900707039",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Addiction Department",
+          "nohousenumber": "yes"
+        }
+      },
+      {
+        "type": "way",
+        "id": 900707040,
+        "url": "https://www.openstreetmap.org/way/900707040",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Addiction Department",
+          "nohousenumber": "yes"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707041",
+    "name_ar": "Ladies Ward",
+    "name_en": "Ladies Ward",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.85475,
+    "lng": 31.3394752,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707041",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "Ladies Ward",
+      "nohousenumber": "yes",
+      "roof:levels": "0"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707041,
+        "url": "https://www.openstreetmap.org/way/900707041",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Ladies Ward",
+          "nohousenumber": "yes",
+          "roof:levels": "0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707042",
+    "name_ar": "Old Age Department",
+    "name_en": "Old Age Department",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8547096,
+    "lng": 31.3396708,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707042",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "1",
+      "name": "Old Age Department"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707042,
+        "url": "https://www.openstreetmap.org/way/900707042",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "1",
+          "name": "Old Age Department"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707047",
+    "name_ar": "Male 2 Ward",
+    "name_en": "Male 2 Ward",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.854581,
+    "lng": 31.3386178,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707047",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "Male 2 Ward",
+      "roof:levels": "0"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707047,
+        "url": "https://www.openstreetmap.org/way/900707047",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Male 2 Ward",
+          "roof:levels": "0"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-900707048",
+    "name_ar": "Male 1 Ward",
+    "name_en": "Male 1 Ward",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 29.8544043,
+    "lng": 31.3386425,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/900707048",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "2",
+      "name": "Male 1 Ward",
+      "roof:levels": "0"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 900707048,
+        "url": "https://www.openstreetmap.org/way/900707048",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "2",
+          "name": "Male 1 Ward",
+          "roof:levels": "0"
         }
       }
     ]
@@ -22064,6 +24706,105 @@
           "name": "مستشفى الفرافرة",
           "name:ar": "مستشفى الفرافرة",
           "name:en": "Al-Farafra Hospital"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-989250644",
+    "name_ar": "مستشفي الأعلام التخصصي",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0655201,
+    "lng": 31.1910515,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/989250644",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "building:levels": "3",
+      "height": "9",
+      "name": "مستشفي الأعلام التخصصي"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 989250644,
+        "url": "https://www.openstreetmap.org/way/989250644",
+        "tags": {
+          "building": "hospital",
+          "building:levels": "3",
+          "height": "9",
+          "name": "مستشفي الأعلام التخصصي"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-990433604",
+    "name_ar": "مستشفي  السلامة",
+    "name_en": null,
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0309932,
+    "lng": 31.1842223,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/990433604",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "مستشفي  السلامة",
+      "operator": "private"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 990433604,
+        "url": "https://www.openstreetmap.org/way/990433604",
+        "tags": {
+          "building": "hospital",
+          "name": "مستشفي  السلامة",
+          "operator": "private"
+        }
+      }
+    ]
+  },
+  {
+    "id": "osm-way-995338173",
+    "name_ar": "General Adminstration of medical affairs",
+    "name_en": "General Adminstration of medical affairs",
+    "governorate_ar": null,
+    "address_ar": null,
+    "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+    "phone": null,
+    "lat": 30.0660686,
+    "lng": 31.279718,
+    "emergency": null,
+    "specialties": [],
+    "source": "OpenStreetMap",
+    "source_url": "https://www.openstreetmap.org/way/995338173",
+    "source_location_kind": "geometry_center",
+    "source_tags": {
+      "building": "hospital",
+      "name": "General Adminstration of medical affairs"
+    },
+    "source_records": [
+      {
+        "type": "way",
+        "id": 995338173,
+        "url": "https://www.openstreetmap.org/way/995338173",
+        "tags": {
+          "building": "hospital",
+          "name": "General Adminstration of medical affairs"
         }
       }
     ]

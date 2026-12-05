@@ -60,13 +60,16 @@ export default function ChatInterface() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [audioError, setAudioError] = useState(null);
+  const [hasVoiceDraft, setHasVoiceDraft] = useState(false);
 
   // Optional dev mock preview toggle
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [selectedCase, setSelectedCase] = useState("0");
 
   const mediaRecorderRef = useRef(null);
-  const audioChunksRef = useRef([]);
+  const mediaStreamRef = useRef(null);
+  const recordingControlRef = useRef(null);
+  const recordingRequestIdRef = useRef(0);
   const recognitionRef = useRef(null);
   const liveTranscriptRef = useRef("");
   const recordingTimerRef = useRef(null);
@@ -89,15 +92,25 @@ export default function ChatInterface() {
     return () => {
       abortControllerRef.current?.abort();
       if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
+      if (recognitionRef.current) {
+        try {
+          recognitionRef.current.stop();
+        } catch {
+          // Recognition may already have stopped.
+        }
+      }
       if (
         mediaRecorderRef.current &&
         mediaRecorderRef.current.state !== "inactive"
       ) {
-        mediaRecorderRef.current.stop();
+        recordingControlRef.current && (recordingControlRef.current.action = "discard");
+        try {
+          mediaRecorderRef.current.stop();
+        } catch {
+          // The stream tracks below are still stopped during unmount.
+        }
       }
-      if (recognitionRef.current) {
-        recognitionRef.current.stop();
-      }
+      mediaStreamRef.current?.getTracks().forEach((track) => track.stop());
     };
   }, []);
 
@@ -105,6 +118,7 @@ export default function ChatInterface() {
   function handleInputChange(event) {
     const val = event.target.value;
     setInput(val);
+    if (hasVoiceDraft) liveTranscriptRef.current = val;
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
       textareaRef.current.style.height = `${Math.min(
@@ -115,6 +129,7 @@ export default function ChatInterface() {
   }
 
   function handleNewSession() {
+    discardVoiceRecording({ clearInput: true });
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     createNewSession();
@@ -128,6 +143,7 @@ export default function ChatInterface() {
   }
 
   function handleSelectSession(sessionId) {
+    discardVoiceRecording({ clearInput: true });
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsLoading(false);
@@ -139,6 +155,10 @@ export default function ChatInterface() {
   async function submitTriageText(rawText) {
     const text = (rawText || "").trim();
     if (!text || isLoading) return;
+
+    if (hasVoiceDraft || isRecording) {
+      discardVoiceRecording();
+    }
 
     const targetSessionId = activeSessionId;
     const priorMessages =
@@ -246,21 +266,92 @@ export default function ChatInterface() {
     }
   }
 
-  async function startRecording() {
-    setAudioError(null);
-    audioChunksRef.current = [];
-    liveTranscriptRef.current = "";
+  function clearRecordingTimer() {
+    if (recordingTimerRef.current) {
+      clearInterval(recordingTimerRef.current);
+      recordingTimerRef.current = null;
+    }
+  }
+
+  function stopBrowserRecognition() {
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // Recognition may already have stopped.
+      }
+      recognitionRef.current = null;
+    }
+  }
+
+  function startBrowserRecognition(baseText) {
+    const SpeechRecognition =
+      window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRecognition) return;
 
     try {
-      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      const recognition = new SpeechRecognition();
+      recognition.lang = "ar-EG";
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.onresult = (event) => {
+        if (recognitionRef.current !== recognition) return;
+        const transcript = Array.from(event.results)
+          .map((result) => result[0]?.transcript || "")
+          .filter(Boolean)
+          .join(" ")
+          .trim();
+        const combined = [baseText.trim(), transcript]
+          .filter(Boolean)
+          .join(" ")
+          .slice(0, 1500);
+        liveTranscriptRef.current = combined;
+        setInput(combined);
+      };
+      recognition.onerror = (event) => {
+        if (
+          recognitionRef.current === recognition &&
+          ["not-allowed", "service-not-allowed"].includes(event.error)
+        ) {
+          setAudioError(
+            "التعرف النصي من المتصفح غير متاح؛ يمكنك إرسال التسجيل الصوتي أو كتابة الأعراض."
+          );
+        }
+      };
+      recognitionRef.current = recognition;
+      recognition.start();
+    } catch {
+      recognitionRef.current = null;
+    }
+  }
+
+  async function startRecording() {
+    if (recordingControlRef.current) return;
+    setAudioError(null);
+    const requestId = recordingRequestIdRef.current + 1;
+    recordingRequestIdRef.current = requestId;
+    const targetSessionId = activeSessionId;
+    const startingText = input.trim();
+    liveTranscriptRef.current = startingText;
+
+    let stream = null;
+    try {
+      if (!navigator.mediaDevices?.getUserMedia) {
         throw new Error("المتصفح لا يدعم تسجيل الصوت.");
       }
-
       if (typeof MediaRecorder === "undefined") {
         throw new Error("المتصفح لا يدعم تسجيل الصوت.");
       }
 
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (
+        requestId !== recordingRequestIdRef.current ||
+        activeSessionIdRef.current !== targetSessionId
+      ) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
+
       let recorderOptions;
       if (typeof MediaRecorder.isTypeSupported === "function") {
         if (MediaRecorder.isTypeSupported("audio/webm;codecs=opus")) {
@@ -272,94 +363,178 @@ export default function ChatInterface() {
       const mediaRecorder = recorderOptions
         ? new MediaRecorder(stream, recorderOptions)
         : new MediaRecorder(stream);
-
-      mediaRecorderRef.current = mediaRecorder;
-
-      mediaRecorder.ondataavailable = (event) => {
-        if (event.data && event.data.size > 0) {
-          audioChunksRef.current.push(event.data);
-        }
+      const audioChunks = [];
+      const control = {
+        action: "draft",
+        sessionId: targetSessionId,
+        recorder: mediaRecorder,
+        stream,
       };
 
+      recordingControlRef.current = control;
+      mediaRecorderRef.current = mediaRecorder;
+      mediaStreamRef.current = stream;
+      mediaRecorder.ondataavailable = (event) => {
+        if (event.data?.size > 0) audioChunks.push(event.data);
+      };
       mediaRecorder.onstop = async () => {
         stream.getTracks().forEach((track) => track.stop());
-        const resolvedMimeType = mediaRecorder.mimeType || "audio/webm";
-        const audioBlob = new Blob(audioChunksRef.current, {
-          type: resolvedMimeType,
-        });
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+        if (mediaRecorderRef.current === mediaRecorder) {
+          mediaRecorderRef.current = null;
+        }
+        if (recordingControlRef.current === control) {
+          recordingControlRef.current = null;
+          clearRecordingTimer();
+        }
+        const action = control.action;
+        if (action === "discard") return;
 
-        if (audioBlob.size > 0) {
-          await processRecordedAudio(audioBlob, liveTranscriptRef.current);
-        } else {
-          setAudioError("لم يتم التقاط أي صوت، يرجى المحاولة مرة أخرى.");
+        const audioBlob = new Blob(audioChunks, {
+          type: mediaRecorder.mimeType || "audio/webm",
+        });
+        setIsRecording(false);
+
+        if (action === "send") {
+          const fallbackText = liveTranscriptRef.current.trim();
+          setHasVoiceDraft(false);
+          if (audioBlob.size > 0) {
+            await processRecordedAudio(audioBlob, fallbackText, targetSessionId);
+          } else if (fallbackText) {
+            await submitTriageText(fallbackText);
+          } else {
+            setIsLoading(false);
+            setAudioError("لم يتم التقاط صوت أو نص واضح؛ يرجى المحاولة مرة أخرى أو الكتابة.");
+          }
+          return;
+        }
+
+        setHasVoiceDraft(true);
+        if (audioBlob.size === 0 && !liveTranscriptRef.current.trim()) {
+          setAudioError("لم يتم التقاط أي صوت، يرجى استكمال التسجيل أو المحاولة مرة أخرى.");
         }
       };
 
-      const SpeechRecognition =
-        window.SpeechRecognition || window.webkitSpeechRecognition;
-      if (SpeechRecognition) {
-        try {
-          const recognition = new SpeechRecognition();
-          recognition.lang = "ar-EG";
-          recognition.continuous = true;
-          recognition.interimResults = true;
-          recognition.onresult = (e) => {
-            const transcript = Array.from(e.results)
-              .map((r) => r[0].transcript)
-              .join(" ");
-            liveTranscriptRef.current = transcript;
-          };
-          recognition.onerror = () => {};
-          recognition.start();
-          recognitionRef.current = recognition;
-        } catch {
-          // Optional browser recognition
-        }
-      }
-
       mediaRecorder.start(250);
+      setHasVoiceDraft(true);
       setIsRecording(true);
       setRecordingSeconds(0);
-
+      startBrowserRecognition(startingText);
       recordingTimerRef.current = setInterval(() => {
-        setRecordingSeconds((sec) => sec + 1);
+        setRecordingSeconds((seconds) => seconds + 1);
       }, 1000);
     } catch (err) {
+      stream?.getTracks().forEach((track) => track.stop());
+      if (requestId !== recordingRequestIdRef.current) return;
+      const control = recordingControlRef.current;
+      if (control?.stream === stream) {
+        control.action = "discard";
+        recordingControlRef.current = null;
+        if (mediaRecorderRef.current === control.recorder) {
+          mediaRecorderRef.current = null;
+        }
+        if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
+      }
       console.warn("Microphone access error:", err);
       setAudioError(
         "تعذر الوصول إلى الميكروفون. يرجى التحقق من أذونات المتصفح أو كتابة الأعراض نصياً."
       );
       setIsRecording(false);
+      setHasVoiceDraft(false);
     }
   }
 
-  function stopRecording() {
-    if (recordingTimerRef.current) {
-      clearInterval(recordingTimerRef.current);
-      recordingTimerRef.current = null;
+  function pauseRecording() {
+    const control = recordingControlRef.current;
+    if (!control || control.recorder.state !== "recording") return;
+    try {
+      control.recorder.pause();
+      clearRecordingTimer();
+      stopBrowserRecognition();
+      setIsRecording(false);
+      setHasVoiceDraft(true);
+    } catch (err) {
+      console.warn("Unable to pause microphone recording:", err);
+      setAudioError("تعذر إيقاف التسجيل مؤقتاً؛ يمكنك إيقافه أو كتابة الأعراض.");
     }
+  }
 
-    if (recognitionRef.current) {
-      try {
-        recognitionRef.current.stop();
-      } catch {
-        // Ignore stop errors
+  function resumeRecording() {
+    const control = recordingControlRef.current;
+    if (!control || control.recorder.state !== "paused") return;
+    try {
+      control.recorder.resume();
+      setAudioError(null);
+      setIsRecording(true);
+      startBrowserRecognition(liveTranscriptRef.current);
+      recordingTimerRef.current = setInterval(() => {
+        setRecordingSeconds((seconds) => seconds + 1);
+      }, 1000);
+    } catch (err) {
+      console.warn("Unable to resume microphone recording:", err);
+      setAudioError("تعذر استكمال التسجيل؛ يمكنك إرسال النص الظاهر أو كتابة الأعراض.");
+    }
+  }
+
+  function sendVoiceRecording() {
+    const control = recordingControlRef.current;
+    if (!control || isRecording) return;
+    const fallbackText = liveTranscriptRef.current.trim();
+    control.action = "send";
+    clearRecordingTimer();
+    stopBrowserRecognition();
+    setAudioError(null);
+    setInput("");
+    setIsLoading(true);
+    setHasVoiceDraft(false);
+    try {
+      control.recorder.stop();
+    } catch (err) {
+      console.warn("Unable to finalize voice recording:", err);
+      control.action = "discard";
+      control.stream.getTracks().forEach((track) => track.stop());
+      recordingControlRef.current = null;
+      mediaRecorderRef.current = null;
+      mediaStreamRef.current = null;
+      setIsLoading(false);
+      if (fallbackText) setInput(fallbackText);
+      setAudioError("تعذر تجهيز التسجيل؛ النص المحوّل ما زال متاحاً للإرسال.");
+    }
+  }
+
+  function discardVoiceRecording({ clearInput = false } = {}) {
+    recordingRequestIdRef.current += 1;
+    clearRecordingTimer();
+    stopBrowserRecognition();
+    const control = recordingControlRef.current;
+    if (control) {
+      control.action = "discard";
+      recordingControlRef.current = null;
+      if (mediaRecorderRef.current === control.recorder) {
+        mediaRecorderRef.current = null;
       }
-      recognitionRef.current = null;
+      if (mediaStreamRef.current === control.stream) {
+        mediaStreamRef.current = null;
+      }
+      control.stream.getTracks().forEach((track) => track.stop());
+      if (control.recorder.state !== "inactive") {
+        try {
+          control.recorder.stop();
+        } catch {
+          // The stream is already stopped and the draft is discarded.
+        }
+      }
     }
-
-    if (
-      mediaRecorderRef.current &&
-      mediaRecorderRef.current.state !== "inactive"
-    ) {
-      mediaRecorderRef.current.stop();
-    }
-
     setIsRecording(false);
+    setHasVoiceDraft(false);
+    if (clearInput) {
+      setInput("");
+      liveTranscriptRef.current = "";
+      if (textareaRef.current) textareaRef.current.style.height = "auto";
+    }
   }
 
-  async function processRecordedAudio(audioBlob, fallbackText) {
-    const targetSessionId = activeSessionId;
+  async function processRecordedAudio(audioBlob, fallbackText, targetSessionId) {
     const priorMessages =
       sessions.find((sess) => sess.id === targetSessionId)?.messages || [];
     abortControllerRef.current?.abort();
@@ -370,7 +545,7 @@ export default function ChatInterface() {
     setNetworkError(null);
 
     const reader = new FileReader();
-    reader.onloadend = async () => {
+    reader.onload = async () => {
       if (
         controller.signal.aborted ||
         activeSessionIdRef.current !== targetSessionId
@@ -402,6 +577,7 @@ export default function ChatInterface() {
           filename: `patient_voice.${audioExt}`,
           language: "ar",
           fallback_text: cleanFallback || null,
+          include_synthesis: false,
           signal: controller.signal,
         });
 
@@ -441,9 +617,55 @@ export default function ChatInterface() {
         if (activeSessionIdRef.current !== targetSessionId) return;
 
         console.warn("Voice triage connection error:", err);
-        setNetworkError(
-          "تعذر الاتصال بخدمة معالجة الصوت حالياً — تم تفعيل التوجيه الآمن."
-        );
+        if (cleanFallback) {
+          setNetworkError(
+            "تعذرت معالجة التسجيل؛ يجري استخدام النص الذي راجعته لإكمال الفرز."
+          );
+          try {
+            const textResponse = await sendTriageRequest({
+              session_id: targetSessionId,
+              user_input: cleanFallback,
+              input_mode: "text",
+              patient_profile: patientProfilePayload,
+              signal: controller.signal,
+            });
+            if (
+              controller.signal.aborted ||
+              activeSessionIdRef.current !== targetSessionId
+            ) {
+              return;
+            }
+            setNetworkError(null);
+            const assistantMessage = {
+              id: crypto.randomUUID(),
+              role: "assistant",
+              data: textResponse,
+              originalInput: cleanFallback,
+            };
+            appendMessageToSession(targetSessionId, assistantMessage);
+            const isFinalTurn =
+              textResponse?.urgency_level === 4 ||
+              textResponse?.escalation_triggered === true ||
+              !textResponse?.clarifying_questions?.length;
+            if (isFinalTurn) {
+              recordSavedPass({
+                triageData: textResponse,
+                patientComplaint: cleanFallback,
+                chatHistory: [...priorMessages, userMessage, assistantMessage],
+              });
+            }
+            return;
+          } catch (fallbackError) {
+            if (
+              fallbackError?.name === "AbortError" ||
+              controller.signal.aborted
+            ) {
+              return;
+            }
+            console.warn("Transcript fallback connection error:", fallbackError);
+          }
+        }
+        setNetworkError("تعذر الاتصال بخدمة الفرز حالياً — تم عرض التوجيه الطبي الآمن كبديل.");
 
         const fallbackData = {
           ...SAFE_FALLBACK_RESPONSE,
@@ -481,8 +703,16 @@ export default function ChatInterface() {
       ) {
         return;
       }
-      setAudioError("حدث خطأ أثناء قراءة التسجيل الصوتي.");
+      setAudioError(
+        fallbackText.trim()
+          ? "تعذر قراءة التسجيل الصوتي؛ النص المحوّل ما زال في خانة الكتابة ويمكنك إرساله."
+          : "حدث خطأ أثناء قراءة التسجيل الصوتي؛ يمكنك كتابة الأعراض وإرسالها."
+      );
+      if (fallbackText.trim()) setInput(fallbackText.trim());
       setIsLoading(false);
+      if (abortControllerRef.current === controller) {
+        abortControllerRef.current = null;
+      }
     };
 
     reader.readAsDataURL(audioBlob);
@@ -814,11 +1044,49 @@ export default function ChatInterface() {
                 </div>
                 <button
                   type="button"
-                  onClick={stopRecording}
+                  onClick={pauseRecording}
                   className="rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-red-700 cursor-pointer"
                 >
-                  إيقاف وإرسال
+                  إيقاف مؤقت
                 </button>
+              </div>
+            )}
+
+            {hasVoiceDraft && !isRecording && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+              >
+                <span className="text-xs sm:text-sm font-bold">
+                  التسجيل متوقف مؤقتاً. راجع النص أو استكمل التسجيل، ثم اختر طريقة الإرسال.
+                </span>
+                <div className="flex flex-wrap gap-2">
+                  <button
+                    type="button"
+                    onClick={resumeRecording}
+                    disabled={isLoading}
+                    className="rounded-xl border border-amber-400 px-3 py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
+                  >
+                    استكمال التسجيل
+                  </button>
+                  <button
+                    type="button"
+                    onClick={sendVoiceRecording}
+                    disabled={isLoading}
+                    className="rounded-xl bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
+                  >
+                    إرسال التسجيل الصوتي
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => discardVoiceRecording({ clearInput: true })}
+                    disabled={isLoading}
+                    className="rounded-xl border border-amber-400 px-3 py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
+                  >
+                    مسح التسجيل
+                  </button>
+                </div>
               </div>
             )}
 
@@ -835,7 +1103,11 @@ export default function ChatInterface() {
                   value={input}
                   onChange={handleInputChange}
                   onKeyDown={handleKeyDown}
-                  placeholder="اكتب أعراضك هنا بالعامية المصرية (مثال: عندي صداع وزغللة من الصبح)..."
+                  placeholder={
+                    hasVoiceDraft && !isRecording
+                      ? "راجع النص المحوّل أو اكتب وصفك، ثم أرسله كنص أو استكمل التسجيل..."
+                      : "اكتب أعراضك هنا بالعامية المصرية (مثال: عندي صداع وزغللة من الصبح)..."
+                  }
                   maxLength={1500}
                   disabled={isLoading || isRecording}
                   className="min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60 dark:text-white"
@@ -844,13 +1116,27 @@ export default function ChatInterface() {
                 {/* Animated Circular Indigo Voice Orb */}
                 <button
                   type="button"
-                  onClick={isRecording ? stopRecording : startRecording}
+                  onClick={
+                    isRecording
+                      ? pauseRecording
+                      : hasVoiceDraft
+                      ? resumeRecording
+                      : startRecording
+                  }
                   disabled={isLoading}
                   aria-label={
-                    isRecording ? "إيقاف التسجيل الصوتي" : "تسجيل الأعراض بالصوت"
+                    isRecording
+                      ? "إيقاف التسجيل مؤقتاً"
+                      : hasVoiceDraft
+                      ? "استكمال التسجيل الصوتي"
+                      : "تسجيل الأعراض بالصوت"
                   }
                   title={
-                    isRecording ? "إيقاف التسجيل وإرسال الصوت" : "التحدث بالصوت (Voice Orb)"
+                    isRecording
+                      ? "إيقاف التسجيل مؤقتاً للاختيار بين الإرسال والاستكمال"
+                      : hasVoiceDraft
+                      ? "استكمال التسجيل الصوتي"
+                      : "التحدث بالصوت (Voice Orb)"
                   }
                   className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white shadow-md transition-all cursor-pointer disabled:opacity-50 ${
                     isRecording

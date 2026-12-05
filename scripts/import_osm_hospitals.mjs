@@ -8,7 +8,11 @@ const metadataPath = path.join(root, "data", "egypt_hospitals.metadata.json");
 const query = [
   "[out:json][timeout:120];",
   'area["ISO3166-1"="EG"][admin_level=2]->.eg;',
+  "(",
   'nwr["amenity"="hospital"](area.eg);',
+  'nwr["healthcare"="hospital"](area.eg);',
+  'nwr["building"="hospital"](area.eg);',
+  ");",
   "out center tags;",
 ].join("");
 const endpoint = "https://overpass-api.de/api/interpreter";
@@ -19,6 +23,13 @@ const nonHospitalHealthcare = new Set([
   "pharmacy",
   "health_post",
   "physiotherapist",
+]);
+const nonHospitalAmenities = new Set([
+  "clinic",
+  "doctors",
+  "doctor",
+  "dentist",
+  "pharmacy",
 ]);
 const nonHospitalName = /(?:عياد[هة]|وحدة\s+صحية|مركز\s+صحي|\bclinics?\b|\boutpatient\b)/iu;
 
@@ -52,7 +63,13 @@ function mapHospital(element) {
   const coordinates = getCoordinates(element);
   if (!nameAr || !coordinates) return null;
   const healthcare = clean(tags.healthcare).toLowerCase().replaceAll("-", "_");
+  const amenity = clean(tags.amenity).toLowerCase().replaceAll("-", "_");
+  const building = clean(tags.building).toLowerCase().replaceAll("-", "_");
   if (
+    (amenity !== "hospital" &&
+      healthcare !== "hospital" &&
+      building !== "hospital") ||
+    (amenity && amenity !== "hospital" && nonHospitalAmenities.has(amenity)) ||
     nonHospitalHealthcare.has(healthcare) ||
     nonHospitalName.test(nameAr) ||
     nonHospitalName.test(clean(tags.name))
@@ -106,15 +123,42 @@ function mapHospital(element) {
 }
 
 function normalizedName(record) {
-  return [record.name_ar, record.name_en]
+  const names = [record.name_ar, record.name_en]
+    .flatMap((value) => clean(value).split(/[;,|]/))
     .map((value) =>
-      clean(value)
+      value
         .normalize("NFKC")
         .toLowerCase()
         .replace(/\p{M}/gu, "")
+        .replace(/[أإآٱ]/gu, "ا")
+        .replace(/ى/gu, "ي")
+        .replace(/ة/gu, "ه")
         .replace(/[^\p{L}\p{N}]/gu, "")
     )
     .filter(Boolean);
+  const aliases = new Set(names);
+  if (
+    names.some(
+      (name) =>
+        (name.includes("بنك") && name.includes("اهلي")) ||
+        (name.includes("bank") && /ahly|ahli/.test(name)) ||
+        name.includes("nationalbankofegypt") ||
+        name === "nbe" ||
+        name.startsWith("nbehospital")
+    )
+  ) {
+    aliases.add("nationalbankofegypthospital");
+  }
+  if (
+    names.some(
+      (name) =>
+        (name.includes("سلام") && name.includes("دولي")) ||
+        /assalam.*international|salam.*international/.test(name)
+    )
+  ) {
+    aliases.add("assalaminternationalhospital");
+  }
+  return [...aliases];
 }
 
 function distanceKm(first, second) {
@@ -192,7 +236,12 @@ async function main() {
     throw new Error(`Overpass returned an incomplete response: ${payload.remark ?? "missing elements"}`);
   }
 
-  const mappedRecords = payload.elements
+  const uniqueElements = [
+    ...new Map(
+      payload.elements.map((element) => [`${element.type}/${element.id}`, element])
+    ).values(),
+  ];
+  const mappedRecords = uniqueElements
     .map(mapHospital)
     .filter(Boolean)
     .sort((left, right) => left.id.localeCompare(right.id));
@@ -214,6 +263,7 @@ async function main() {
     attribution: "© OpenStreetMap contributors",
     query,
     source_objects_total: payload.elements.length,
+    source_objects_unique: uniqueElements.length,
     named_hospitals_before_deduplication: mappedRecords.length,
     records_total: records.length,
     duplicate_objects_merged: mappedRecords.length - records.length,
@@ -235,7 +285,11 @@ async function main() {
   );
 }
 
-main().catch((error) => {
-  console.error(error);
-  process.exitCode = 1;
-});
+export { mapHospital, mergeDuplicateRecords, normalizedName, distanceKm, query };
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

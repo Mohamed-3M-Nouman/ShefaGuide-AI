@@ -49,6 +49,8 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install frontend dependencies
         run: npm ci
+      - name: Test OSM hospital importer
+        run: node --test ../scripts/import_osm_hospitals.test.mjs
       - name: Lint frontend
         run: npm run lint
       - name: Build frontend bundle

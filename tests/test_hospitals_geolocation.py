@@ -327,7 +327,56 @@ def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> 
         for hospital in hospitals
         for source in hospital["source_records"]
     )
+    assert all(
+        source.get("tags", {}).get("amenity") == "hospital"
+        or source.get("tags", {}).get("healthcare") == "hospital"
+        or source.get("tags", {}).get("building") == "hospital"
+        for hospital in hospitals
+        for source in hospital["source_records"]
+    )
+    source_ids = [
+        (source.get("type"), source.get("id"))
+        for hospital in hospitals
+        for source in hospital["source_records"]
+    ]
+    assert len(source_ids) == len(set(source_ids))
     assert any(hospital.get("phone") is None for hospital in hospitals)
+
+
+def test_osm_snapshot_has_no_nearby_arabic_english_nbe_duplicates() -> None:
+    hospitals = load_egypt_hospitals()
+    assert len(hospitals) > 555
+
+    def is_nbe_hospital(hospital: dict[str, Any]) -> bool:
+        names = " ".join(
+            str(hospital.get(field) or "")
+            for field in ("name_ar", "name_en")
+        ).lower()
+        arabic_name = (
+            names.replace("أ", "ا")
+            .replace("إ", "ا")
+            .replace("آ", "ا")
+            .replace("ى", "ي")
+            .replace("ة", "ه")
+        )
+        english_name = "".join(char for char in names if char.isascii() and char.isalnum())
+        return (
+            ("بنك" in arabic_name and "اهلي" in arabic_name)
+            or ("bank" in english_name and ("ahly" in english_name or "ahli" in english_name))
+            or "nationalbankofegypt" in english_name
+            or english_name.startswith("nbehospital")
+        )
+
+    nbe_hospitals = [hospital for hospital in hospitals if is_nbe_hospital(hospital)]
+    assert nbe_hospitals
+    for index, first in enumerate(nbe_hospitals):
+        for second in nbe_hospitals[index + 1 :]:
+            assert haversine_km(
+                first["lat"],
+                first["lng"],
+                second["lat"],
+                second["lng"],
+            ) > 0.3
 
 
 # ===========================================================================

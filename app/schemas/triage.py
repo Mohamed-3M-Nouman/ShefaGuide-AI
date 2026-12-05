@@ -370,6 +370,10 @@ class VoiceTriageRequest(BaseModel):
     fallback_text: str | None = Field(
         default=None, description="Optional text fallback when audio is absent or STT times out."
     )
+    include_synthesis: bool = Field(
+        default=True,
+        description="Whether to synthesize speech immediately; clients may request it on demand.",
+    )
 
 
 class NearestHospitalsRequest(BaseModel):

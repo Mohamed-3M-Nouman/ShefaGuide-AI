@@ -218,8 +218,8 @@ export async function fetchDoctorSummary(
 }
 
 /**
- * Send voice audio payload for end-to-end voice triage (STT -> Triage -> TTS).
- * @param {{ session_id: string, audio_base64?: string|null, filename?: string, language?: string, fallback_text?: string|null, signal?: AbortSignal }} payload
+ * Send voice audio payload for end-to-end voice triage.
+ * @param {{ session_id: string, audio_base64?: string|null, filename?: string, language?: string, fallback_text?: string|null, include_synthesis?: boolean, signal?: AbortSignal }} payload
  */
 export async function sendVoiceTriage({
   session_id,
@@ -227,6 +227,7 @@ export async function sendVoiceTriage({
   filename = "audio.webm",
   language = "ar",
   fallback_text = null,
+  include_synthesis = true,
   signal,
 }) {
   const response = await fetch(`${API_BASE_URL}/api/v1/voice/triage`, {
@@ -241,6 +242,7 @@ export async function sendVoiceTriage({
       filename,
       language,
       fallback_text: fallback_text || null,
+      include_synthesis,
     }),
     signal,
   });

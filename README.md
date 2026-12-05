@@ -169,7 +169,7 @@ flowchart TD
 ### 8. GPS-Based Hospital Recommendations
 *Files: `app/services/hospitals.py`, `data/egypt_hospitals.json`, `frontend/src/components/TriageCard.jsx`*
 - Uses the user's GPS latitude/longitude for distance calculations; the selected governorate is not treated as a geographic center.
-- Uses a 555-record OpenStreetMap snapshot. It is community-contributed and has not been independently verified as an official hospital directory; see [`data/README.md`](data/README.md).
+- Uses a 628-record OpenStreetMap snapshot. It is community-contributed and has not been independently verified as an official hospital directory; see [`data/README.md`](data/README.md).
 - Known incompatible specialties are excluded when a specialty is requested; hospitals with no specialty tags remain general fallbacks.
 - For Level 4, explicit emergency tags receive priority only within a limited nearby range; other results are distance-ranked. Distances are straight-line estimates, not route distances.
 - GPS results are cached per chat message, while results embedded in an older triage response are identified as saved assessment results until GPS is refreshed.
