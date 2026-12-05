@@ -114,13 +114,14 @@ function readUserHistoryFromStorage(user) {
 }
 
 function writeUserHistoryToStorage(user, payload) {
-  if (typeof window === "undefined") return;
+  if (typeof window === "undefined") return false;
   const key = getUserHistoryStorageKey(user);
-  if (!key) return;
+  if (!key) return false;
   try {
     window.localStorage.setItem(key, JSON.stringify(payload));
+    return true;
   } catch {
-    // ignore quota errors
+    return false;
   }
 }
 
@@ -331,6 +332,38 @@ export default function AppProvider({ children }) {
     return next.id;
   }, [sessions.length]);
 
+  const deleteSession = useCallback((sessionId) => {
+    const remainingSessions = sessions.filter((session) => session.id !== sessionId);
+    if (remainingSessions.length === sessions.length) {
+      return { deleted: false, persisted: true };
+    }
+
+    const nextSessions = remainingSessions.length
+      ? remainingSessions
+      : [createEmptySession(1)];
+    const nextActiveSessionId = nextSessions.some(
+      (session) => session.id === currentSessionId
+    )
+      ? currentSessionId
+      : nextSessions[0].id;
+    const nextSavedPasses = savedPasses.filter(
+      (pass) => pass.sessionId !== sessionId
+    );
+
+    setSessions(nextSessions);
+    setActiveSessionId(nextActiveSessionId);
+    setSavedPasses(nextSavedPasses);
+
+    const persisted =
+      authStatus !== "authenticated" ||
+      writeUserHistoryToStorage(authUser, {
+        sessions: nextSessions,
+        activeSessionId: nextActiveSessionId,
+        savedPasses: nextSavedPasses,
+      });
+    return { deleted: true, persisted };
+  }, [sessions, currentSessionId, savedPasses, authStatus, authUser]);
+
   const selectSession = useCallback((sessionId) => {
     setActiveSessionId(sessionId);
   }, []);
@@ -430,6 +463,7 @@ export default function AppProvider({ children }) {
     activeSession,
     activeSessionId: currentSessionId,
     createNewSession,
+    deleteSession,
     selectSession,
     appendMessageToSession,
     savedPasses,
@@ -443,7 +477,7 @@ export default function AppProvider({ children }) {
   }), [
     theme, toggleTheme, authUser, authStatus, login, signup, logout, continueAsGuest,
     patientVault, patientProfilePayload, updatePatientVault, clearPatientVault,
-    sessions, activeSession, currentSessionId, createNewSession, selectSession,
+    sessions, activeSession, currentSessionId, createNewSession, deleteSession, selectSession,
     appendMessageToSession, savedPasses, recordSavedPass, clearSavedPasses, loadSamplePasses,
     modalState, openDoctorPass, closeDoctorPass, wipeAllMemory,
   ]);

@@ -200,7 +200,13 @@ def test_github_actions_ci_workflow_exists_and_valid() -> None:
         doc = yaml.safe_load(text)
         triggers = doc.get("on", doc.get(True))  # PyYAML parses bare `on` as boolean True
         assert "push" in triggers and "pull_request" in triggers
-        assert triggers["push"]["branches"] == ["main", "master", "feat/**", "track/**"]
+        assert triggers["push"]["branches"] == [
+            "main",
+            "master",
+            "feat/**",
+            "fix/**",
+            "track/**",
+        ]
         assert triggers["pull_request"]["branches"] == ["main", "master"]
         job = doc["jobs"]["lint-test-and-eval"]
         assert job["runs-on"] == "ubuntu-latest"

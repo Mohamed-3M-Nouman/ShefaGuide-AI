@@ -1086,7 +1086,7 @@ def create_app() -> FastAPI:
     @api_v1_router.post(
         "/voice/triage",
         response_model=VoiceTriageResponse,
-        summary="End-to-End Bi-Directional Voice Triage (STT -> Triage Pipeline -> TTS)",
+        summary="End-to-End Voice Triage (STT -> Triage Pipeline -> optional TTS)",
         tags=["Voice Triage"],
     )
     async def voice_triage_endpoint(
@@ -1215,11 +1215,25 @@ def create_app() -> FastAPI:
             elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
             await _schedule_voice_audit("voice_stt_fallback", triage_response, elapsed_ms)
 
-        # Step D: Synthesize Arabic speech for rationale_ar with mandatory disclaimer (2.5s timeout)
-        synthesis = await voice_adapter.synthesize_speech(
-            text=triage_response.rationale_ar,
-            include_disclaimer=True,
-        )
+        if payload.include_synthesis:
+            synthesis = await voice_adapter.synthesize_speech(
+                text=triage_response.rationale_ar,
+                include_disclaimer=True,
+            )
+        else:
+            synthesis = SynthesisResult(
+                success=False,
+                spoken_text_ar=ensure_spoken_disclaimer(
+                    triage_response.rationale_ar,
+                    include_disclaimer=True,
+                ),
+                audio_base64=None,
+                mime_type="audio/wav",
+                provider="on-demand",
+                fallback_to_text=True,
+                latency_ms=0.0,
+                error_reason_ar="سيتم تجهيز الصوت عند طلب الاستماع.",
+            )
 
         return VoiceTriageResponse(
             triage=triage_response,

@@ -421,6 +421,31 @@ def test_e2e_voice_triage_red_flag_escalation_and_zero_phi_leakage(
     assert "01012345678" not in (esc_entry.get("scrubbed_summary") or "")
 
 
+def test_voice_triage_can_defer_synthesis_until_audio_is_requested(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("app.rag.retriever.retrieve_guidelines", lambda *a, **kw: [])
+
+    with patch("app.main.voice_adapter.synthesize_speech", new_callable=AsyncMock) as synthesize:
+        response = client.post(
+            "/api/v1/voice/triage",
+            json={
+                "session_id": "sess_voice_deferred_tts",
+                "fallback_text": "عندي كحة مستمرة من أسبوع",
+                "include_synthesis": False,
+            },
+        )
+
+    assert response.status_code == 200, response.text
+    parsed = VoiceTriageResponse.model_validate(response.json())
+    assert parsed.triage.session_id == "sess_voice_deferred_tts"
+    assert parsed.synthesis.success is False
+    assert parsed.synthesis.provider == "on-demand"
+    assert parsed.synthesis.audio_base64 is None
+    assert DEFAULT_DISCLAIMER_AR in parsed.synthesis.spoken_text_ar
+    synthesize.assert_not_awaited()
+
+
 # ===========================================================================
 # 6. End-to-End POST /api/v1/voice/triage When STT Fails Completely (Level 3)
 # ===========================================================================

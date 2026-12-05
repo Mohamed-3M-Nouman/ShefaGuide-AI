@@ -20,10 +20,12 @@ export default function AuthPage() {
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword, setShowPassword] = useState(false);
   const [age, setAge] = useState("");
   const [gender, setGender] = useState("");
   const [chronicConditions, setChronicConditions] = useState("");
   const [allergies, setAllergies] = useState("");
+  const [governorate, setGovernorate] = useState("");
   const [coords, setCoords] = useState(null);
   const [geoStatus, setGeoStatus] = useState(() =>
     typeof navigator === "undefined" || !navigator.geolocation ? "unsupported" : "idle"
@@ -61,25 +63,17 @@ export default function AuthPage() {
         );
       } else if (error?.code === 3) {
         setGeoStatus("timeout");
-        setGeoErrorMsg("انتهت مهلة تحديد الموقع الجغرافي. تأكد من تفعيل خدمة الموقع في Windows أو تابع بدون GPS.");
+        setGeoErrorMsg(
+          "انتهت مهلة تحديد الموقع الجغرافي. يمكنك المحاولة مرة أخرى أو المتابعة بدون GPS."
+        );
       } else {
         setGeoStatus("unavailable");
-        setGeoErrorMsg("تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى.");
+        setGeoErrorMsg(
+          "تعذر تحديد موقعك الجغرافي حالياً. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى."
+        );
       }
     }
   }, [applyGeoPosition]);
-
-  const handleGovernorateChange = useCallback(
-    (event) => {
-      const selectedId = event.target.value;
-      if (!selectedId) return;
-      const gov = EGYPT_GOVERNORATE_COORDS.find((item) => item.id === selectedId);
-      if (gov) {
-        applyGeoPosition({ latitude: gov.latitude, longitude: gov.longitude });
-      }
-    },
-    [applyGeoPosition]
-  );
 
   if (authStatus === "loading") {
     return (
@@ -134,7 +128,11 @@ export default function AuthPage() {
             chronic_conditions: splitItems(chronicConditions),
             allergies: splitItems(allergies),
           });
+      if (activeTab === "signup" && governorate) {
+        updatePatientVault({ governorate });
+      }
       setPassword("");
+      setShowPassword(false);
       navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
     } catch (error) {
       setFormNotice(error?.message || "تعذر إتمام العملية بنجاح. حاول مرة أخرى.");
@@ -187,6 +185,7 @@ export default function AuthPage() {
                 onClick={() => {
                   setActiveTab(tab.id);
                   setFormNotice("");
+                  setShowPassword(false);
                 }}
                 className={`flex-1 rounded-xl py-2.5 text-sm font-bold transition-all cursor-pointer ${
                   activeTab === tab.id
@@ -230,6 +229,22 @@ export default function AuthPage() {
                   <label htmlFor="auth-allergies" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">حساسية (اختياري)</label>
                   <input id="auth-allergies" className={inputClass} value={allergies} onChange={(e) => setAllergies(e.target.value)} placeholder="بنسلين، أسبرين، فول سوداني" />
                 </div>
+                <div>
+                  <label htmlFor="auth-governorate" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">المحافظة (اختياري)</label>
+                  <select
+                    id="auth-governorate"
+                    className={inputClass}
+                    value={governorate}
+                    onChange={(e) => setGovernorate(e.target.value)}
+                  >
+                    <option value="">اختر المحافظة...</option>
+                    {EGYPT_GOVERNORATE_COORDS.map((gov) => (
+                      <option key={gov.id} value={gov.label}>
+                        {gov.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </>
             )}
 
@@ -239,10 +254,48 @@ export default function AuthPage() {
             </div>
             <div>
               <label htmlFor="auth-password" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">كلمة المرور</label>
-              <input id="auth-password" className={`${inputClass} font-en`} type="password" dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
+              <div className="relative">
+                <input id="auth-password" className={`${inputClass} pr-12 font-en`} type={showPassword ? "text" : "password"} dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((visible) => !visible)}
+                  aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  aria-pressed={showPassword}
+                  title={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                  className="absolute inset-y-0 right-3 flex items-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                >
+                  <svg
+                    xmlns="http://www.w3.org/2000/svg"
+                    width="19"
+                    height="19"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    {showPassword ? (
+                      <>
+                        <path d="M3 3l18 18" />
+                        <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                        <path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c5 0 8.3 4.5 9 7-.3 1.1-1 2.2-2 3.2" />
+                        <path d="M6.2 6.2C4.4 7.4 3.3 9.3 3 12c.5 2.1 3.7 7 9 7 1.3 0 2.5-.3 3.5-.8" />
+                      </>
+                    ) : (
+                      <>
+                        <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                        <circle cx="12" cy="12" r="3" />
+                      </>
+                    )}
+                  </svg>
+                </button>
+              </div>
             </div>
 
-            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side) */}
+            {/* On-Demand GPS Location Capture Banner (Strictly Client-Side, Signup Only) */}
+            {activeTab === "signup" && (
             <div className="rounded-2xl border border-teal-200/80 bg-teal-50/60 p-3.5 dark:border-teal-800/60 dark:bg-teal-950/30">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2 text-xs font-bold text-slate-800 dark:text-slate-200">
@@ -257,29 +310,14 @@ export default function AuthPage() {
                       : "اختياري: حدد موقعك الجغرافي لترشيح أقرب 3 مستشفيات عند الحاجة"}
                   </span>
                 </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={requestLocation}
-                    disabled={geoStatus === "locating" || geoStatus === "unsupported"}
-                    className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
-                  >
-                    {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
-                  </button>
-                  <select
-                    aria-label="اختر محافظتك يدوياً"
-                    defaultValue=""
-                    onChange={handleGovernorateChange}
-                    className="rounded-xl border border-slate-300 bg-white px-2.5 py-1 text-xs font-bold text-slate-700 outline-none focus:border-[#0D9488] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 cursor-pointer"
-                  >
-                    <option value="">🗺️ أو اختر محافظتك...</option>
-                    {EGYPT_GOVERNORATE_COORDS.map((gov) => (
-                      <option key={gov.id} value={gov.id}>
-                        {gov.label}
-                      </option>
-                    ))}
-                  </select>
-                </div>
+                <button
+                  type="button"
+                  onClick={requestLocation}
+                  disabled={geoStatus === "locating" || geoStatus === "unsupported"}
+                  className="rounded-xl border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0D9488] hover:bg-teal-50 dark:border-teal-700 dark:bg-slate-900 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+                >
+                  {geoStatus === "granted" ? "📍 تحديث موقعي GPS" : "📍 تحديد موقعي GPS"}
+                </button>
               </div>
               {geoErrorMsg && (
                 <p
@@ -290,6 +328,7 @@ export default function AuthPage() {
                 </p>
               )}
             </div>
+            )}
 
             {formNotice && (
               <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
