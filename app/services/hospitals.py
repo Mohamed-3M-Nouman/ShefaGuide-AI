@@ -309,12 +309,131 @@ _SPECIALTY_BOOST_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
         re.compile(r"(?:^|\s)(?:ال)?حميات"),
         re.compile(r"(?:^|\s)(?:ال|لل)?حميات"),
     ),
+    # New specialty rules for expanded hospital types
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:مسالك|كلى|كلية|حصى|تفتيت)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:مسالك|كلى|كلية)"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:انف|انف واذن|اذن|حنجرة|سمعيات)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:انف|اذن|حنجرة)"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:اسنان|اسنان|تقويم|زراعة\s+اسنان)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?اسنان"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:جلدية|تناسلية|ليزر\s+جلدية)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?جلدية"),
+    ),
+    (
+        re.compile(r"(?:^|\s)(?:ال)?(?:نفسية|نفسي|ادمان|صحة\s+نفسية)"),
+        re.compile(r"(?:^|\s)(?:ال|لل)?(?:نفسية|نفسي)"),
+    ),
 )
 
-_EMERGENCY_TYPE_RE = re.compile(r"(?:طوار[ئيي]|24\s*ساع[هة]|جامعي)")
 _MAX_PROXIMITY_DELTA_KM = 12.0
-_EMERGENCY_BOOST_KM = 2.5
-_SPECIALTY_BOOST_KM = 4.0
+
+_SPECIALTY_RULES: tuple[
+    tuple[str, re.Pattern[str], re.Pattern[str], frozenset[str]], ...
+] = (
+    (
+        "cardiology",
+        re.compile(r"(?:قلب|اوعي[هة]\s+دموي[هة]|cardiology|cardiac|heart)"),
+        re.compile(r"(?:قلب|اوعي[هة]\s+دموي[هة]|cardiology|cardiac|heart)"),
+        frozenset({"cardiology", "cardiothoracic_surgery", "vascular_surgery"}),
+    ),
+    (
+        "ophthalmology",
+        re.compile(r"(?:رمد|عيون|عين|ophthalm|\beye\b)"),
+        re.compile(r"(?:رمد|عيون|ophthalm|\beye\b)"),
+        frozenset({"ophthalmology"}),
+    ),
+    (
+        "pediatrics",
+        re.compile(r"(?:اطفال|طفل|paediatrics|pediatrics|children)"),
+        re.compile(r"(?:اطفال|طفل|paediatrics|pediatrics|children)"),
+        frozenset({"paediatrics", "pediatrics"}),
+    ),
+    (
+        "obstetrics_gynecology",
+        re.compile(r"(?:نساء|نسا|توليد|ولاد[هة]|حمل|حامل|obstetric|gynaecolog|gynecolog|maternity)"),
+        re.compile(r"(?:نساء|نسا|توليد|ولاد[هة]|obstetric|gynaecolog|gynecolog|maternity)"),
+        frozenset({"obstetrics", "gynaecology", "gynecology", "maternity"}),
+    ),
+    (
+        "pulmonology",
+        re.compile(r"(?:صدر|صدري[هة]|تنفس|pulmon|respiratory|chest)"),
+        re.compile(r"(?:صدر|صدري[هة]|تنفس|pulmon|respiratory|chest)"),
+        frozenset({"pulmonology", "respiratory", "chest"}),
+    ),
+    (
+        "orthopedics",
+        re.compile(r"(?:عظام|كسور|orthop|orthopaed)"),
+        re.compile(r"(?:عظام|كسور|orthop|orthopaed)"),
+        frozenset({"orthopaedics", "orthopedics", "orthopaedic_surgery", "orthopedic_surgery"}),
+    ),
+    (
+        "oncology",
+        re.compile(r"(?:اورام|سرطان|oncolog|cancer)"),
+        re.compile(r"(?:اورام|سرطان|oncolog|cancer)"),
+        frozenset({"oncology"}),
+    ),
+    (
+        "infectious_disease",
+        re.compile(r"(?:حميات|infectious|infection|tropical)"),
+        re.compile(r"(?:حميات|infectious|infection|tropical)"),
+        frozenset({"infectious_diseases", "infectious_disease", "tropical_medicine"}),
+    ),
+    (
+        "urology",
+        re.compile(r"(?:مسالك|urolog)"),
+        re.compile(r"(?:مسالك|urolog)"),
+        frozenset({"urology"}),
+    ),
+    (
+        "nephrology",
+        re.compile(r"(?:كلى|كلوي|nephrolog|renal)"),
+        re.compile(r"(?:كلى|كلوي|nephrolog|renal)"),
+        frozenset({"nephrology"}),
+    ),
+    (
+        "otolaryngology",
+        re.compile(r"(?:انف|اذن|حنجرة|سمعيات|otolaryng|\bent\b)"),
+        re.compile(r"(?:انف|اذن|حنجرة|سمعيات|otolaryng|\bent\b)"),
+        frozenset({"otolaryngology", "ent"}),
+    ),
+    (
+        "dentistry",
+        re.compile(r"(?:اسنان|تقويم|dental|dentist|dentistry)"),
+        re.compile(r"(?:اسنان|تقويم|dental|dentist|dentistry)"),
+        frozenset({"dentist", "dentistry", "dental"}),
+    ),
+    (
+        "dermatology",
+        re.compile(r"(?:جلدية|dermatolog)"),
+        re.compile(r"(?:جلدية|dermatolog)"),
+        frozenset({"dermatology", "dermatovenereology"}),
+    ),
+    (
+        "psychiatry",
+        re.compile(r"(?:نفسية|نفسي|ادمان|صحة\s+نفسية|psychiatr|mental.health|addiction)"),
+        re.compile(r"(?:نفسية|نفسي|ادمان|صحة\s+نفسية|psychiatr|mental.health|addiction)"),
+        frozenset({"psychiatry", "child_psychiatry", "mental_health", "addiction"}),
+    ),
+    (
+        "gastroenterology",
+        re.compile(r"(?:جهاز\s+هضمي|معد[هة]|gastroenterolog)"),
+        re.compile(r"(?:جهاز\s+هضمي|معد[هة]|gastroenterolog)"),
+        frozenset({"gastroenterology"}),
+    ),
+    (
+        "neurology",
+        re.compile(r"(?:مخ\s+واعصاب|اعصاب|neurolog|neurosurg)"),
+        re.compile(r"(?:مخ\s+واعصاب|اعصاب|neurolog|neurosurg)"),
+        frozenset({"neurology", "neurosurgery"}),
+    ),
+)
 
 
 class NearestHospital(BaseModel):
@@ -324,14 +443,17 @@ class NearestHospital(BaseModel):
 
     id: str
     name_ar: str
-    governorate_ar: str
-    address_ar: str
+    governorate_ar: str | None
+    address_ar: str | None
     type_ar: str
-    phone: str
+    phone: str | None
     latitude: float
     longitude: float
     distance_km: float = Field(..., ge=0.0)
     maps_url: str
+    emergency: bool | None = None
+    specialties: list[str] = Field(default_factory=list)
+    source_url: str | None = None
 
 
 def _validate_coordinates(latitude: Any, longitude: Any) -> tuple[float, float] | None:
@@ -378,15 +500,70 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
 
 @lru_cache(maxsize=1)
 def load_egypt_hospitals() -> tuple[dict[str, Any], ...]:
-    """Load full Egyptian hospitals directory from JSON with curated fallback."""
-    if _HOSPITALS_JSON_PATH.exists():
-        try:
-            raw = json.loads(_HOSPITALS_JSON_PATH.read_text(encoding="utf-8-sig"))
-            if isinstance(raw, list) and raw:
-                return tuple(item for item in raw if isinstance(item, dict))
-        except Exception:
-            pass
-    return EGYPT_HOSPITALS
+    """Load the attributed hospital snapshot; invalid or missing data is an explicit error."""
+    if not _HOSPITALS_JSON_PATH.exists():
+        raise FileNotFoundError(f"Hospital dataset is missing: {_HOSPITALS_JSON_PATH}")
+    try:
+        raw = json.loads(_HOSPITALS_JSON_PATH.read_text(encoding="utf-8-sig"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError(f"Unable to read hospital dataset: {_HOSPITALS_JSON_PATH}") from exc
+    if not isinstance(raw, list) or not raw or any(not isinstance(item, dict) for item in raw):
+        raise ValueError(f"Hospital dataset has an invalid shape: {_HOSPITALS_JSON_PATH}")
+    return tuple(raw)
+
+
+def _hospital_specialty_values(hospital: dict[str, Any]) -> list[str]:
+    specialties = hospital.get("specialties", [])
+    if isinstance(specialties, str):
+        values = [
+            value.strip()
+            for value in re.split(r"[;,|]", specialties)
+            if value.strip()
+        ]
+    elif isinstance(specialties, (list, tuple, set)):
+        values = [
+            str(value).strip()
+            for value in specialties
+            if str(value).strip()
+        ]
+    else:
+        values = []
+    return values
+
+
+def _hospital_specialty_categories(hospital: dict[str, Any]) -> set[str]:
+    specialty_tags = {
+        value.lower().replace("-", "_")
+        for value in _hospital_specialty_values(hospital)
+    }
+
+    name_searchable = _normalize_ar(
+        " ".join(
+            str(hospital.get(key) or "")
+            for key in ("name_ar", "name_en", "type_ar")
+        )
+    )
+    name_categories = {
+        category
+        for category, _hint_pattern, hospital_pattern, _osm_tags in _SPECIALTY_RULES
+        if hospital_pattern.search(name_searchable)
+    }
+    if name_categories:
+        return name_categories
+    return {
+        category
+        for category, _hint_pattern, _hospital_pattern, osm_tags in _SPECIALTY_RULES
+        if not specialty_tags.isdisjoint(osm_tags)
+    }
+
+
+def _active_specialty_categories(specialty_hint: str | None) -> set[str]:
+    normalized_hint = _normalize_ar(specialty_hint or "")
+    return {
+        category
+        for category, hint_pattern, _hospital_pattern, _osm_tags in _SPECIALTY_RULES
+        if hint_pattern.search(normalized_hint)
+    }
 
 
 def _build_nearest_hospital(hosp: dict[str, Any], dist_km: float) -> NearestHospital:
@@ -396,14 +573,17 @@ def _build_nearest_hospital(hosp: dict[str, Any], dist_km: float) -> NearestHosp
     return NearestHospital(
         id=str(hosp["id"]),
         name_ar=str(hosp["name_ar"]),
-        governorate_ar=str(hosp["governorate_ar"]),
-        address_ar=str(hosp["address_ar"]),
+        governorate_ar=hosp.get("governorate_ar"),
+        address_ar=hosp.get("address_ar"),
         type_ar=str(hosp["type_ar"]),
-        phone=str(hosp["phone"]),
+        phone=hosp.get("phone"),
         latitude=h_lat,
         longitude=h_lng,
         distance_km=round(dist_km, 1),
         maps_url=maps_url,
+        emergency=hosp.get("emergency"),
+        specialties=_hospital_specialty_values(hosp),
+        source_url=hosp.get("source_url"),
     )
 
 
@@ -415,7 +595,7 @@ def find_nearest_hospitals_tool(
     specialty_hint: str | None = None,
     limit: int = 3,
 ) -> list[NearestHospital]:
-    """Return the `limit` closest Egyptian hospitals with gentle distance-bounded relevance boost.
+    """Return nearby source-listed hospitals without asserting untagged capabilities.
 
     Rejects NaN, inf, or out-of-range coordinates cleanly by returning `[]`.
     """
@@ -437,40 +617,49 @@ def find_nearest_hospitals_tool(
         return []
 
     raw_ranked.sort(key=lambda item: item[0])
-    min_dist = raw_ranked[0][0]
-    proximity_cap_km = min_dist + _MAX_PROXIMITY_DELTA_KM
-
-    norm_hint = _normalize_ar(specialty_hint or "")
-    active_specialty_matchers = [
-        hosp_re
-        for hint_re, hosp_re in _SPECIALTY_BOOST_RULES
-        if norm_hint and hint_re.search(norm_hint)
+    active_categories = _active_specialty_categories(specialty_hint)
+    candidates = [
+        (dist, hospital, _hospital_specialty_categories(hospital))
+        for dist, hospital in raw_ranked
     ]
+    if active_categories:
+        candidates = [
+            item
+            for item in candidates
+            if not item[2] or not item[2].isdisjoint(active_categories)
+        ]
+    if not candidates:
+        return []
+
+    proximity_cap_km = candidates[0][0] + _MAX_PROXIMITY_DELTA_KM
     is_emergency = urgency_level == 4
 
-    if not is_emergency and not active_specialty_matchers:
-        return [_build_nearest_hospital(hosp, dist) for dist, hosp in raw_ranked[:safe_limit]]
+    def rank_key(
+        item: tuple[float, dict[str, Any], set[str]],
+    ) -> tuple[int, int, float]:
+        distance, hospital, categories = item
+        emergency_rank = (
+            0
+            if is_emergency
+            and hospital.get("emergency") is True
+            and distance <= proximity_cap_km
+            else 1
+        )
+        if not active_categories:
+            specialty_rank = 0
+        elif categories.intersection(active_categories) and distance <= proximity_cap_km:
+            specialty_rank = 0
+        elif not categories:
+            specialty_rank = 1
+        else:
+            specialty_rank = 2
+        return emergency_rank, specialty_rank, distance
 
-    scored: list[tuple[float, float, dict[str, Any]]] = []
-    for dist, hosp in raw_ranked:
-        boost_km = 0.0
-        # Apply relevance boost ONLY within a bounded proximity window so we never
-        # recommend a distant governorate over a nearby hospital/ER.
-        if dist <= proximity_cap_km:
-            searchable = _normalize_ar(
-                f"{hosp.get('name_ar', '')} {hosp.get('type_ar', '')}"
-            )
-            if is_emergency and _EMERGENCY_TYPE_RE.search(searchable):
-                boost_km += _EMERGENCY_BOOST_KM
-            if active_specialty_matchers and any(
-                matcher.search(searchable) for matcher in active_specialty_matchers
-            ):
-                boost_km += _SPECIALTY_BOOST_KM
-        effective_dist = max(0.0, dist - boost_km)
-        scored.append((effective_dist, dist, hosp))
-
-    scored.sort(key=lambda item: (item[0], item[1]))
-    return [_build_nearest_hospital(hosp, actual_dist) for _, actual_dist, hosp in scored[:safe_limit]]
+    candidates.sort(key=rank_key)
+    return [
+        _build_nearest_hospital(hospital, distance)
+        for distance, hospital, _categories in candidates[:safe_limit]
+    ]
 
 
 def get_nearest_hospitals(

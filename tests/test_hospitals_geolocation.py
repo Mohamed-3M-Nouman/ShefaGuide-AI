@@ -115,6 +115,157 @@ def test_find_nearest_hospitals_tool_specialty_and_proximity_bounds() -> None:
     assert all(h.distance_km <= 25.0 for h in alex_hospitals)
 
 
+def test_specialty_matching_excludes_known_unrelated_hospitals_and_falls_back_to_general(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {
+            "id": "eye",
+            "name_ar": "مستشفى العيون",
+            "type_ar": "مستشفى",
+            "lat": 30.0002,
+            "lng": 31.0,
+            "specialties": ["ophthalmology"],
+        },
+        {
+            "id": "psychiatry",
+            "name_ar": "مستشفى الصحة النفسية",
+            "type_ar": "مستشفى",
+            "lat": 30.0004,
+            "lng": 31.0,
+            "specialties": ["psychiatry"],
+        },
+        {
+            "id": "conflicting-tags",
+            "name_ar": "مركز جراحات النساء والتوليد",
+            "type_ar": "مستشفى",
+            "lat": 30.0006,
+            "lng": 31.0,
+            "specialties": ["cardiology", "gynaecology"],
+        },
+        {
+            "id": "general",
+            "name_ar": "مستشفى عام",
+            "type_ar": "مستشفى عام",
+            "lat": 30.008,
+            "lng": 31.0,
+            "specialties": ["general"],
+        },
+        {
+            "id": "cardiology",
+            "name_ar": "مستشفى القلب",
+            "type_ar": "مستشفى",
+            "lat": 30.003,
+            "lng": 31.0,
+            "specialties": ["cardiology"],
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    results = find_nearest_hospitals_tool(
+        30.0,
+        31.0,
+        specialty_hint="Cardiology",
+        limit=4,
+    )
+
+    assert [hospital.id for hospital in results] == ["cardiology", "general"]
+
+
+def test_specialty_matching_returns_no_known_mismatch_when_no_general_fallback_exists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {
+            "id": "eye",
+            "name_ar": "مستشفى العيون",
+            "type_ar": "مستشفى",
+            "lat": 30.001,
+            "lng": 31.0,
+            "specialties": ["ophthalmology"],
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    assert (
+        find_nearest_hospitals_tool(
+            30.0,
+            31.0,
+            specialty_hint="أمراض القلب",
+        )
+        == []
+    )
+
+
+def test_emergency_priority_uses_only_explicit_emergency_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {
+            "id": "university",
+            "name_ar": "مستشفى جامعي",
+            "type_ar": "مستشفى جامعي",
+            "lat": 30.0005,
+            "lng": 31.0,
+            "emergency": None,
+        },
+        {
+            "id": "tagged-emergency",
+            "name_ar": "مستشفى قريب للطوارئ",
+            "type_ar": "مستشفى",
+            "lat": 30.01,
+            "lng": 31.0,
+            "emergency": True,
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    results = find_nearest_hospitals_tool(
+        30.0,
+        31.0,
+        urgency_level=4,
+        limit=2,
+    )
+
+    assert [hospital.id for hospital in results] == ["tagged-emergency", "university"]
+
+
+def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> None:
+    hospitals = load_egypt_hospitals()
+
+    assert hospitals
+    assert len({hospital["id"] for hospital in hospitals}) == len(hospitals)
+    assert all(hospital.get("source") == "OpenStreetMap" for hospital in hospitals)
+    assert all(
+        hospital.get("source_url", "").startswith("https://www.openstreetmap.org/")
+        for hospital in hospitals
+    )
+    assert all(hospital.get("source_records") for hospital in hospitals)
+    assert all(
+        extract_coordinates_from_profile(
+            {"latitude": hospital.get("lat"), "longitude": hospital.get("lng")}
+        )
+        is not None
+        for hospital in hospitals
+    )
+    assert all(
+        source.get("tags", {}).get("healthcare")
+        not in {"clinic", "doctor", "dentist", "pharmacy", "health_post", "physiotherapist"}
+        for hospital in hospitals
+        for source in hospital["source_records"]
+    )
+    assert any(hospital.get("phone") is None for hospital in hospitals)
+
+
 # ===========================================================================
 # 2. Hardened POST /api/v1/hospitals/nearest Endpoint
 # ===========================================================================

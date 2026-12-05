@@ -1,10 +1,7 @@
 import { useState, useRef, useEffect } from "react";
 import { synthesizeVoice, fetchNearestHospitals } from "../services/api";
 import { useApp } from "../context/appContext";
-import {
-  EGYPT_GOVERNORATE_COORDS,
-  requestBrowserLocation,
-} from "../utils/geolocation";
+import { requestBrowserLocation } from "../utils/geolocation";
 
 const URGENCY_STYLES = {
   1: {
@@ -49,6 +46,18 @@ function getSafeUrl(value) {
   return null;
 }
 
+function getSafeTelephone(value) {
+  if (typeof value !== "string") return null;
+  const numbers = value.split(/[;,]/).map((part) => part.trim()).filter(Boolean);
+  if (numbers.length !== 1 || !/^\+?[\d\s().-]+$/.test(numbers[0])) {
+    return null;
+  }
+  const normalized = numbers[0].replace(/[^\d+]/g, "");
+  return normalized.replace(/\D/g, "").length >= 5
+    ? `tel:${normalized}`
+    : null;
+}
+
 function base64ToBlobUrl(base64, mimeType) {
   const binaryString = window.atob(base64);
   const bytes = new Uint8Array(binaryString.length);
@@ -59,18 +68,115 @@ function base64ToBlobUrl(base64, mimeType) {
   return URL.createObjectURL(blob);
 }
 
+const HOSPITAL_CACHE_TTL_MS = 30 * 60 * 1000;
+
+function getLiveHospitalsStorageKey(sessionId) {
+  return `shefa_hospitals_${sessionId || "default"}`;
+}
+
+function readLiveHospitalsCache(storageKey, expectedLatitude = null, expectedLongitude = null) {
+  if (typeof window === "undefined") return { hospitals: [] };
+  try {
+    const stored = window.sessionStorage.getItem(storageKey);
+    if (!stored) return { hospitals: [] };
+    const parsed = JSON.parse(stored);
+    if (!Array.isArray(parsed?.hospitals) || parsed.hospitals.length === 0) {
+      return { hospitals: [] };
+    }
+    if (
+      typeof parsed?.fetchedAt !== "number" ||
+      Date.now() - parsed.fetchedAt > HOSPITAL_CACHE_TTL_MS
+    ) {
+      return { hospitals: [] };
+    }
+
+    if (
+      typeof expectedLatitude === "number" &&
+      typeof expectedLongitude === "number" &&
+      typeof parsed?.latitude === "number" &&
+      typeof parsed?.longitude === "number"
+    ) {
+      const latDelta = Math.abs(parsed.latitude - expectedLatitude);
+      const lngDelta = Math.abs(parsed.longitude - expectedLongitude);
+      if (latDelta > 0.002 || lngDelta > 0.002) {
+        return { hospitals: [] };
+      }
+    }
+
+    return {
+      hospitals: parsed.hospitals,
+      latitude: parsed.latitude,
+      longitude: parsed.longitude,
+      fetchedAt: parsed.fetchedAt,
+    };
+  } catch {
+    return { hospitals: [] };
+  }
+}
+
+function saveLiveHospitalsCache(storageKey, hospitals, latitude, longitude) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.setItem(
+      storageKey,
+      JSON.stringify({
+        hospitals,
+        latitude,
+        longitude,
+        fetchedAt: Date.now(),
+      })
+    );
+  } catch {
+    // Session storage is optional; the live result remains in React state.
+  }
+}
+
+function clearLiveHospitalsCache(storageKey) {
+  if (typeof window === "undefined") return;
+  try {
+    window.sessionStorage.removeItem(storageKey);
+  } catch {
+    // Session storage is optional; the in-memory result remains authoritative.
+  }
+}
+
 export default function TriageCard({
   response,
   patientComplaint,
   prefetchedSynthesis = null,
   onSelectClarifyingQuestion,
+  sessionId = null,
 }) {
   const { openDoctorPass, patientVault, updatePatientVault } = useApp();
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState(null);
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
-  const [liveHospitals, setLiveHospitals] = useState([]);
+  const storageKey = getLiveHospitalsStorageKey(
+    sessionId || response?.session_id
+  );
+  const [liveHospitalState, setLiveHospitalState] = useState(() => {
+    const cache = readLiveHospitalsCache(storageKey);
+    return {
+      storageKey,
+      hospitals: cache.hospitals,
+      latitude: cache.latitude ?? null,
+      longitude: cache.longitude ?? null,
+      hasResult: cache.hospitals.length > 0,
+    };
+  });
+  const liveResultMatchesLocation =
+    typeof patientVault?.latitude !== "number" ||
+    typeof patientVault?.longitude !== "number" ||
+    (typeof liveHospitalState.latitude === "number" &&
+      typeof liveHospitalState.longitude === "number" &&
+      Math.abs(liveHospitalState.latitude - patientVault.latitude) <= 0.002 &&
+      Math.abs(liveHospitalState.longitude - patientVault.longitude) <= 0.002);
+  const hasCurrentLiveResult =
+    liveHospitalState.storageKey === storageKey &&
+    liveHospitalState.hasResult &&
+    liveResultMatchesLocation;
+  const liveHospitals = hasCurrentLiveResult ? liveHospitalState.hospitals : [];
   const [isFetchingHospitals, setIsFetchingHospitals] = useState(false);
   const [geoError, setGeoError] = useState("");
   const audioRef = useRef(null);
@@ -104,11 +210,44 @@ export default function TriageCard({
     };
   }, []);
 
+  useEffect(() => {
+    const lat = patientVault?.latitude;
+    const lng = patientVault?.longitude;
+    const cache =
+      typeof lat === "number" && typeof lng === "number"
+        ? readLiveHospitalsCache(storageKey, lat, lng)
+        : readLiveHospitalsCache(storageKey);
+    const timeoutId = window.setTimeout(() => {
+      setLiveHospitalState((current) => {
+        const sameCoordinates =
+          typeof lat === "number" &&
+          typeof lng === "number" &&
+          current.latitude === lat &&
+          current.longitude === lng;
+        if (
+          current.storageKey === storageKey &&
+          current.hasResult &&
+          (typeof lat !== "number" || typeof lng !== "number" || sameCoordinates)
+        ) {
+          return current;
+        }
+        return {
+          storageKey,
+          hospitals: cache.hospitals,
+          latitude: cache.latitude ?? null,
+          longitude: cache.longitude ?? null,
+          hasResult: cache.hospitals.length > 0,
+        };
+      });
+    }, 0);
+    return () => window.clearTimeout(timeoutId);
+  }, [storageKey, patientVault?.latitude, patientVault?.longitude]);
+
   const backendHospitals = Array.isArray(response?.nearest_hospitals)
     ? response.nearest_hospitals
     : [];
   const displayedHospitals =
-    backendHospitals.length > 0 ? backendHospitals : liveHospitals;
+    hasCurrentLiveResult ? liveHospitals : backendHospitals;
 
   useEffect(() => {
     if (!response) return;
@@ -121,6 +260,20 @@ export default function TriageCard({
     const lat = patientVault?.latitude;
     const lng = patientVault?.longitude;
     if (typeof lat !== "number" || typeof lng !== "number") return;
+    const cached = readLiveHospitalsCache(storageKey, lat, lng);
+    if (cached.hospitals.length > 0) {
+      const timeoutId = window.setTimeout(() => {
+        setLiveHospitalState({
+          storageKey,
+          hospitals: cached.hospitals,
+          latitude: cached.latitude ?? lat,
+          longitude: cached.longitude ?? lng,
+          hasResult: true,
+        });
+        setIsFetchingHospitals(false);
+      }, 0);
+      return () => window.clearTimeout(timeoutId);
+    }
 
     const controller = new AbortController();
     Promise.resolve()
@@ -138,10 +291,35 @@ export default function TriageCard({
       })
       .then((data) => {
         if (!controller.signal.aborted && Array.isArray(data?.hospitals)) {
-          setLiveHospitals(data.hospitals);
+          if (data.hospitals.length > 0) {
+            setLiveHospitalState({
+              storageKey,
+              hospitals: data.hospitals,
+              latitude: lat,
+              longitude: lng,
+              hasResult: true,
+            });
+            saveLiveHospitalsCache(storageKey, data.hospitals, lat, lng);
+          } else {
+            setLiveHospitalState({
+              storageKey,
+              hospitals: [],
+              latitude: lat,
+              longitude: lng,
+              hasResult: true,
+            });
+            clearLiveHospitalsCache(storageKey);
+          }
         }
       })
-      .catch(() => {})
+      .catch((error) => {
+        if (!controller.signal.aborted) {
+          setGeoError(
+            error?.message ||
+              "تعذر الاتصال بالخادم لجلب أقرب المستشفيات حالياً. حاول مرة أخرى."
+          );
+        }
+      })
       .finally(() => {
         if (!controller.signal.aborted) setIsFetchingHospitals(false);
       });
@@ -151,12 +329,20 @@ export default function TriageCard({
     backendHospitals.length,
     patientVault?.latitude,
     patientVault?.longitude,
+    storageKey,
   ]);
 
   async function loadHospitalsForCoords(latitude, longitude) {
     updatePatientVault({ latitude, longitude });
-    setIsFetchingHospitals(true);
+    setLiveHospitalState({
+      storageKey,
+      hospitals: [],
+      latitude,
+      longitude,
+      hasResult: true,
+    });
     setGeoError("");
+    setIsFetchingHospitals(true);
     try {
       const data = await fetchNearestHospitals({
         latitude,
@@ -166,9 +352,24 @@ export default function TriageCard({
         urgency_level: Number(response?.urgency_level) || null,
       });
       if (Array.isArray(data?.hospitals) && data.hospitals.length > 0) {
-        setLiveHospitals(data.hospitals);
+        setLiveHospitalState({
+          storageKey,
+          hospitals: data.hospitals,
+          latitude,
+          longitude,
+          hasResult: true,
+        });
+        saveLiveHospitalsCache(storageKey, data.hospitals, latitude, longitude);
         setGeoError("");
       } else {
+        setLiveHospitalState({
+          storageKey,
+          hospitals: [],
+          latitude,
+          longitude,
+          hasResult: true,
+        });
+        clearLiveHospitalsCache(storageKey);
         setGeoError("لم نتمكن من العثور على مستشفيات قريبة حالياً. يرجى المحاولة مرة أخرى.");
       }
     } catch (err) {
@@ -184,7 +385,7 @@ export default function TriageCard({
     setGeoError("");
     if (typeof navigator === "undefined" || !navigator.geolocation) {
       setGeoError(
-        "متصفحك الحالي لا يدعم خدمة تحديد الموقع الجغرافي (GPS). يمكنك اختيار محافظتك من القائمة أدناه أو الاتصال بالإسعاف (123) في حالات الطوارئ."
+        "متصفحك الحالي لا يدعم خدمة تحديد الموقع الجغرافي (GPS). يرجى البحث يدوياً عن أقرب مستشفى أو الاتصال بالإسعاف (123) في حالات الطوارئ."
       );
       return;
     }
@@ -196,26 +397,17 @@ export default function TriageCard({
       setIsFetchingHospitals(false);
       if (error?.code === 1) {
         setGeoError(
-          "تم رفض إذن الوصول للموقع الجغرافي. يمكنك السماح بالإذن من إعدادات المتصفح أو اختيار محافظتك يدوياً أدناه."
+          "تم رفض إذن الوصول للموقع الجغرافي. يرجى السماح بإذن الموقع من إعدادات المتصفح ثم الضغط مجدداً على «📍 تحديد موقعي GPS»."
         );
       } else if (error?.code === 3) {
         setGeoError(
-          "انتهت مهلة تحديد موقعك عبر GPS (تأكد من تفعيل خدمة الموقع في Windows/المتصفح)، أو اختر محافظتك يدوياً أدناه."
+          "انتهت مهلة تحديد موقعك عبر GPS. تأكد من تفعيل خدمة الموقع وحاول مرة أخرى."
         );
       } else {
         setGeoError(
-          "تعذر تحديد موقعك تلقائياً عبر GPS حالياً. يمكنك اختيار محافظتك يدوياً من القائمة أدناه."
+          "تعذر تحديد موقعك الجغرافي حالياً. يرجى التأكد من تفعيل خدمة الموقع على جهازك والمحاولة مرة أخرى."
         );
       }
-    }
-  }
-
-  function handleGovernorateChange(event) {
-    const selectedId = event.target.value;
-    if (!selectedId) return;
-    const gov = EGYPT_GOVERNORATE_COORDS.find((item) => item.id === selectedId);
-    if (gov) {
-      loadHospitalsForCoords(gov.latitude, gov.longitude);
     }
   }
 
@@ -514,41 +706,20 @@ export default function TriageCard({
       )}
 
       {/* Nearest 3 Hospitals Recommendation Card (GPS-powered) */}
-      {!String(recommended_specialty || "").includes("خارج النطاق الطبي") &&
-        (displayedHospitals.length > 0 ||
-          isEmergency ||
-          String(recommended_specialty || "").includes("مستشفى") ||
-          Number(urgency_level) === 1 ||
-          Number(urgency_level) === 2) && (
+      {!String(recommended_specialty || "").includes("خارج النطاق الطبي") && (
         <div className="mt-4 rounded-2xl border border-teal-300/80 bg-white/90 p-4 shadow-xs dark:border-teal-800/70 dark:bg-slate-900/85">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
               🏥 أقرب 3 مستشفيات حسب موقعك:
             </h3>
-            <div className="flex flex-wrap items-center gap-2">
-              <button
-                type="button"
-                onClick={handleLocateAndFindHospitals}
-                disabled={isFetchingHospitals}
-                className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0D9488] hover:bg-teal-100 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-300 cursor-pointer disabled:opacity-50"
-              >
-                {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
-              </button>
-              <select
-                aria-label="اختر محافظتك يدوياً لعرض أقرب المستشفيات"
-                defaultValue=""
-                disabled={isFetchingHospitals}
-                onChange={handleGovernorateChange}
-                className="rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-[11px] font-bold text-slate-700 outline-none focus:border-[#0D9488] dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer disabled:opacity-50"
-              >
-                <option value="">🗺️ أو اختر محافظتك...</option>
-                {EGYPT_GOVERNORATE_COORDS.map((gov) => (
-                  <option key={gov.id} value={gov.id}>
-                    {gov.label}
-                  </option>
-                ))}
-              </select>
-            </div>
+            <button
+              type="button"
+              onClick={handleLocateAndFindHospitals}
+              disabled={isFetchingHospitals}
+              className="rounded-lg border border-teal-300 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0D9488] hover:bg-teal-100 dark:border-teal-700 dark:bg-teal-950 dark:text-teal-300 cursor-pointer disabled:opacity-50"
+            >
+              {isFetchingHospitals ? "جاري التحديد..." : "📍 تحديد موقعي GPS"}
+            </button>
           </div>
 
           {geoError && (
@@ -564,6 +735,20 @@ export default function TriageCard({
             <ul className="mt-3 space-y-2.5">
               {displayedHospitals.map((hosp, idx) => {
                 const safeMapsUrl = getSafeUrl(hosp.maps_url);
+                const safeSourceUrl = getSafeUrl(hosp.source_url);
+                const safeTelephone = getSafeTelephone(hosp.phone);
+                const locationDetails = [
+                  hosp.governorate_ar,
+                  hosp.address_ar,
+                  hosp.type_ar,
+                  hosp.emergency === true
+                    ? "طوارئ مسجلة في المصدر"
+                    : hosp.emergency === false
+                      ? "المصدر يذكر عدم توفر طوارئ"
+                      : null,
+                ]
+                  .filter(Boolean)
+                  .join(" • ");
                 return (
                   <li
                     key={hosp.id || idx}
@@ -582,16 +767,37 @@ export default function TriageCard({
                         </span>
                       </div>
                       <p className="text-xs text-slate-600 dark:text-slate-300">
-                        {hosp.governorate_ar} • {hosp.address_ar} ({hosp.type_ar})
+                        {locationDetails}
                       </p>
                     </div>
                     <div className="flex items-center gap-2 shrink-0">
                       {hosp.phone && (
+                        safeTelephone ? (
+                          <a
+                            href={safeTelephone}
+                            className="font-en rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          >
+                            📞 {hosp.phone}
+                          </a>
+                        ) : (
+                          <span className="font-en text-xs text-slate-600 dark:text-slate-300">
+                            📞 {hosp.phone}
+                          </span>
+                        )
+                      )}
+                      {!hosp.phone && (
+                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                          الهاتف غير مسجل
+                        </span>
+                      )}
+                      {safeSourceUrl && (
                         <a
-                          href={`tel:${hosp.phone}`}
-                          className="font-en rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                          href={safeSourceUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[11px] font-semibold text-slate-600 underline dark:text-slate-300"
                         >
-                          📞 {hosp.phone}
+                          المصدر
                         </a>
                       )}
                       {safeMapsUrl && (
@@ -611,7 +817,27 @@ export default function TriageCard({
             </ul>
           ) : (
             <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
-              لم يتم تحديد موقع GPS بعد؛ اضغط على الزر لعرض أقرب 3 مستشفيات قريبة منك.
+              {isFetchingHospitals
+                ? "جاري البحث عن المستشفيات المناسبة لموقعك..."
+                : typeof patientVault?.latitude === "number" &&
+                    typeof patientVault?.longitude === "number"
+                  ? "لم يعثر مصدر البيانات على مستشفى مناسب بالمعلومات المتاحة. في الطوارئ اتصل بالإسعاف (123) أو توجه لأقرب طوارئ."
+                  : "لم يتم تحديد موقع GPS بعد؛ اضغط على الزر لعرض أقرب 3 مستشفيات قريبة منك."}
+            </p>
+          )}
+          {displayedHospitals.length > 0 && (
+            <p className="mt-3 text-[10px] leading-5 text-slate-500 dark:text-slate-400">
+              البيانات من © OpenStreetMap contributors، وهي بيانات مجتمعية قد
+              تكون ناقصة أو غير محدثة. لا يظهر الهاتف أو توفر الطوارئ إلا إذا
+              سُجّل في المصدر. المسافة تقريبية بخط مستقيم وليست مسافة الطريق.{" "}
+              <a
+                href="https://www.openstreetmap.org/copyright"
+                target="_blank"
+                rel="noopener noreferrer"
+                className="underline"
+              >
+                الترخيص والمصدر
+              </a>
             </p>
           )}
         </div>

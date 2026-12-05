@@ -687,6 +687,7 @@ export default function ChatInterface() {
                 <TriageCard
                   response={mockResponses[Number(selectedCase)]}
                   patientComplaint="حالة تجريبية منتقاة للمعاينة"
+                  sessionId={activeSessionId}
                 />
               </div>
             )}
@@ -761,6 +762,7 @@ export default function ChatInterface() {
                         response={message.data}
                         patientComplaint={message.originalInput}
                         prefetchedSynthesis={message.synthesis}
+                        sessionId={activeSessionId}
                         onSelectClarifyingQuestion={(q) => {
                           setInput((prev) => (prev ? `${prev} — ${q}: ` : `${q}: `));
                           textareaRef.current?.focus();
