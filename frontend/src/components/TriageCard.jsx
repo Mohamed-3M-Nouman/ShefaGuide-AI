@@ -69,9 +69,23 @@ function base64ToBlobUrl(base64, mimeType) {
 }
 
 const HOSPITAL_CACHE_TTL_MS = 30 * 60 * 1000;
+const NON_HOSPITAL_RECOMMENDATION_RE =
+  /(?:صيدلي[هة]|pharm\w*|phrmacy|farmecy|farmacy|veterinar\w*|\bvet\b|بيطر|animal\s+(?:hospital|clinic|shelter)|pet\s+(?:hospital|clinic|shop))/iu;
 
 function getLiveHospitalsStorageKey(sessionId, cacheId) {
-  return `shefa_hospitals_v2_${sessionId || "default"}_${cacheId || "default"}`;
+  return `shefa_hospitals_v3_${sessionId || "default"}_${cacheId || "default"}`;
+}
+
+function isHospitalRecommendation(hospital) {
+  const searchableText = [
+    hospital?.name_ar,
+    hospital?.name_en,
+    hospital?.type_ar,
+    ...(Array.isArray(hospital?.specialties) ? hospital.specialties : []),
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return !NON_HOSPITAL_RECOMMENDATION_RE.test(searchableText);
 }
 
 function readLiveHospitalsCache(storageKey, expectedLatitude = null, expectedLongitude = null) {
@@ -147,11 +161,28 @@ export default function TriageCard({
   onSelectClarifyingQuestion,
   sessionId = null,
   hospitalCacheId = null,
+  isDemo = false,
 }) {
-  const { openDoctorPass, patientVault, updatePatientVault } = useApp();
+  const {
+    authStatus,
+    openDoctorPass,
+    patientVault,
+    recordSavedPass,
+    savedPasses,
+    updatePatientVault,
+  } = useApp();
+  const archiveSessionId = response?.session_id || sessionId;
+  const isPassArchived = Boolean(
+    archiveSessionId &&
+      savedPasses.some(
+        (pass) =>
+          (pass.sessionId || pass.triageData?.session_id) === archiveSessionId
+      )
+  );
   const [isPlayingAudio, setIsPlayingAudio] = useState(false);
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState(null);
+  const [summaryFeedback, setSummaryFeedback] = useState("");
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
   const storageKey = getLiveHospitalsStorageKey(
     sessionId || response?.session_id,
@@ -178,7 +209,9 @@ export default function TriageCard({
     liveHospitalState.storageKey === storageKey &&
     liveHospitalState.hasResult &&
     liveResultMatchesLocation;
-  const liveHospitals = hasCurrentLiveResult ? liveHospitalState.hospitals : [];
+  const liveHospitals = hasCurrentLiveResult
+    ? liveHospitalState.hospitals.filter(isHospitalRecommendation)
+    : [];
   const [isFetchingHospitals, setIsFetchingHospitals] = useState(false);
   const [geoError, setGeoError] = useState("");
   const audioRef = useRef(null);
@@ -246,7 +279,7 @@ export default function TriageCard({
   }, [storageKey, patientVault?.latitude, patientVault?.longitude]);
 
   const backendHospitals = Array.isArray(response?.nearest_hospitals)
-    ? response.nearest_hospitals
+    ? response.nearest_hospitals.filter(isHospitalRecommendation)
     : [];
   const displayedHospitals =
     hasCurrentLiveResult ? liveHospitals : backendHospitals;
@@ -293,6 +326,11 @@ export default function TriageCard({
       })
       .then((data) => {
         if (!controller.signal.aborted && Array.isArray(data?.hospitals)) {
+          setGeoError(
+            data.hospital_review_status === "unavailable"
+              ? "تنبيه: قاعدة مراجعة المستشفيات غير متاحة حالياً؛ قد لا تنعكس آخر تغييرات التفعيل أو التعطيل."
+              : ""
+          );
           if (data.hospitals.length > 0) {
             setLiveHospitalState({
               storageKey,
@@ -355,6 +393,11 @@ export default function TriageCard({
         urgency_level: Number(response?.urgency_level) || null,
       });
       if (Array.isArray(data?.hospitals) && data.hospitals.length > 0) {
+        setGeoError(
+          data.hospital_review_status === "unavailable"
+            ? "تنبيه: قاعدة مراجعة المستشفيات غير متاحة حالياً؛ قد لا تنعكس آخر تغييرات التفعيل أو التعطيل."
+            : ""
+        );
         setLiveHospitalState({
           storageKey,
           hospitals: data.hospitals,
@@ -456,6 +499,100 @@ export default function TriageCard({
     disclaimer_ar ||
     "تنبيه طبي هام: هذا التقييم مبدئي وإرشادي للتوجيه نحو التخصص الطبي المناسب فقط، ولا يُعد بديلاً عن التشخيص الطبي الاحترافي أو الفحص المباشر لدى الطبيب. في الحالات الطارئة أو الخطيرة توجه لأقرب طوارئ أو اتصل بالإسعاف (123) فوراً.";
 
+  const nearestHospitals = displayedHospitals.filter(
+    (hospital) => hospital.emergency_alternative !== true
+  );
+  const emergencyAlternatives = displayedHospitals.filter(
+    (hospital) => hospital.emergency_alternative === true
+  );
+
+  function renderHospitalList(hospitals, startingIndex = 0) {
+    return (
+      <ul className="mt-3 space-y-2.5">
+        {hospitals.map((hosp, index) => {
+          const safeMapsUrl = getSafeUrl(hosp.maps_url);
+          const safeSourceUrl = getSafeUrl(hosp.source_url);
+          const safeTelephone = getSafeTelephone(hosp.phone);
+          const locationDetails = [
+            hosp.governorate_ar,
+            hosp.address_ar,
+            hosp.type_ar,
+            hosp.emergency === true
+              ? "وسم طوارئ مسجل في المصدر"
+              : hosp.emergency === false
+                ? "المصدر يذكر عدم توفر طوارئ"
+                : null,
+          ]
+            .filter(Boolean)
+            .join(" • ");
+          return (
+            <li
+              key={hosp.id || `${startingIndex}-${index}`}
+              className="flex flex-col gap-2 rounded-xl border border-slate-200/90 bg-slate-50/80 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-800/70"
+            >
+              <div className="space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0D9488] text-[11px] font-black text-white">
+                    {startingIndex + index + 1}
+                  </span>
+                  <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
+                    {hosp.name_ar}
+                  </span>
+                  <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[11px] font-bold text-teal-900 dark:bg-teal-950 dark:text-teal-200">
+                    {hosp.distance_km} كم
+                  </span>
+                </div>
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  {locationDetails}
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {hosp.phone &&
+                  (safeTelephone ? (
+                    <a
+                      href={safeTelephone}
+                      className="font-en rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
+                    >
+                      📞 {hosp.phone}
+                    </a>
+                  ) : (
+                    <span className="font-en text-xs text-slate-600 dark:text-slate-300">
+                      📞 {hosp.phone}
+                    </span>
+                  ))}
+                {!hosp.phone && (
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    الهاتف غير مسجل
+                  </span>
+                )}
+                {safeSourceUrl && (
+                  <a
+                    href={safeSourceUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="text-[11px] font-semibold text-slate-600 underline dark:text-slate-300"
+                  >
+                    المصدر
+                  </a>
+                )}
+                {safeMapsUrl && (
+                  <a
+                    href={safeMapsUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="rounded-lg bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-700"
+                  >
+                    فتح الخريطة
+                  </a>
+                )}
+              </div>
+            </li>
+          );
+        })}
+      </ul>
+    );
+  }
+
   function buildSpokenBodyText() {
     const parts = [];
     if (rationale_ar) {
@@ -465,6 +602,50 @@ export default function TriageCard({
       parts.push(`أسئلة توضيحية: ${clarifying_questions.join("، ")}`);
     }
     return parts.join("\n\n").trim() || "تقييم فرز طبي مبدئي";
+  }
+
+  function buildTriageSummary() {
+    const nearestHospital = displayedHospitals[0];
+    const hospitalDetails = nearestHospital
+      ? `${nearestHospital.name_ar || nearestHospital.name_en || "اسم غير متاح"}${
+          nearestHospital.distance_km != null
+            ? ` (${nearestHospital.distance_km} كم تقريباً)`
+            : ""
+        }`
+      : "لم يتم تحديد موقع أو لم تتوفر نتيجة مستشفى.";
+
+    return [
+      "ملخص تقييم مبدئي من شفاء جايد",
+      `الأعراض: ${String(patientComplaint || "").trim() || "غير مذكورة"}`,
+      `مستوى الخطورة: ${style.label}`,
+      `التخصص/التوجيه: ${recommended_specialty || "غير محدد"}`,
+      `أقرب مستشفى معروض: ${hospitalDetails}`,
+      "هذا التقييم إرشادي ولا يغني عن الفحص الطبي المباشر.",
+      isEmergency ? "للطوارئ اتصل بالإسعاف 123." : "",
+    ]
+      .filter(Boolean)
+      .join("\n");
+  }
+
+  async function handleCopyTriageSummary() {
+    setSummaryFeedback("");
+    try {
+      if (!navigator.clipboard?.writeText) {
+        throw new Error("ميزة النسخ غير متاحة في هذا المتصفح.");
+      }
+      await navigator.clipboard.writeText(buildTriageSummary());
+      setSummaryFeedback("تم نسخ ملخص الحالة.");
+    } catch (error) {
+      setSummaryFeedback(error?.message || "تعذر نسخ الملخص.");
+    }
+  }
+
+  function handleShareTriageSummary() {
+    const whatsappUrl = `https://wa.me/?text=${encodeURIComponent(
+      buildTriageSummary()
+    )}`;
+    window.open(whatsappUrl, "_blank", "noopener,noreferrer");
+    setSummaryFeedback("سيُفتح واتساب برسالة جاهزة؛ لن تُرسل إلا بعد تأكيدك هناك.");
   }
 
   async function handleAudioPlayback() {
@@ -677,6 +858,30 @@ export default function TriageCard({
               ↩ الرجوع للوضع المختصر والأسئلة
             </button>
           )}
+          {!isDemo &&
+            archiveSessionId &&
+            (isPassArchived ? (
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-300 bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-800 dark:border-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200">
+                ✓ محفوظة في الأرشيف
+              </span>
+            ) : (
+              (authStatus === "guest" || authStatus === "authenticated") && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    recordSavedPass({
+                      triageData: response,
+                      patientComplaint,
+                      sessionId: archiveSessionId,
+                      dedupeBySessionId: true,
+                    })
+                  }
+                  className="rounded-full border border-teal-300 bg-white/85 px-3 py-1 text-xs font-bold text-[#0D9488] transition-colors hover:bg-teal-50 dark:border-teal-800 dark:bg-slate-900/85 dark:text-teal-300 dark:hover:bg-teal-950/50 cursor-pointer"
+                >
+                  + حفظ في الأرشيف
+                </button>
+              )
+            ))}
         </div>
         {session_id && (
           <span className="font-en text-xs opacity-70" dir="ltr">
@@ -714,7 +919,7 @@ export default function TriageCard({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
               {Number(urgency_level) === 4
-                ? "🏥 أقرب 3 مستشفيات مناسبة لموقعك — أولوية للطوارئ المسجّلة:"
+                ? "🏥 أقرب 3 مستشفيات مناسبة حسب المسافة:"
                 : "🏥 أقرب 3 مستشفيات مناسبة حسب موقعك:"}
             </h3>
             <button
@@ -745,89 +950,20 @@ export default function TriageCard({
           )}
 
           {displayedHospitals.length > 0 ? (
-            <ul className="mt-3 space-y-2.5">
-              {displayedHospitals.map((hosp, idx) => {
-                const safeMapsUrl = getSafeUrl(hosp.maps_url);
-                const safeSourceUrl = getSafeUrl(hosp.source_url);
-                const safeTelephone = getSafeTelephone(hosp.phone);
-                const locationDetails = [
-                  hosp.governorate_ar,
-                  hosp.address_ar,
-                  hosp.type_ar,
-                  hosp.emergency === true
-                    ? "طوارئ مسجلة في المصدر"
-                    : hosp.emergency === false
-                      ? "المصدر يذكر عدم توفر طوارئ"
-                      : null,
-                ]
-                  .filter(Boolean)
-                  .join(" • ");
-                return (
-                  <li
-                    key={hosp.id || idx}
-                    className="flex flex-col gap-2 rounded-xl border border-slate-200/90 bg-slate-50/80 p-3 sm:flex-row sm:items-center sm:justify-between dark:border-slate-800 dark:bg-slate-800/70"
-                  >
-                    <div className="space-y-0.5">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-[#0D9488] text-[11px] font-black text-white">
-                          {idx + 1}
-                        </span>
-                        <span className="text-xs sm:text-sm font-extrabold text-slate-900 dark:text-white">
-                          {hosp.name_ar}
-                        </span>
-                        <span className="rounded-full bg-teal-100 px-2 py-0.5 text-[11px] font-bold text-teal-900 dark:bg-teal-950 dark:text-teal-200">
-                          {hosp.distance_km} كم
-                        </span>
-                      </div>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        {locationDetails}
-                      </p>
-                    </div>
-                    <div className="flex items-center gap-2 shrink-0">
-                      {hosp.phone && (
-                        safeTelephone ? (
-                          <a
-                            href={safeTelephone}
-                            className="font-en rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold text-slate-800 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200"
-                          >
-                            📞 {hosp.phone}
-                          </a>
-                        ) : (
-                          <span className="font-en text-xs text-slate-600 dark:text-slate-300">
-                            📞 {hosp.phone}
-                          </span>
-                        )
-                      )}
-                      {!hosp.phone && (
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          الهاتف غير مسجل
-                        </span>
-                      )}
-                      {safeSourceUrl && (
-                        <a
-                          href={safeSourceUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-[11px] font-semibold text-slate-600 underline dark:text-slate-300"
-                        >
-                          المصدر
-                        </a>
-                      )}
-                      {safeMapsUrl && (
-                        <a
-                          href={safeMapsUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="rounded-lg bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-700"
-                        >
-                          فتح الخريطة
-                        </a>
-                      )}
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
+            <>
+              {nearestHospitals.length > 0 && renderHospitalList(nearestHospitals)}
+              {emergencyAlternatives.length > 0 && (
+                <div className="mt-4 border-t border-dashed border-red-200 pt-3 dark:border-red-900/70">
+                  <h4 className="text-xs font-extrabold text-red-800 dark:text-red-200">
+                    🚑 بدائل طوارئ إضافية قريبة (حسب وسم المصدر):
+                  </h4>
+                  <p className="mt-1 text-[10px] leading-5 text-slate-500 dark:text-slate-400">
+                    وسم الطوارئ لا يضمن توافر الخدمة حالياً؛ اتصل بالإسعاف (123) عند الحاجة.
+                  </p>
+                  {renderHospitalList(emergencyAlternatives, nearestHospitals.length)}
+                </div>
+              )}
+            </>
           ) : (
             <p className="mt-2 text-xs text-slate-600 dark:text-slate-300">
               {isFetchingHospitals
@@ -992,6 +1128,22 @@ export default function TriageCard({
           <span>📄 تجهيز بطاقة عرض للطبيب (PDF)</span>
         </button>
 
+        <button
+          type="button"
+          onClick={handleCopyTriageSummary}
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <span>📋 نسخ ملخص الحالة</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={handleShareTriageSummary}
+          className="inline-flex items-center gap-2 rounded-xl border border-green-300 bg-green-50 px-4 py-2 text-xs sm:text-sm font-bold text-green-800 shadow-xs hover:bg-green-100 dark:border-green-800 dark:bg-green-950/40 dark:text-green-200 dark:hover:bg-green-950/70 transition-colors cursor-pointer"
+        >
+          <span>💬 مشاركة عبر واتساب</span>
+        </button>
+
         {showFullDetailsEarly && !isEmergency && clarifying_questions.length > 0 && (
           <button
             type="button"
@@ -1002,6 +1154,15 @@ export default function TriageCard({
           </button>
         )}
       </div>
+      {summaryFeedback && (
+        <p
+          className="mt-2 text-xs font-medium text-slate-600 dark:text-slate-300"
+          role="status"
+          aria-live="polite"
+        >
+          {summaryFeedback}
+        </p>
+      )}
       {audioError && (
         <p className="mt-2 text-xs font-medium text-amber-700 dark:text-amber-300" role="alert">
           {audioError}

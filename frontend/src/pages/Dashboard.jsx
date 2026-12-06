@@ -4,8 +4,10 @@ import {
   patchEscalationStatus,
   fetchAuditLogs,
   fetchAdminErrors,
+  fetchAdminAnalytics,
   createEscalationEventSource,
 } from "../services/api";
+import AdminHospitalManagement from "./AdminHospitalManagement";
 
 const CATEGORY_LABELS_AR = {
   cardiopulmonary: "القلب والصدر والتنفس",
@@ -86,10 +88,51 @@ function getAuditDocRefs(log) {
   }));
 }
 
+function escapeCsv(value) {
+  const text = value == null ? "" : String(value);
+  return `"${text.replace(/"/g, '""')}"`;
+}
+
+function downloadEscalationsCsv(items) {
+  const rows = [
+    ["وقت البلاغ", "مستوى الخطورة", "الحالة", "التصنيف", "ملخص منقح", "علامات حمراء"],
+    ...items.map((item) => [
+      item.created_at,
+      item.urgency_level,
+      item.status,
+      item.symptom_category,
+      item.scrubbed_summary,
+      Array.isArray(item.detected_red_flags) ? item.detected_red_flags.join(" | ") : "",
+    ]),
+  ];
+  const csv = `\uFEFF${rows.map((row) => row.map(escapeCsv).join(",")).join("\r\n")}`;
+  const blobUrl = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+  const link = document.createElement("a");
+  link.href = blobUrl;
+  link.download = `shefaguide-critical-alerts-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(blobUrl);
+}
+
 export default function Dashboard() {
   const [escalations, setEscalations] = useState([]);
   const [escalationsCount, setEscalationsCount] = useState(0);
-  const [escalationFilter] = useState("all");
+  const [escalationFilter, setEscalationFilter] = useState("all");
+  const [alertLevelFilter, setAlertLevelFilter] = useState("all");
+  const [filterStartDate, setFilterStartDate] = useState("");
+  const [filterEndDate, setFilterEndDate] = useState("");
+  const [analytics, setAnalytics] = useState({
+    total_assessments: 0,
+    critical_assessments: 0,
+    critical_percentage: 0,
+    top_specialties: [],
+    active_governorates: [],
+  });
+  const [isLoadingAnalytics, setIsLoadingAnalytics] = useState(true);
+  const [analyticsError, setAnalyticsError] = useState(null);
+  const [activeTab, setActiveTab] = useState("overview");
   const [updatingIds, setUpdatingIds] = useState(() => new Set());
 
   const [auditLogs, setAuditLogs] = useState([]);
@@ -117,15 +160,29 @@ export default function Dashboard() {
   const alertDismissTimeoutRef = useRef(null);
   const audioCtxRef = useRef(null);
   const filterRef = useRef(escalationFilter);
+  const alertFilterRef = useRef({
+    urgencyLevel: alertLevelFilter,
+    startDate: filterStartDate,
+    endDate: filterEndDate,
+  });
   const authErrorSectionsRef = useRef({
     escalations: false,
     audit: false,
     errors: false,
+    analytics: false,
   });
 
   useEffect(() => {
     filterRef.current = escalationFilter;
   }, [escalationFilter]);
+
+  useEffect(() => {
+    alertFilterRef.current = {
+      urgencyLevel: alertLevelFilter,
+      startDate: filterStartDate,
+      endDate: filterEndDate,
+    };
+  }, [alertLevelFilter, filterEndDate, filterStartDate]);
 
   const clearSectionError = useCallback((sectionKey, setSectionError) => {
     setSectionError(null);
@@ -200,7 +257,13 @@ export default function Dashboard() {
       setIsLoadingEscalations(true);
       try {
         const filterParam = filterValue === "all" ? undefined : filterValue;
-        const escData = await fetchEscalations({ status: filterParam, limit: 50 });
+        const escData = await fetchEscalations({
+          status: filterParam,
+          limit: 500,
+          start_date: filterStartDate || undefined,
+          end_date: filterEndDate || undefined,
+          urgency_level: alertLevelFilter === "all" ? undefined : Number(alertLevelFilter),
+        });
         if (isCancelled?.()) return null;
         setEscalations(escData.items || []);
         setEscalationsCount(escData.count ?? escData.items?.length ?? 0);
@@ -221,7 +284,35 @@ export default function Dashboard() {
         }
       }
     },
-    [clearSectionError, handleApiError]
+    [alertLevelFilter, clearSectionError, filterEndDate, filterStartDate, handleApiError]
+  );
+
+  const loadAnalytics = useCallback(
+    async ({ isCancelled } = {}) => {
+      setIsLoadingAnalytics(true);
+      try {
+        const result = await fetchAdminAnalytics({
+          start_date: filterStartDate || undefined,
+          end_date: filterEndDate || undefined,
+        });
+        if (isCancelled?.()) return null;
+        setAnalytics(result);
+        clearSectionError("analytics", setAnalyticsError);
+        return result;
+      } catch (err) {
+        if (isCancelled?.()) return null;
+        handleApiError(
+          err,
+          "تعذر تحميل مؤشرات لوحة التحكم.",
+          "analytics",
+          setAnalyticsError
+        );
+        return null;
+      } finally {
+        if (!isCancelled?.()) setIsLoadingAnalytics(false);
+      }
+    },
+    [clearSectionError, filterEndDate, filterStartDate, handleApiError]
   );
 
   const loadAuditLogs = useCallback(
@@ -288,8 +379,19 @@ export default function Dashboard() {
       loadEscalations(filterRef.current),
       loadAuditLogs(),
       loadAdminErrorLogs(),
+      loadAnalytics(),
     ]);
-  }, [loadEscalations, loadAuditLogs, loadAdminErrorLogs]);
+  }, [loadEscalations, loadAuditLogs, loadAdminErrorLogs, loadAnalytics]);
+
+  useEffect(() => {
+    let ignore = false;
+    queueMicrotask(() => {
+      if (!ignore) loadAnalytics({ isCancelled: () => ignore });
+    });
+    return () => {
+      ignore = true;
+    };
+  }, [loadAnalytics]);
 
   // Initial audit logs load
   useEffect(() => {
@@ -396,6 +498,17 @@ export default function Dashboard() {
                 if (currentFilter !== "all" && (raw.status || "pending") !== currentFilter) {
                   return prev;
                 }
+                const alertFilters = alertFilterRef.current;
+                const urgencyLevel = Number(raw.urgency_level || 4);
+                const alertDate = String(raw.timestamp || new Date().toISOString()).slice(0, 10);
+                if (
+                  (alertFilters.urgencyLevel !== "all" &&
+                    urgencyLevel !== Number(alertFilters.urgencyLevel)) ||
+                  (alertFilters.startDate && alertDate < alertFilters.startDate) ||
+                  (alertFilters.endDate && alertDate > alertFilters.endDate)
+                ) {
+                  return prev;
+                }
                 setEscalationsCount((c) => c + 1);
                 return [
                   {
@@ -403,6 +516,7 @@ export default function Dashboard() {
                     session_id: raw.session_id,
                     created_at: raw.timestamp || new Date().toISOString(),
                     symptom_category: raw.symptom_category,
+                    urgency_level: urgencyLevel,
                     detected_red_flags: raw.detected_red_flags || [],
                     scrubbed_summary: raw.scrubbed_summary || raw.recommended_specialty,
                     status: raw.status || "pending",
@@ -546,10 +660,11 @@ export default function Dashboard() {
     }
   }
 
-  const isBusy = isLoadingEscalations || isLoadingAudit || isLoadingErrors;
+  const isBusy =
+    isLoadingEscalations || isLoadingAudit || isLoadingErrors || isLoadingAnalytics;
   const avgLatencyNumeric = Number(metrics.avg_latency_ms ?? 0);
   const uniqueActiveErrors = Array.from(
-    new Set([escalationsError, auditError, errorsError].filter(Boolean))
+    new Set([escalationsError, auditError, errorsError, analyticsError].filter(Boolean))
   );
 
   const groupedAuditSessions = useMemo(() => {
@@ -735,6 +850,45 @@ export default function Dashboard() {
           </div>
         </header>
 
+        <nav
+          role="tablist"
+          aria-label="أقسام لوحة التحكم"
+          className="flex flex-wrap gap-2 border-b border-slate-200 pb-3 dark:border-slate-800"
+        >
+          {[
+            { id: "overview", label: "المؤشرات والبلاغات" },
+            { id: "hospitals", label: "مراجعة المستشفيات" },
+          ].map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              role="tab"
+              id={`dashboard-tab-${tab.id}`}
+              aria-controls="dashboard-tabpanel"
+              aria-selected={activeTab === tab.id}
+              onClick={() => setActiveTab(tab.id)}
+              className={`rounded-xl px-4 py-2 text-xs font-bold transition-colors ${
+                activeTab === tab.id
+                  ? "bg-[#0D9488] text-white shadow-xs"
+                  : "border border-slate-200 bg-white text-slate-600 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-300 dark:hover:bg-slate-800"
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </nav>
+
+        <div
+          id="dashboard-tabpanel"
+          role="tabpanel"
+          aria-labelledby={`dashboard-tab-${activeTab}`}
+          tabIndex={0}
+          className="space-y-6"
+        >
+          {activeTab === "hospitals" ? (
+            <AdminHospitalManagement />
+          ) : (
+            <>
         {/* Live SSE Alert Banner */}
         {liveAlert && (
           <div
@@ -803,28 +957,104 @@ export default function Dashboard() {
           </div>
         )}
 
-        {/* Top 3 KPI Metric Cards */}
-        <div className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
-            <div className="flex items-center justify-between">
-              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">
-                إجمالي تفاعلات الفرز (Interactions)
+        <section className="space-y-4">
+          <div className="flex flex-wrap items-end gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+            <label className="space-y-1">
+              <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">من تاريخ</span>
+              <input
+                type="date"
+                value={filterStartDate}
+                max={filterEndDate || undefined}
+                onChange={(event) => setFilterStartDate(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+            <label className="space-y-1">
+              <span className="block text-[11px] font-bold text-slate-600 dark:text-slate-300">إلى تاريخ</span>
+              <input
+                type="date"
+                value={filterEndDate}
+                min={filterStartDate || undefined}
+                onChange={(event) => setFilterEndDate(event.target.value)}
+                className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+              />
+            </label>
+            <p className="pb-2 text-[11px] text-slate-500 dark:text-slate-400">
+              اترك التاريخين فارغين لعرض كل الفترات المسجلة.
+            </p>
+            {analyticsError && (
+              <p role="alert" className="basis-full text-xs font-semibold text-rose-700 dark:text-rose-300">
+                {analyticsError}
               </p>
-              <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-teal-50 text-sm dark:bg-teal-950">
-                📊
-              </span>
-            </div>
-            <p className="mt-3 text-3xl font-black text-slate-900 dark:text-white">
-              {formatLatencySeconds(avgLatencyNumeric)}
-            </p>
-            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-              <span dir="ltr" className="font-en font-semibold">
-                ({Number.isFinite(avgLatencyNumeric) ? Math.round(avgLatencyNumeric).toLocaleString("en-US") : "0"} ms)
-              </span>{" "}
-              • متوسط سرعة الفرز واستخراج التوصيات
-            </p>
+            )}
           </div>
-        </div>
+
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">إجمالي التقييمات</p>
+              <p className="mt-3 text-3xl font-black text-slate-900 dark:text-white">
+                {isLoadingAnalytics ? "…" : Number(analytics.total_assessments || 0).toLocaleString("ar-EG")}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">ضمن الفترة المحددة</p>
+            </div>
+            <div className="rounded-2xl border border-red-200 bg-red-50 p-5 shadow-xs dark:border-red-900 dark:bg-red-950/30">
+              <p className="text-xs font-bold text-red-800 dark:text-red-200">التقييمات الحرجة (Level 4)</p>
+              <p className="mt-3 text-3xl font-black text-red-950 dark:text-white">
+                {isLoadingAnalytics ? "…" : Number(analytics.critical_assessments || 0).toLocaleString("ar-EG")}
+              </p>
+              <p className="mt-1 text-xs text-red-800 dark:text-red-200">
+                {Number(analytics.critical_percentage || 0).toLocaleString("ar-EG")}% من التقييمات
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">متوسط زمن الاستجابة</p>
+              <p className="mt-3 text-3xl font-black text-slate-900 dark:text-white">{formatLatencySeconds(avgLatencyNumeric)}</p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {Number.isFinite(avgLatencyNumeric) ? Math.round(avgLatencyNumeric).toLocaleString("ar-EG") : 0} مللي ثانية
+              </p>
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs dark:border-slate-800 dark:bg-slate-900">
+              <p className="text-xs font-bold text-slate-500 dark:text-slate-400">أكثر تخصص طلباً</p>
+              <p className="mt-3 line-clamp-2 text-lg font-black text-slate-900 dark:text-white">
+                {analytics.top_specialties?.[0]?.specialty
+                  ? translateCategory(analytics.top_specialties[0].specialty)
+                  : "لا توجد بيانات"}
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                {Number(analytics.top_specialties?.[0]?.count || 0).toLocaleString("ar-EG")} تقييم
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">أكثر التخصصات طلباً</h2>
+              {analytics.top_specialties?.length ? (
+                <ol className="mt-3 space-y-2">
+                  {analytics.top_specialties.map((item, index) => (
+                    <li key={`${item.specialty}-${index}`} className="flex justify-between gap-3 text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">{translateCategory(item.specialty)}</span>
+                      <span className="shrink-0 text-slate-500">{Number(item.count || 0).toLocaleString("ar-EG")}</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className="mt-3 text-xs text-slate-500">لا توجد بيانات تخصصات في الفترة المحددة.</p>}
+            </div>
+            <div className="rounded-2xl border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900">
+              <h2 className="text-sm font-bold text-slate-900 dark:text-white">المحافظات الأكثر نشاطاً</h2>
+              {analytics.active_governorates?.length ? (
+                <ol className="mt-3 space-y-2">
+                  {analytics.active_governorates.map((item, index) => (
+                    <li key={`${item.governorate}-${index}`} className="flex justify-between gap-3 text-xs">
+                      <span className="font-semibold text-slate-700 dark:text-slate-200">{item.governorate}</span>
+                      <span className="shrink-0 text-slate-500">{Number(item.count || 0).toLocaleString("ar-EG")} تفاعل</span>
+                    </li>
+                  ))}
+                </ol>
+              ) : <p className="mt-3 text-xs text-slate-500">لا توجد بيانات محافظات في الفترة المحددة.</p>}
+            </div>
+          </div>
+        </section>
 
         {/* Section 1: Real-Time SSE Escalation Queue */}
         <section className="overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-xs dark:border-slate-800 dark:bg-slate-900">
@@ -840,6 +1070,43 @@ export default function Dashboard() {
                 الحالات التي تتطلب توجيهاً فورياً للمستشفى أو الإسعاف — المعروض:{" "}
                 {escalationsCount}
               </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <label>
+                <span className="sr-only">فلترة حالة البلاغ</span>
+                <select
+                  value={escalationFilter}
+                  onChange={(event) => setEscalationFilter(event.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                >
+                  <option value="all">كل الحالات</option>
+                  <option value="pending">قيد الانتظار</option>
+                  <option value="acknowledged">تم الاطلاع</option>
+                  <option value="resolved">تم الحل</option>
+                </select>
+              </label>
+              <label>
+                <span className="sr-only">فلترة مستوى الخطورة</span>
+                <select
+                  value={alertLevelFilter}
+                  onChange={(event) => setAlertLevelFilter(event.target.value)}
+                  className="rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs dark:border-slate-700 dark:bg-slate-950 dark:text-white"
+                >
+                  <option value="all">كل مستويات الخطورة</option>
+                  <option value="4">المستوى 4</option>
+                  <option value="3">المستوى 3</option>
+                  <option value="2">المستوى 2</option>
+                  <option value="1">المستوى 1</option>
+                </select>
+              </label>
+              <button
+                type="button"
+                onClick={() => downloadEscalationsCsv(escalations)}
+                disabled={escalations.length === 0}
+                className="rounded-lg bg-teal-700 px-3 py-2 text-xs font-bold text-white hover:bg-teal-800 disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                تصدير النتائج CSV
+              </button>
             </div>
           </div>
 
@@ -860,6 +1127,9 @@ export default function Dashboard() {
                     التوقيت
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
+                    الخطورة
+                  </th>
+                  <th scope="col" className="p-3.5 text-start font-bold">
                     الفئة السريرية
                   </th>
                   <th scope="col" className="p-3.5 text-start font-bold">
@@ -877,7 +1147,7 @@ export default function Dashboard() {
                 {isLoadingEscalations && escalations.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
                     >
                       جاري تحميل بلاغات الطوارئ...
@@ -886,7 +1156,7 @@ export default function Dashboard() {
                 ) : escalations.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={6}
+                      colSpan={7}
                       className="p-8 text-center text-slate-500 dark:text-slate-400 font-medium"
                     >
                       لا توجد بلاغات طوارئ في هذا التصنيف حالياً.
@@ -910,6 +1180,11 @@ export default function Dashboard() {
                         </td>
                         <td className="whitespace-nowrap p-3.5 text-slate-500 dark:text-slate-400">
                           {formatDate(item.created_at || item.timestamp)}
+                        </td>
+                        <td className="whitespace-nowrap p-3.5">
+                          <span className={`rounded-full px-2 py-1 text-[10px] font-bold ${getUrgencyBadgeClass(Number(item.urgency_level || 4))}`}>
+                            المستوى {Number(item.urgency_level || 4)}
+                          </span>
                         </td>
                         <td className="p-3.5 font-medium text-slate-800 dark:text-slate-200">
                           {translateCategory(item.symptom_category)}
@@ -1378,6 +1653,9 @@ export default function Dashboard() {
             </table>
           </div>
         </section>
+            </>
+          )}
+        </div>
       </div>
     </main>
   );

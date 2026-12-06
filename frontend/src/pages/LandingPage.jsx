@@ -59,6 +59,31 @@ const URGENCY_LEVELS = [
   },
 ];
 
+const PROCESS_STEPS = [
+  {
+    number: "1",
+    title: "صف أعراضك بالصوت أو النص",
+    description: "اكتب ما تشعر به أو اذكره بصوتك باللهجة المصرية.",
+  },
+  {
+    number: "2",
+    title: "الفرز الذكي ورصد علامات الخطر",
+    description: "يحلل النظام وصفك ويعرض مستوى الأولوية والتنبيهات المناسبة.",
+  },
+  {
+    number: "3",
+    title: "بطاقة الطبيب وأقرب مستشفى",
+    description: "راجع ملخص الحالة والخيارات المتاحة لمتابعة الرعاية.",
+  },
+];
+
+const SYSTEM_HIGHLIGHTS = [
+  { icon: "📍", title: "بيانات مستشفيات في 27 محافظة مصرية" },
+  { icon: "🩺", title: "4 مستويات للفرز السريري" },
+  { icon: "🔒", title: "الخصوصية أولوية في تصميم النظام" },
+  { icon: "🗣️", title: "دعم اللهجة المصرية صوتاً وكتابة" },
+];
+
 export default function LandingPage() {
   const { authUser, authStatus } = useApp();
   const isPatient = authStatus === "authenticated" && authUser?.role === "patient";
@@ -81,8 +106,10 @@ export default function LandingPage() {
                 </span>
               </div>
 
-              <h1 className="text-3xl font-black leading-[1.25] text-slate-900 dark:text-white sm:text-4xl lg:text-5xl xl:text-6xl">
-                توجيه طبي فوري وآمن
+              <h1 className="text-2xl font-black leading-[1.25] text-slate-900 dark:text-white sm:text-4xl lg:text-5xl xl:text-6xl">
+                <span className="block whitespace-nowrap">
+                  توجيه طبي فوري وآمن
+                </span>
                 <span className="block bg-gradient-to-l from-[#0D9488] to-[#4F46E5] bg-clip-text text-transparent">
                   قبل زيارتك للطبيب
                 </span>
@@ -103,7 +130,7 @@ export default function LandingPage() {
                     className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-all hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 sm:text-base dark:focus-visible:ring-teal-900"
                   >
                     <span>🩺</span>
-                    <span>متابعة الفرز الطبي</span>
+                    <span>متابعة التقييم الطبي</span>
                   </Link>
                 ) : (
                   <Link
@@ -111,7 +138,7 @@ export default function LandingPage() {
                     className="inline-flex min-h-12 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-6 py-3.5 text-sm font-extrabold text-white shadow-md shadow-teal-600/20 transition-all hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 sm:text-base dark:focus-visible:ring-teal-900"
                   >
                     <span>🩺</span>
-                    <span>ابدأ الفرز كزائر</span>
+                    <span>ابدأ تقييم أعراضك</span>
                   </Link>
                 )}
 
@@ -268,6 +295,80 @@ export default function LandingPage() {
                 </p>
               </div>
             ))}
+          </div>
+        </section>
+
+        <section
+          aria-labelledby="how-it-works-title"
+          className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-8"
+        >
+          <div className="mb-5">
+            <h2
+              id="how-it-works-title"
+              className="text-lg font-black text-slate-900 dark:text-white sm:text-xl"
+            >
+              كيف يعمل شفاء جايد في 3 خطوات؟
+            </h2>
+            <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 sm:text-sm">
+              خطوات واضحة من وصف الأعراض إلى تجهيز ملخص لمراجعته مع الطبيب.
+            </p>
+          </div>
+
+          <ol className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+            {PROCESS_STEPS.map((step) => (
+              <li
+                key={step.number}
+                className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 dark:border-slate-800 dark:bg-slate-950/60"
+              >
+                <span className="flex h-9 w-9 items-center justify-center rounded-xl bg-[#0D9488]/10 text-sm font-black text-[#0D9488] dark:bg-teal-900/50 dark:text-teal-300">
+                  {step.number}
+                </span>
+                <h3 className="mt-3 text-sm font-extrabold text-slate-900 dark:text-white">
+                  {step.title}
+                </h3>
+                <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-400">
+                  {step.description}
+                </p>
+              </li>
+            ))}
+          </ol>
+        </section>
+
+        <section aria-label="مؤشرات ومزايا النظام">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {SYSTEM_HIGHLIGHTS.map((item) => (
+              <article
+                key={item.title}
+                className="flex items-center gap-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs dark:border-slate-800 dark:bg-slate-900"
+              >
+                <span
+                  aria-hidden="true"
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl bg-teal-50 text-xl dark:bg-teal-950/60"
+                >
+                  {item.icon}
+                </span>
+                <h3 className="text-sm font-extrabold leading-5 text-slate-900 dark:text-white">
+                  {item.title}
+                </h3>
+              </article>
+            ))}
+          </div>
+
+          <div className="mt-5 flex flex-col items-center justify-between gap-4 rounded-3xl border border-teal-200 bg-gradient-to-l from-teal-50 to-indigo-50 p-6 text-center dark:border-teal-900/70 dark:from-teal-950/50 dark:to-indigo-950/40 sm:flex-row sm:text-right">
+            <div>
+              <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                ابدأ بوصف ما تشعر به
+              </h2>
+              <p className="mt-1 text-xs leading-5 text-slate-600 dark:text-slate-300 sm:text-sm">
+                التقييم مبدئي ولا يغني عن استشارة الطبيب أو خدمات الطوارئ.
+              </p>
+            </div>
+            <Link
+              to="/triage"
+              className="inline-flex min-h-11 shrink-0 items-center justify-center gap-2 rounded-xl bg-[#0D9488] px-5 py-3 text-sm font-extrabold text-white transition-colors hover:bg-teal-700 focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-teal-200 dark:focus-visible:ring-teal-900"
+            >
+              ابدأ التقييم الذكي ←
+            </Link>
           </div>
         </section>
       </div>

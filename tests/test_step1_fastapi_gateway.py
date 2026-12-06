@@ -27,6 +27,7 @@ from app.core.config import (
     PHASE,
     RATE_LIMIT_REQUESTS,
     RATE_LIMIT_WINDOW_SECONDS,
+    Settings,
     settings,
 )
 from app.core.rate_limiter import rate_limiter
@@ -82,7 +83,9 @@ def test_centralized_application_configuration() -> None:
     assert settings.API_V1_PREFIX == "/api/v1"
     assert settings.RATE_LIMIT_REQUESTS == 15
     assert settings.RATE_LIMIT_WINDOW_SECONDS == 60
-    assert "*" in settings.CORS_ORIGINS
+    cors_origins = Settings.model_fields["CORS_ORIGINS"].default
+    assert "*" not in cors_origins
+    assert "http://localhost:5173" in cors_origins
 
     # Module-level exports
     assert APP_NAME == "ShefaGuide AI"

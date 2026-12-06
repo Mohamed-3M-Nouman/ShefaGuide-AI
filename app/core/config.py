@@ -6,8 +6,9 @@ import json
 import math
 import os
 from typing import Any
+from urllib.parse import urlsplit
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 _PLACEHOLDER_KEY_PREFIXES: tuple[str, ...] = (
@@ -69,6 +70,11 @@ def _parse_str_list(value: Any) -> list[str]:
 class Settings(BaseSettings):
     """Centralized application settings for ShefaGuide AI."""
 
+    APP_ENV: str = Field(
+        default="development",
+        description="Runtime environment; use 'production' to enforce secure deployment settings.",
+    )
+
     # Application Metadata
     APP_NAME: str = Field(
         default="ShefaGuide AI",
@@ -91,8 +97,8 @@ class Settings(BaseSettings):
 
     # CORS Origins Configuration
     CORS_ORIGINS: list[str] = Field(
-        default=["*"],
-        description="Allowed CORS origins list or wildcard.",
+        default=["http://localhost:3000", "http://localhost:5173"],
+        description="Explicit browser origins allowed to call the API.",
     )
 
     # Sliding-Window Rate Limiting Settings
@@ -129,6 +135,10 @@ class Settings(BaseSettings):
     GEMINI_MODEL: str = Field(
         default="gemini-3.8-flash",
         description="Default Gemini model identifier.",
+    )
+    GEMINI_STT_MODEL: str = Field(
+        default="gemini-3.8-flash",
+        description="Gemini model identifier used for in-memory audio transcription.",
     )
     GEMINI_TTS_MODEL: str = Field(
         default="gemini-3.8-flash-lite-tts",
@@ -248,8 +258,8 @@ class Settings(BaseSettings):
 
     # Voice Adapter (STT / TTS) Settings
     STT_PROVIDER: str = Field(
-        default="groq-whisper",
-        description="Speech-to-Text provider identifier.",
+        default="gemini-groq",
+        description="Speech-to-Text preference: Gemini audio first with Groq Whisper fallback, or groq-whisper.",
     )
     GROQ_API_KEY: str = Field(
         default="",
@@ -354,6 +364,26 @@ class Settings(BaseSettings):
         """Support comma-separated strings or JSON arrays in environment variables."""
         return _parse_str_list(value)
 
+    @model_validator(mode="after")
+    def validate_production_settings(self) -> Settings:
+        """Reject wildcard CORS and weak signing secrets in production."""
+        if self.APP_ENV.strip().lower() not in {"production", "prod"}:
+            return self
+
+        if not self.JWT_SECRET_KEY or len(self.JWT_SECRET_KEY.strip()) < 32:
+            raise ValueError("JWT_SECRET_KEY must contain at least 32 characters in production.")
+        if not self.CORS_ORIGINS or "*" in self.CORS_ORIGINS:
+            raise ValueError("Production CORS_ORIGINS must contain explicit origins, not '*'.")
+
+        for origin in self.CORS_ORIGINS:
+            parsed = urlsplit(origin)
+            if not parsed.scheme or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+                raise ValueError(f"Invalid CORS origin: {origin!r}")
+            is_local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
+            if not is_local and parsed.scheme != "https":
+                raise ValueError("Production CORS origins must use HTTPS except for localhost.")
+        return self
+
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
@@ -452,6 +482,7 @@ RATE_LIMIT_DASHBOARD_REQUESTS = settings.RATE_LIMIT_DASHBOARD_REQUESTS
 RATE_LIMIT_AUTH_REQUESTS = settings.RATE_LIMIT_AUTH_REQUESTS
 GEMINI_API_KEY = settings.GEMINI_API_KEY
 GEMINI_MODEL = settings.GEMINI_MODEL
+GEMINI_STT_MODEL = settings.GEMINI_STT_MODEL
 GEMINI_TTS_MODEL = settings.GEMINI_TTS_MODEL
 SOVEREIGNEG_API_KEY = settings.SOVEREIGNEG_API_KEY
 SOVEREIGNEG_BASE_URL = settings.SOVEREIGNEG_BASE_URL

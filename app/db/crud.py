@@ -18,7 +18,7 @@ import os
 import re
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
@@ -30,13 +30,17 @@ from sqlalchemy.ext.asyncio import (
     async_sessionmaker,
     create_async_engine,
 )
+from sqlalchemy.orm import selectinload
 
 from app.db.models import (
+    AccountWorkspace,
     AuditLog,
     Base,
     ErrorLog,
     EscalationQueue,
     EscalationStatus,
+    GovernorateDailyActivity,
+    HospitalReviewOverride,
     PatientProfile,
     User,
     UserRole,
@@ -260,7 +264,11 @@ async def update_escalation_status(
         escalation_id = uuid.UUID(escalation_id)
     if isinstance(status, str):
         status = EscalationStatus(status.lower())
-    row = await session.get(EscalationQueue, escalation_id)
+    row = await session.get(
+        EscalationQueue,
+        escalation_id,
+        options=[selectinload(EscalationQueue.audit_log)],
+    )
     if row is None:
         raise LookupError(f"Escalation {escalation_id} not found")
 
@@ -323,10 +331,25 @@ async def list_escalations(
     session: AsyncSession,
     status: EscalationStatus | str | None = EscalationStatus.PENDING,
     limit: int = 50,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+    urgency_level: int | None = None,
 ) -> list[EscalationQueue]:
     """Escalations for the internal dashboard, newest first."""
     limit = max(1, min(int(limit), 500))
-    query = select(EscalationQueue).order_by(EscalationQueue.created_at.desc()).limit(limit)
+    query = (
+        select(EscalationQueue)
+        .join(AuditLog, EscalationQueue.audit_log_id == AuditLog.id)
+        .options(selectinload(EscalationQueue.audit_log))
+        .order_by(EscalationQueue.created_at.desc())
+        .limit(limit)
+    )
+    if start_at is not None:
+        query = query.where(EscalationQueue.created_at >= start_at)
+    if end_at is not None:
+        query = query.where(EscalationQueue.created_at <= end_at)
+    if urgency_level is not None:
+        query = query.where(AuditLog.urgency_level == urgency_level)
     if status is not None:
         status_val = (
             status.value if isinstance(status, EscalationStatus) else str(status).strip().lower()
@@ -406,6 +429,8 @@ async def create_user(
     gender: str | None = None,
     chronic_conditions: Sequence[str] = (),
     allergies: Sequence[str] = (),
+    medications: Sequence[str] = (),
+    governorate: str | None = None,
 ) -> User:
     """Create an account plus its patient profile. The caller hashes the password.
 
@@ -424,6 +449,16 @@ async def create_user(
         ),
     )
     session.add(user)
+    await session.flush()
+    session.add(
+        AccountWorkspace(
+            user_id=user.id,
+            medical_profile={
+                "medications": [item.strip() for item in medications if item and item.strip()],
+                "governorate": (governorate or "").strip(),
+            },
+        )
+    )
     await session.flush()
     return user
 
@@ -542,3 +577,187 @@ async def list_error_logs(
     if source:
         query = query.where(ErrorLog.source == source)
     return list((await session.scalars(query.limit(limit))).all())
+
+
+# --------------------------------------------------------------------------- account workspace
+
+
+async def get_account_workspace(
+    session: AsyncSession, user_id: int
+) -> AccountWorkspace | None:
+    return await session.get(AccountWorkspace, user_id)
+
+
+async def save_account_workspace(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    sessions: list[dict[str, Any]],
+    saved_passes: list[dict[str, Any]],
+    active_session_id: str | None,
+    medical_profile: dict[str, Any],
+) -> AccountWorkspace:
+    row = await session.get(AccountWorkspace, user_id)
+    if row is None:
+        row = AccountWorkspace(user_id=user_id)
+        session.add(row)
+    row.sessions = sessions
+    row.saved_passes = saved_passes
+    row.active_session_id = active_session_id
+    row.medical_profile = medical_profile
+    await session.flush()
+    return row
+
+
+# --------------------------------------------------------------------------- hospital moderation
+
+
+async def list_hospital_review_overrides(
+    session: AsyncSession,
+) -> dict[str, HospitalReviewOverride]:
+    rows = (await session.scalars(select(HospitalReviewOverride))).all()
+    return {row.hospital_id: row for row in rows}
+
+
+async def list_disabled_hospital_ids(session: AsyncSession) -> set[str]:
+    rows = await session.scalars(
+        select(HospitalReviewOverride.hospital_id).where(
+            HospitalReviewOverride.is_active.is_(False)
+        )
+    )
+    return set(rows.all())
+
+
+async def set_hospital_review_status(
+    session: AsyncSession,
+    *,
+    hospital_id: str,
+    is_active: bool,
+    review_note: str | None,
+    admin_user_id: int,
+) -> HospitalReviewOverride:
+    row = await session.get(HospitalReviewOverride, hospital_id)
+    if row is None:
+        row = HospitalReviewOverride(
+            hospital_id=hospital_id,
+            is_active=is_active,
+            review_note=review_note,
+            updated_by=admin_user_id,
+        )
+        session.add(row)
+    else:
+        row.is_active = is_active
+        row.review_note = review_note
+        row.updated_by = admin_user_id
+    await session.flush()
+    return row
+
+
+# --------------------------------------------------------------------------- privacy-preserving regional analytics
+
+
+async def increment_governorate_daily_activity(
+    session: AsyncSession,
+    *,
+    governorate: str,
+    activity_day: date | None = None,
+) -> None:
+    normalized = str(governorate or "").strip()
+    if not normalized:
+        return
+    target_day = activity_day or datetime.now(UTC).date()
+    table = GovernorateDailyActivity.__table__
+    values = {"day": target_day, "governorate": normalized, "assessment_count": 1}
+    dialect_name = session.get_bind().dialect.name
+    if dialect_name == "postgresql":
+        from sqlalchemy.dialects.postgresql import insert
+
+        statement = insert(table).values(**values)
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[table.c.day, table.c.governorate],
+                set_={"assessment_count": table.c.assessment_count + 1},
+            )
+        )
+    elif dialect_name == "sqlite":
+        from sqlalchemy.dialects.sqlite import insert
+
+        statement = insert(table).values(**values)
+        await session.execute(
+            statement.on_conflict_do_update(
+                index_elements=[table.c.day, table.c.governorate],
+                set_={"assessment_count": table.c.assessment_count + 1},
+            )
+        )
+    else:
+        row = await session.get(
+            GovernorateDailyActivity, {"day": target_day, "governorate": normalized}
+        )
+        if row is None:
+            session.add(GovernorateDailyActivity(**values))
+        else:
+            row.assessment_count += 1
+        await session.flush()
+
+
+async def list_governorate_activity(
+    session: AsyncSession,
+    *,
+    start_day: date,
+    end_day: date,
+    limit: int = 10,
+) -> list[tuple[str, int]]:
+    statement = (
+        select(
+            GovernorateDailyActivity.governorate,
+            func.sum(GovernorateDailyActivity.assessment_count),
+        )
+        .where(
+            GovernorateDailyActivity.day >= start_day,
+            GovernorateDailyActivity.day <= end_day,
+        )
+        .group_by(GovernorateDailyActivity.governorate)
+        .order_by(func.sum(GovernorateDailyActivity.assessment_count).desc())
+        .limit(max(1, min(int(limit), 27)))
+    )
+    rows = (await session.execute(statement)).all()
+    return [(str(governorate), int(count)) for governorate, count in rows]
+
+
+async def get_triage_dashboard_metrics(
+    session: AsyncSession,
+    *,
+    start_at: datetime | None = None,
+    end_at: datetime | None = None,
+) -> dict[str, Any]:
+    filters = []
+    if start_at is not None:
+        filters.append(AuditLog.created_at >= start_at)
+    if end_at is not None:
+        filters.append(AuditLog.created_at <= end_at)
+    total_stmt = select(func.count(AuditLog.id)).where(*filters)
+    critical_stmt = select(func.count(AuditLog.id)).where(
+        *filters, AuditLog.urgency_level >= 4
+    )
+    total_count = int((await session.scalar(total_stmt)) or 0)
+    critical_count = int((await session.scalar(critical_stmt)) or 0)
+    specialty_stmt = (
+        select(AuditLog.recommended_specialty, func.count(AuditLog.id))
+        .where(*filters, AuditLog.recommended_specialty.is_not(None))
+        .group_by(AuditLog.recommended_specialty)
+        .order_by(func.count(AuditLog.id).desc())
+        .limit(5)
+    )
+    specialties = [
+        {"specialty": str(specialty), "count": int(count)}
+        for specialty, count in (await session.execute(specialty_stmt)).all()
+        if specialty
+    ]
+    return {
+        "total_assessments": total_count,
+        "critical_assessments": critical_count,
+        "critical_percentage": round(critical_count * 100 / total_count, 2)
+        if total_count
+        else 0.0,
+        "top_specialties": specialties,
+    }

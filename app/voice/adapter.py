@@ -441,6 +441,9 @@ class VoiceAdapter:
     def _resolve_gemini_tts_key(self) -> str:
         return _clean_secret(settings.GEMINI_API_KEY) or _clean_secret(os.getenv("GOOGLE_API_KEY"))
 
+    def _resolve_gemini_stt_key(self) -> str:
+        return _clean_secret(settings.GEMINI_API_KEY) or _clean_secret(os.getenv("GOOGLE_API_KEY"))
+
     def _resolve_elevenlabs_tts_key(self) -> str:
         return _clean_secret(os.getenv("ELEVENLABS_API_KEY"))
 
@@ -515,6 +518,74 @@ class VoiceAdapter:
                 return ""
         return ""
 
+    async def _request_gemini_transcription(
+        self,
+        audio_bytes: bytes,
+        filename: str,
+        language: str,
+        api_key: str,
+        timeout_s: float,
+    ) -> str:
+        """Transcribe in-memory audio with Gemini without generating clinical content."""
+        safe_filename = normalize_audio_filename(filename, audio_bytes)
+        ext = safe_filename.rsplit(".", 1)[-1].lower() if "." in safe_filename else "webm"
+        mime_type = _EXT_TO_MIME.get(ext, "application/octet-stream")
+        model = (
+            getattr(settings, "GEMINI_STT_MODEL", "")
+            or getattr(settings, "GEMINI_MODEL", "")
+            or "gemini-3.8-flash"
+        ).strip()
+        url = (
+            "https://generativelanguage.googleapis.com/v1beta/models/"
+            f"{model}:generateContent"
+        )
+        language_instruction = (
+            "Egyptian Arabic (Masri)" if language.lower().startswith("ar") else language
+        )
+        prompt = (
+            f"Transcribe only the words spoken in this audio, in {language_instruction}. "
+            "Preserve the speaker's original wording and dialect. Do not translate, summarize, "
+            "interpret symptoms, add medical advice, or guess inaudible words. "
+            "Return only the transcript; return an empty response if no speech is intelligible."
+        )
+        payload = {
+            "contents": [
+                {
+                    "parts": [
+                        {"text": prompt},
+                        {
+                            "inline_data": {
+                                "mime_type": mime_type,
+                                "data": base64.b64encode(audio_bytes).decode("ascii"),
+                            }
+                        },
+                    ]
+                }
+            ],
+            "generationConfig": {"temperature": 0, "maxOutputTokens": 2048},
+        }
+        client_timeout = httpx.Timeout(timeout_s, connect=min(5.0, timeout_s))
+        async with httpx.AsyncClient(timeout=client_timeout) as client:
+            response = await client.post(
+                url,
+                headers={"x-goog-api-key": api_key},
+                json=payload,
+            )
+        response.raise_for_status()
+        body = response.json()
+        if not isinstance(body, dict):
+            return ""
+        transcript_parts: list[str] = []
+        for candidate in body.get("candidates") or []:
+            content = candidate.get("content") if isinstance(candidate, dict) else None
+            parts = content.get("parts") if isinstance(content, dict) else None
+            for part in parts or []:
+                if isinstance(part, dict) and isinstance(part.get("text"), str):
+                    transcript_parts.append(part["text"].strip())
+            if transcript_parts:
+                break
+        return " ".join(part for part in transcript_parts if part).strip()
+
     async def transcribe_audio(
         self,
         audio_bytes: bytes | None,
@@ -560,56 +631,99 @@ class VoiceAdapter:
                 provider="fallback_text",
             )
 
-        api_key = self._resolve_api_key()
-        if not api_key:
+        provider_preference = str(
+            getattr(settings, "STT_PROVIDER", "gemini-groq") or "gemini-groq"
+        ).strip().lower()
+        use_gemini = provider_preference in {
+            "gemini",
+            "gemini-audio",
+            "gemini-groq",
+        }
+        use_groq = provider_preference not in {"gemini-only"}
+        gemini_key = self._resolve_gemini_stt_key() if use_gemini else ""
+        groq_key = self._resolve_api_key() if use_groq else ""
+        if not gemini_key and not groq_key:
             return _build_fallback(
-                reason_ar="مفتاح خدمة التعرف الصوتي (GROQ_API_KEY) غير مُعد؛ تم التحويل إلى الإدخال النصي.",
+                reason_ar="مفاتيح خدمات التعرف الصوتي غير مُعدة؛ تم التحويل إلى الإدخال النصي.",
                 provider="unconfigured",
             )
 
-        try:
-            transcribed_text = await asyncio.wait_for(
-                self._request_groq_transcription(
-                    audio_bytes=audio_bytes,
-                    filename=filename or "audio.webm",
-                    language=language or "ar",
-                    api_key=api_key,
-                    timeout_s=timeout_s,
-                ),
-                timeout=timeout_s,
-            )
-            elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 3)
-            if transcribed_text:
-                return TranscriptionResult(
-                    success=True,
-                    text=transcribed_text,
-                    provider="groq-whisper",
-                    fallback_to_text=False,
-                    latency_ms=elapsed_ms,
-                    error_reason_ar=None,
+        deadline = time.monotonic() + timeout_s
+        gemini_was_attempted = False
+        if gemini_key:
+            gemini_was_attempted = True
+            gemini_timeout = min(timeout_s, max(0.5, timeout_s * 0.65))
+            try:
+                transcribed_text = await asyncio.wait_for(
+                    self._request_gemini_transcription(
+                        audio_bytes=audio_bytes,
+                        filename=filename or "audio.webm",
+                        language=language or "ar",
+                        api_key=gemini_key,
+                        timeout_s=gemini_timeout,
+                    ),
+                    timeout=gemini_timeout,
                 )
-            return _build_fallback(
-                reason_ar="لم يتم التعرف على كلام واضح في التسجيل الصوتي؛ يرجى كتابة الأعراض نصياً.",
-                provider="groq-whisper",
-            )
-        except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
-            logger.warning("STT transcription timed out (> %.2fs): %s", timeout_s, exc)
-            return _build_fallback(
-                reason_ar=f"انتهت مهلة معالجة الصوت (أكثر من {timeout_s:g} ثانية)؛ يرجى كتابة الأعراض نصياً.",
-                provider="groq-whisper",
-            )
-        except httpx.HTTPError as exc:
-            logger.warning("STT HTTP error from Groq API: %s", exc)
-            return _build_fallback(
-                reason_ar="تعذر الاتصال بخدمة تحويل الصوت إلى نص؛ يرجى كتابة الأعراض نصياً.",
-                provider="groq-whisper",
-            )
-        except Exception as exc:
-            logger.warning("Unexpected STT error: %s", exc)
-            return _build_fallback(
-                reason_ar="حدث خطأ غير متوقع أثناء معالجة التسجيل الصوتي؛ يرجى كتابة الأعراض نصياً.",
-                provider="groq-whisper",
-            )
+                if transcribed_text:
+                    return TranscriptionResult(
+                        success=True,
+                        text=transcribed_text,
+                        provider="gemini-audio",
+                        fallback_to_text=False,
+                        latency_ms=round((time.perf_counter() - start_t) * 1000.0, 3),
+                        error_reason_ar=None,
+                    )
+                logger.warning("Gemini STT returned an empty transcript; trying fallback.")
+            except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+                logger.warning("Gemini STT timed out; trying fallback: %s", exc)
+            except httpx.HTTPError as exc:
+                logger.warning("Gemini STT HTTP error; trying fallback: %s", exc)
+            except (ValueError, TypeError) as exc:
+                logger.warning("Gemini STT response could not be parsed; trying fallback: %s", exc)
+            except Exception:
+                logger.exception("Unexpected Gemini STT error; trying fallback.")
+
+        remaining_s = deadline - time.monotonic()
+        if groq_key and remaining_s > 0.05:
+            try:
+                transcribed_text = await asyncio.wait_for(
+                    self._request_groq_transcription(
+                        audio_bytes=audio_bytes,
+                        filename=filename or "audio.webm",
+                        language=language or "ar",
+                        api_key=groq_key,
+                        timeout_s=remaining_s,
+                    ),
+                    timeout=remaining_s,
+                )
+                if transcribed_text:
+                    return TranscriptionResult(
+                        success=True,
+                        text=transcribed_text,
+                        provider="groq-whisper",
+                        fallback_to_text=False,
+                        latency_ms=round((time.perf_counter() - start_t) * 1000.0, 3),
+                        error_reason_ar=None,
+                    )
+                logger.warning("Groq STT returned an empty transcript.")
+            except (asyncio.TimeoutError, httpx.TimeoutException) as exc:
+                logger.warning("Groq STT timed out: %s", exc)
+            except httpx.HTTPError as exc:
+                logger.warning("Groq STT HTTP error: %s", exc)
+            except (ValueError, TypeError) as exc:
+                logger.warning("Groq STT response could not be parsed: %s", exc)
+            except Exception:
+                logger.exception("Unexpected Groq STT error.")
+
+        fallback_provider = (
+            "gemini-audio+groq-whisper" if gemini_was_attempted else "groq-whisper"
+        )
+        reason = (
+            "تعذر تحويل التسجيل إلى نص بالخدمات المتاحة؛ يرجى مراجعة النص الظاهر أو كتابة الأعراض."
+            if gemini_was_attempted
+            else "لم يتم التعرف على كلام واضح في التسجيل الصوتي؛ يرجى كتابة الأعراض نصياً."
+        )
+        return _build_fallback(reason_ar=reason, provider=fallback_provider)
 
     async def _request_gemini_tts(
         self,

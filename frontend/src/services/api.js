@@ -99,6 +99,24 @@ export function fetchCurrentUser() {
   });
 }
 
+export function fetchAccountWorkspace() {
+  const token = getAuthToken();
+  if (!token) return Promise.reject(new Error("No active session"));
+  return authRequest("/api/v1/auth/workspace", {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export function saveAccountWorkspace(payload, tokenOverride = getAuthToken()) {
+  const token = tokenOverride;
+  if (!token) return Promise.reject(new Error("No active session"));
+  return authRequest("/api/v1/auth/workspace", {
+    method: "PUT",
+    body: JSON.stringify(payload),
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
 function getSupervisorHeaders(extra = {}) {
   const token = getAuthToken();
   return {
@@ -228,6 +246,7 @@ export async function sendVoiceTriage({
   language = "ar",
   fallback_text = null,
   include_synthesis = true,
+  patient_profile = null,
   signal,
 }) {
   const response = await fetch(`${API_BASE_URL}/api/v1/voice/triage`, {
@@ -243,6 +262,7 @@ export async function sendVoiceTriage({
       language,
       fallback_text: fallback_text || null,
       include_synthesis,
+      ...(patient_profile ? { patient_profile } : {}),
     }),
     signal,
   });
@@ -295,11 +315,20 @@ export async function synthesizeVoice({
  * Fetch emergency escalations for the supervisor dashboard.
  * @param {{ status?: string, limit?: number }} params
  */
-export async function fetchEscalations({ status, limit = 50 } = {}) {
+export async function fetchEscalations({
+  status,
+  limit = 50,
+  start_date,
+  end_date,
+  urgency_level,
+} = {}) {
   const base = API_BASE_URL || window.location.origin;
   const url = new URL(`${base}/api/v1/escalations`);
   if (status) url.searchParams.set("status", status);
   if (limit) url.searchParams.set("limit", String(limit));
+  if (start_date) url.searchParams.set("start_date", start_date);
+  if (end_date) url.searchParams.set("end_date", end_date);
+  if (urgency_level) url.searchParams.set("urgency_level", String(urgency_level));
 
   const response = await fetch(url.toString(), {
     headers: getSupervisorHeaders({ Accept: "application/json" }),
@@ -397,6 +426,53 @@ export async function fetchAdminErrors({ limit = 100, source } = {}) {
     throw error;
   }
   return response.json();
+}
+
+async function adminJsonRequest(url, options = {}) {
+  const response = await fetch(url, {
+    ...options,
+    headers: {
+      Accept: "application/json",
+      ...getSupervisorHeaders(options.headers || {}),
+    },
+  });
+  if (!response.ok) {
+    const errorData = await response.json().catch(() => null);
+    const error = new Error(
+      formatErrorDetail(errorData, `تعذر إكمال طلب لوحة الأدمن (${response.status})`)
+    );
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+export async function fetchAdminAnalytics({ start_date, end_date } = {}) {
+  const url = new URL("/api/v1/admin/analytics", API_BASE_URL || window.location.origin);
+  if (start_date) url.searchParams.set("start_date", start_date);
+  if (end_date) url.searchParams.set("end_date", end_date);
+  return adminJsonRequest(url.toString());
+}
+
+export async function fetchAdminHospitals({ query = "", status = "all" } = {}) {
+  const url = new URL("/api/v1/admin/hospitals", API_BASE_URL || window.location.origin);
+  if (query) url.searchParams.set("query", query);
+  if (status) url.searchParams.set("status", status);
+  return adminJsonRequest(url.toString());
+}
+
+export async function updateAdminHospitalStatus(hospitalId, payload) {
+  return adminJsonRequest(
+    new URL(
+      `/api/v1/admin/hospitals/${encodeURIComponent(hospitalId)}`,
+      API_BASE_URL || window.location.origin
+    ).toString(),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }
+  );
 }
 
 /**

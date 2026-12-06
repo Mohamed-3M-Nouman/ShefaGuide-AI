@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+import pytest
+
 import app.core.config as config_module
 from app.core.config import (
     DATABASE_URL,
@@ -29,6 +31,8 @@ def test_step2_infrastructure_files_exist_and_non_empty() -> None:
     """1. Verify Dockerfile, docker-compose.yml, .env.example, and requirements.txt exist and are non-empty."""
     required_files = [
         "Dockerfile",
+        "railway.json",
+        "frontend/vercel.json",
         "docker-compose.yml",
         ".env.example",
         "requirements.txt",
@@ -40,15 +44,27 @@ def test_step2_infrastructure_files_exist_and_non_empty() -> None:
         assert len(content) > 0, f"Infrastructure file {filename} is empty"
 
 
-def test_dockerfile_defines_python313_and_uvicorn_entrypoint() -> None:
-    """Verify Dockerfile uses python:3.13-slim, exposes 8000, and runs uvicorn app.main:app."""
+def test_dockerfile_defines_python313_and_platform_port_entrypoint() -> None:
+    """Verify Dockerfile uses the platform-aware server entrypoint."""
     dockerfile_text = (PROJECT_ROOT / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM python:3.13-slim" in dockerfile_text
     assert "PYTHONDONTWRITEBYTECODE=1" in dockerfile_text
     assert "PYTHONUNBUFFERED=1" in dockerfile_text
     assert "WORKDIR /app" in dockerfile_text
     assert "EXPOSE 8000" in dockerfile_text
-    assert "app.main:app" in dockerfile_text
+    assert "app.run_server" in dockerfile_text
+
+
+def test_deployment_configs_use_expected_platform_entrypoints() -> None:
+    railway_config = (PROJECT_ROOT / "railway.json").read_text(encoding="utf-8")
+    vercel_config = (PROJECT_ROOT / "frontend" / "vercel.json").read_text(encoding="utf-8")
+    server_entrypoint = (PROJECT_ROOT / "app" / "run_server.py").read_text(encoding="utf-8")
+
+    assert '"healthcheckPath": "/health"' in railway_config
+    assert '"startCommand": "python -m app.run_server"' in railway_config
+    assert '"outputDirectory": "dist"' in vercel_config
+    assert '"destination": "/index.html"' in vercel_config
+    assert 'os.environ.get("PORT", "8000")' in server_entrypoint
 
 
 def test_docker_compose_defines_services_ports_and_volumes() -> None:
@@ -83,6 +99,7 @@ def test_env_example_documents_all_required_keys() -> None:
         "APP_NAME=",
         "APP_VERSION=",
         "PHASE=",
+        "APP_ENV=",
         "API_V1_PREFIX=",
         "RATE_LIMIT=",
         "RATE_LIMIT_REQUESTS=",
@@ -133,6 +150,44 @@ def test_config_exposes_step2_settings_and_defaults() -> None:
     )
     assert RATE_LIMIT == "15/minute"
     assert isinstance(GEMINI_API_KEY, str)
+    default_cors_origins = Settings.model_fields["CORS_ORIGINS"].default
+    assert "*" not in default_cors_origins
+    assert "http://localhost:5173" in default_cors_origins
+
+
+def test_production_settings_require_explicit_cors_and_jwt_secret() -> None:
+    """Production config rejects wildcard CORS and weak JWT secrets."""
+    valid_settings = Settings(
+        _env_file=None,
+        APP_ENV="production",
+        JWT_SECRET_KEY="a" * 40,
+        CORS_ORIGINS=["https://shefaguide.vercel.app", "http://localhost:5173"],
+    )
+    assert valid_settings.CORS_ORIGINS[0] == "https://shefaguide.vercel.app"
+
+    with pytest.raises(ValueError, match="JWT_SECRET_KEY"):
+        Settings(
+            _env_file=None,
+            APP_ENV="production",
+            JWT_SECRET_KEY="short",
+            CORS_ORIGINS=["https://shefaguide.vercel.app"],
+        )
+
+    with pytest.raises(ValueError, match="CORS_ORIGINS"):
+        Settings(
+            _env_file=None,
+            APP_ENV="production",
+            JWT_SECRET_KEY="a" * 40,
+            CORS_ORIGINS=["*"],
+        )
+
+    with pytest.raises(ValueError, match="HTTPS"):
+        Settings(
+            _env_file=None,
+            APP_ENV="production",
+            JWT_SECRET_KEY="a" * 40,
+            CORS_ORIGINS=["http://example.com"],
+        )
 
 
 def test_requirements_txt_contains_core_dependencies() -> None:

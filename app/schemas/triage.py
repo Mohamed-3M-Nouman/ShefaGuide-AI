@@ -211,6 +211,7 @@ class EscalationItem(BaseModel):
     session_id: str
     created_at: datetime | str
     symptom_category: str
+    urgency_level: int = 4
     detected_red_flags: list[str] = Field(default_factory=list)
     scrubbed_summary: str | None = None
     status: str
@@ -373,6 +374,10 @@ class VoiceTriageRequest(BaseModel):
     include_synthesis: bool = Field(
         default=True,
         description="Whether to synthesize speech immediately; clients may request it on demand.",
+    )
+    patient_profile: dict[str, Any] | None = Field(
+        default=None,
+        description="Optional patient context; only validated aggregate governorate is retained for metrics.",
     )
 
 

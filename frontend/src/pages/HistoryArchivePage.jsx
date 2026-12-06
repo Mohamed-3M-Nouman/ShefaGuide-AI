@@ -28,13 +28,35 @@ export default function HistoryArchivePage() {
     openDoctorPass,
     loadSamplePasses,
     clearSavedPasses,
+    removeSavedPass,
   } = useApp();
   const [urgencyFilter, setUrgencyFilter] = useState("all");
+  const isAuthenticated = authStatus === "authenticated";
+  const levelCounts = savedPasses.reduce(
+    (counts, item) => {
+      const level = String(item.triageData?.urgency_level);
+      if (Object.hasOwn(counts, level)) counts[level] += 1;
+      return counts;
+    },
+    { 1: 0, 2: 0, 3: 0, 4: 0 }
+  );
 
-  const filteredPasses = savedPasses.filter((item) => {
-    if (urgencyFilter === "all") return true;
-    return String(item.triageData?.urgency_level) === urgencyFilter;
-  });
+  const filteredPasses = savedPasses
+    .filter((item) => {
+      if (urgencyFilter === "all") return true;
+      return String(item.triageData?.urgency_level) === urgencyFilter;
+    })
+    .sort((first, second) => {
+      const urgencyDifference =
+        (Number(second.triageData?.urgency_level) || 1) -
+        (Number(first.triageData?.urgency_level) || 1);
+      if (urgencyDifference !== 0) return urgencyDifference;
+
+      return (
+        (Date.parse(second.createdAt) || 0) -
+        (Date.parse(first.createdAt) || 0)
+      );
+    });
 
   return (
     <main className="min-h-0 flex-1 overflow-y-auto bg-[#F8FAFC] dark:bg-[#0F172A] px-4 py-8 sm:px-6">
@@ -47,19 +69,23 @@ export default function HistoryArchivePage() {
             </h1>
             <p className="mt-1 text-xs sm:text-sm text-slate-600 dark:text-slate-400">
               {authStatus === "authenticated"
-                ? "تُحفظ البطاقات في هذا المتصفح فقط لهذا الحساب، ولا تتم مزامنتها مع الأجهزة الأخرى. تبقى حتى تحذفها أو تمسح بيانات الموقع."
-                : "تُحفظ البطاقات في ذاكرة الصفحة فقط وتختفي عند إغلاق التبويب."}
+                ? "تُحفظ البطاقات في قاعدة بيانات حسابك لتظهر بعد تسجيل الدخول من جهاز آخر."
+                : "تُحفظ البطاقات محلياً في هذا المتصفح فقط، ولا تُرفع إلى الخادم."}
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={loadSamplePasses}
-              className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
-            >
-              ✨ تحميل نماذج استرشادية للمعاينة
-            </button>
+            {!isAuthenticated &&
+              authStatus === "guest" &&
+              savedPasses.length === 0 && (
+              <button
+                type="button"
+                onClick={loadSamplePasses}
+                className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              >
+                ✨ تحميل نماذج استرشادية للمعاينة
+              </button>
+            )}
             {savedPasses.length > 0 && (
               <button
                 type="button"
@@ -76,10 +102,10 @@ export default function HistoryArchivePage() {
         <div className="flex flex-wrap items-center gap-2">
           {[
             { id: "all", label: `الكل (${savedPasses.length})` },
-            { id: "4", label: "طوارئ (4)" },
-            { id: "2", label: "عاجلة (2)" },
-            { id: "3", label: "غير واضحة (3)" },
-            { id: "1", label: "روتينية (1)" },
+            { id: "4", label: `طوارئ (${levelCounts[4]})` },
+            { id: "3", label: `غير واضحة (${levelCounts[3]})` },
+            { id: "2", label: `عاجلة (${levelCounts[2]})` },
+            { id: "1", label: `روتينية (${levelCounts[1]})` },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -115,13 +141,6 @@ export default function HistoryArchivePage() {
               >
                 الانتقال لمساحة الفرز ←
               </Link>
-              <button
-                type="button"
-                onClick={loadSamplePasses}
-                className="rounded-xl border border-slate-300 px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-700 hover:bg-slate-100 dark:border-slate-700 dark:text-slate-200 cursor-pointer"
-              >
-                عرض 4 بطاقات نموذجية
-              </button>
             </div>
           </div>
         ) : (
@@ -159,27 +178,37 @@ export default function HistoryArchivePage() {
                     </p>
                   </div>
 
-                  <div className="mt-4 flex items-center justify-between border-t border-slate-100 pt-3 dark:border-slate-800">
+                  <div className="mt-4 flex items-center justify-between gap-2 border-t border-slate-100 pt-3 dark:border-slate-800">
                     <span className="text-[11px] text-slate-400">
                       {new Date(item.createdAt).toLocaleTimeString("ar-EG", {
                         hour: "2-digit",
                         minute: "2-digit",
                       })}
                     </span>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        openDoctorPass(
-                          item.triageData,
-                          item.patientComplaint,
-                          item.patientVaultSnapshot,
-                          item.chatHistory
-                        )
-                      }
-                      className="rounded-xl bg-[#0D9488] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 transition-colors cursor-pointer"
-                    >
-                      📄 معاينة وطباعة (PDF)
-                    </button>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => removeSavedPass(item.passId)}
+                        aria-label="حذف البطاقة من الأرشيف"
+                        className="rounded-xl border border-rose-200 px-2.5 py-1.5 text-xs font-bold text-rose-700 transition-colors hover:bg-rose-50 dark:border-rose-900 dark:text-rose-300 dark:hover:bg-rose-950/60 cursor-pointer"
+                      >
+                        حذف
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          openDoctorPass(
+                            item.triageData,
+                            item.patientComplaint,
+                            item.patientVaultSnapshot,
+                            item.chatHistory
+                          )
+                        }
+                        className="rounded-xl bg-[#0D9488] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-teal-700 transition-colors cursor-pointer"
+                      >
+                        📄 معاينة وطباعة (PDF)
+                      </button>
+                    </div>
                   </div>
                 </article>
               );

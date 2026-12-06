@@ -357,7 +357,11 @@ def _infer_non_emergency_route(
     )
 
 
-async def process_triage(request: TriageRequest) -> TriageResponse:
+async def process_triage(
+    request: TriageRequest,
+    *,
+    disabled_hospital_ids: set[str] | None = None,
+) -> TriageResponse:
     """Execute clinical triage via the compiled LangGraph state machine (`app.agent.graph`)."""
     import asyncio
 
@@ -380,6 +384,16 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
         is_hospital_lookup_intent,
     )
 
+    def find_available_hospitals(latitude: float, longitude: float, **kwargs: Any) -> Any:
+        if disabled_hospital_ids is None:
+            return find_nearest_hospitals_tool(latitude, longitude, **kwargs)
+        return find_nearest_hospitals_tool(
+            latitude,
+            longitude,
+            disabled_hospital_ids=disabled_hospital_ids,
+            **kwargs,
+        )
+
     coords = extract_coordinates_from_profile(request.patient_profile)
     scrubbed_input = scrub_pii(request.user_input or "")
     explicit_hospital_intent = is_hospital_lookup_intent(scrubbed_input)
@@ -395,7 +409,7 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
             and det_cat == SymptomCategory.UNKNOWN
         ):
             hospitals = (
-                find_nearest_hospitals_tool(
+                find_available_hospitals(
                     coords[0],
                     coords[1],
                     specialty_hint=scrubbed_input,
@@ -431,7 +445,7 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
     # Pass ONLY Zero-PHI public candidate hospital summaries into Gemini Stage 2 context
     transient_candidates = (
         format_hospital_candidates_for_verifier(
-            find_nearest_hospitals_tool(coords[0], coords[1], limit=3)
+        find_available_hospitals(coords[0], coords[1], limit=3)
         )
         if coords is not None
         else []
@@ -461,7 +475,7 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
         or response.escalation_triggered
     )
     if is_emergency:
-        emergency_hospitals = find_nearest_hospitals_tool(
+        emergency_hospitals = find_available_hospitals(
             lat,
             lng,
             urgency_level=int(UrgencyLevel.EMERGENCY_ESCALATION),
@@ -483,7 +497,7 @@ async def process_triage(request: TriageRequest) -> TriageResponse:
         )
 
     if should_attach:
-        ranked_hospitals = find_nearest_hospitals_tool(
+        ranked_hospitals = find_available_hospitals(
             lat,
             lng,
             urgency_level=int(response.urgency_level),

@@ -132,3 +132,44 @@ test("accepts an explicitly tagged hospital building but rejects a clinic", () =
   assert.equal(hospitalBuilding?.name_ar, "Hospital Building");
   assert.equal(conflictingClinic, null);
 });
+
+test("rejects pharmacies and veterinary facilities even when tagged as hospitals", () => {
+  const arabicPharmacy = mapHospital({
+    type: "node",
+    id: 12,
+    lat: 30,
+    lon: 31,
+    tags: {
+      name: "صيدلية الشوا - Elshawwa Pharmacy",
+      amenity: "صيدلية",
+      healthcare: "hospital",
+      "healthcare:speciality": "phrmacy",
+    },
+  });
+  const misspelledPharmacy = mapHospital({
+    type: "node",
+    id: 13,
+    lat: 30,
+    lon: 31,
+    tags: {
+      name: "Pharmancy",
+      amenity: "hospital",
+      healthcare: "hospital",
+    },
+  });
+  const veterinaryHospital = mapHospital({
+    type: "node",
+    id: 14,
+    lat: 30,
+    lon: 31,
+    tags: {
+      name: "German Veterinary Hospital Egypt",
+      amenity: "hospital",
+      healthcare: "hospital",
+    },
+  });
+
+  assert.equal(arabicPharmacy, null);
+  assert.equal(misspelledPharmacy, null);
+  assert.equal(veterinaryHospital, null);
+});

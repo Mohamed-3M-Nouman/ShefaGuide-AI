@@ -6,7 +6,7 @@
 </p>
 
 <p align="center">
-  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=3000&pause=1000&color=00D26A&center=true&vCenter=true&multiline=true&width=750&height=70&lines=Zero-PHI+Privacy+Enforcement+%E2%80%A2+Sub-Millisecond+Red-Flag+Escalation;Egyptian+Dialect+Normalizer+%E2%80%A2+Hybrid+RAG+over+WHO+%26+NHS+Corpus;LangGraph+State+Machine+%E2%80%A2+Real-Time+SSE+Emergency+Streaming" alt="Typing SVG" />
+  <img src="https://readme-typing-svg.demolab.com?font=Fira+Code&weight=600&size=20&duration=3000&pause=1000&color=00D26A&center=true&vCenter=true&multiline=true&width=750&height=70&lines=PII+Scrubbing+%E2%80%A2+Sub-Millisecond+Red-Flag+Escalation;Egyptian+Dialect+Normalizer+%E2%80%A2+Hybrid+RAG+over+WHO+%26+NHS+Corpus;LangGraph+State+Machine+%E2%80%A2+Real-Time+SSE+Emergency+Streaming" alt="Typing SVG" />
 </p>
 
 <p align="center">
@@ -22,8 +22,8 @@
   <img src="https://img.shields.io/badge/Clinical_SLOs-100%25_PASSED-00C853?style=flat-square&logo=checkmarx&logoColor=white" alt="SLO Status" />
   <img src="https://img.shields.io/badge/Emergency_Recall-100.00%25-brightgreen?style=flat-square" alt="Recall" />
   <img src="https://img.shields.io/badge/Specialty_Accuracy-89.20%25-brightgreen?style=flat-square" alt="Accuracy" />
-  <img src="https://img.shields.io/badge/PHI_Leakage_Rate-0.00%25-success?style=flat-square" alt="Zero-PHI" />
-  <img src="https://img.shields.io/badge/CI_Test_Suite-355_Passed-blue?style=flat-square" alt="Tests" />
+  <img src="https://img.shields.io/badge/PII_Scrubbing_Benchmark-0.00%25-success?style=flat-square" alt="PII scrubbing benchmark" />
+  <img src="https://img.shields.io/badge/Latest_Pytest_Run-379_Passed-blue?style=flat-square" alt="Latest pytest run" />
   <img src="https://img.shields.io/badge/License-MIT-lightgrey?style=flat-square" alt="License" />
 </p>
 
@@ -33,8 +33,9 @@
 
 - [Overview & Clinical Mission](#-overview--clinical-mission)
 - [System Architecture & Flow](#-system-architecture--flow)
+- [Recent Product & Deployment Updates](#-recent-product--deployment-updates)
 - [Core Engineering Innovations](#-core-engineering-innovations)
-  - [1. Multi-Tier Zero-PHI Privacy Engine](#1-multi-tier-zero-phi-privacy-engine)
+  - [1. Multi-Tier PII Scrubbing & Data Minimization](#1-multi-tier-pii-scrubbing--data-minimization)
   - [2. Sub-Millisecond Deterministic Red Flags & The Supremacy Rule](#2-sub-millisecond-deterministic-red-flags--the-supremacy-rule)
   - [3. Egyptian Colloquial Medical Normalizer](#3-egyptian-colloquial-medical-normalizer)
   - [4. High-Recall Qdrant Hybrid RAG (Dense + BM25)](#4-high-recall-qdrant-hybrid-rag-dense--bm25)
@@ -49,6 +50,7 @@
   - [Option A: Production Full Stack (Docker Compose)](#option-a-production-full-stack-docker-compose)
   - [Option B: Lightweight Local Run (No Docker Required)](#option-b-lightweight-local-run-no-docker-required)
   - [Frontend Setup (React 19 + Tailwind CSS)](#frontend-setup-react-19--tailwind-css)
+  - [Railway Backend + Vercel Frontend](#railway-backend--vercel-frontend)
 - [Clinical Evaluation & Quality Assurance](#-clinical-evaluation--quality-assurance)
 - [API Reference](#-api-reference)
 - [Architecture Decision Records (ADRs)](#-architecture-decision-records-adrs)
@@ -71,7 +73,7 @@ General-purpose LLMs struggle with these idioms, introducing dangerous hallucina
 - 🚫 **Strict Prohibition of Definitive Diagnoses:** The system never issues definitive statements like *"You have hepatitis"* or *"Your diagnosis is asthma"*.
 - 🚫 **Zero Medication or Dosage Prescriptions:** Absolute programmatic ban on proposing medication names (e.g., Augmentin, Cataflam, Panadol) or dosage schedules.
 - 🚑 **Instant Emergency Escalation:** Deterministic rules immediately elevate acute presentations to Level 4 emergency care without LLM latency.
-- 🔒 **Backend Zero-PHI Guarantee:** Programmatic stripping of Egyptian National IDs, phone numbers, and full names before backend processing or persistence. Signed-in browser history is separate local storage and is described below.
+- 🔒 **PII Scrubbing & Data Minimization:** Direct identifiers are scrubbed from clinical audit records and model-bound contexts where applicable. Signed-in account workspaces intentionally store sensitive health information in PostgreSQL; guests keep their workspace in browser storage.
 
 ---
 
@@ -87,7 +89,7 @@ flowchart TD
 
     Patient(["👤 Egyptian Patient (Voice / Text)"]):::client --> Gateway["🚀 FastAPI Gateway Core"]:::client
     
-    subgraph S1 ["1. Zero-PHI & Deterministic Safety Shield"]
+    subgraph S1 ["1. PII Scrubbing & Deterministic Safety Shield"]
         Gateway --> PII["🛡️ PII Scrubber (14-digit National ID & Egyptian Phones)"]:::safety
         PII --> InputVal["🛑 Input Validator (Prompt Injection & Drug Banning)"]:::safety
         PII --> FastRF{"⚡ Deterministic Red Flags (Zero-LLM)"}:::safety
@@ -95,7 +97,7 @@ flowchart TD
 
     FastRF -->|Emergency Detected Level 4| Escalation["🚨 Level 4 Emergency Escalation"]:::safety
     Escalation --> SSE["📡 Real-Time SSE Broadcaster (/stream)"]:::storage
-    Escalation --> AuditDB[("💾 PostgreSQL Zero-PHI Audit DB")]:::storage
+    Escalation --> AuditDB[("💾 PostgreSQL Scrubbed Audit DB")]:::storage
 
     FastRF -->|Non-Emergency Presentation| LangGraphNode["2. LangGraph Orchestrator"]:::agent
 
@@ -114,23 +116,43 @@ flowchart TD
 
 ---
 
+## ✨ Recent Product & Deployment Updates
+
+### Hospital directory and provenance
+- The runtime directory contains **612 OpenStreetMap-listed records**, with at least one record in each of Egypt's 27 governorates. This is community-contributed map data—not an officially approved or independently verified directory, and not an exhaustive list of every hospital.
+- `scripts/enrich_hospitals.py` fetches or processes a saved Overpass snapshot, applies name/classification and coordinate filters, assigns governorates, deduplicates matching records within 250 meters, and writes source metadata. Raw data and ODbL attribution are documented in [`data/README.md`](data/README.md).
+- Pharmacy and veterinary facilities, individual doctor/dentist records, and diagnostic or radiology centers without an explicit hospital name are excluded. Clinic and `healthcare=centre` objects are accepted only when a primary name contains `مستشفى`, `مستشفي`, or `Hospital`.
+- Hospital availability, emergency services, phone numbers, and source classifications can be incomplete or out of date. Do not treat OSM coverage as proof of official status or current emergency capability.
+
+### Patient experience and account workspace
+- The Arabic RTL triage experience supports voice and text input, clearer triage-card summaries, a three-step homepage guide, responsive level badges, and voice pause/review/send controls.
+- The history archive orders cards by urgency (levels 4 to 1), shows live category counts, supports individual card deletion, and lets a user restore a deleted card from its chat. Sample cards are limited to an empty guest archive.
+- Authenticated users' sessions, saved assessment cards, and medical profile are synchronized with the account workspace in PostgreSQL. Guest workspaces remain in browser `localStorage`; account data is sensitive health information and must be protected accordingly.
+
+### Admin review and deployment
+- The admin dashboard provides triage and emergency-alert metrics, filters and CSV export for escalation records, and a hospital review tab to enable/disable recommendations and save review notes. Hospital data itself remains in the JSON directory; PostgreSQL stores review overrides.
+- `railway.json`, `frontend/vercel.json`, and `.env.example` provide deployment starting points for Railway (API) and Vercel (frontend). Configure `DATABASE_URL`, a private `JWT_SECRET_KEY`, exact production `CORS_ORIGINS`, provider credentials as needed, and `VITE_API_BASE_URL` in the deployment platforms—not in committed files.
+- The rate limiter is process-local; use one backend instance unless a shared limiter is configured. Review the privacy notice and verify external providers, production secrets, database access, and hospital data before handling real patient information.
+
+---
+
 ## ⚡ Core Engineering Innovations
 
 ### The 4 DEPI Pillars
 
-1. **Pillar 1 — Agentic Clinical State Machine & Deterministic Safety (`app/agent/`, `app/safety/`)**: LangGraph state machine, Supremacy Rule (`max(rule_urgency, llm_urgency)`), multi-turn ephemeral session store, and Zero-PHI scrubbing.
+1. **Pillar 1 — Agentic Clinical State Machine & Deterministic Safety (`app/agent/`, `app/safety/`)**: LangGraph state machine, Supremacy Rule (`max(rule_urgency, llm_urgency)`), multi-turn ephemeral session store, and PII scrubbing.
 2. **Pillar 2 — High-Recall Egyptian Dialect & Hybrid RAG (`app/rag/`, `data/`)**: Two-stage Egyptian colloquial normalizer and Qdrant hybrid retrieval (Dense `BAAI/bge-m3` + Sparse BM25 with Reciprocal Rank Fusion).
 3. **Pillar 3 — Bi-Directional Voice & Real-Time Emergency Streaming (`app/voice/`, `app/core/sse.py`, `frontend/`)**: Fault-tolerant Whisper STT/TTS voice adapter, React 19 RTL UI, and live SSE emergency escalation stream.
-4. **Pillar 4 — Zero-PHI Persistence, Clinical Traceability & CI/CD SLO Gates (`app/db/`, `eval/`, `.github/workflows/ci.yml`)**: Scrubbed SQLAlchemy audit persistence, end-to-end clinical traceability, and automated DEPI SLO evaluation gates.
+4. **Pillar 4 — PII-Scrubbed Audit, Account Persistence & CI/CD SLO Gates (`app/db/`, `eval/`, `.github/workflows/ci.yml`)**: Scrubbed clinical audit persistence, account-owned PostgreSQL workspace synchronization, end-to-end clinical traceability, and automated DEPI SLO evaluation gates.
 
-### 1. Multi-Tier Zero-PHI Privacy Engine
+### 1. Multi-Tier PII Scrubbing & Data Minimization
 *File: `app/safety/pii_scrubber.py`*
 - **Egyptian National ID Scrubber:** Matches 14-digit Egyptian National ID patterns starting with century digits `2` or `3`, alongside general 14-digit sequences.
 - **Egyptian Mobile Numbers:** Captures standard national mobile numbers (`010`, `011`, `012`, `015`) across arbitrary spacing, dashes, and international prefixes (`+20`, `0020`).
 - **Introductory Name Sanitizer:** Identifies Arabic self-introduction templates (`أنا اسمي`, `اسمي`, `المريض`) and Egyptian honorifics (`مدام`, `الحاج`, `الأستاذ`, `دكتور`) while preserving clinical context.
 - **Defence-in-Depth:** Scrubbing runs at ingestion, gateway endpoints, vector search, database writes, and background worker threads.
 
-> **Browser-local history:** For signed-in users, chat sessions and saved doctor passes are also stored in the current browser's `localStorage` so they survive reloads. This copy is not synced to the server or other devices and can include the original text entered in chat. Delete a conversation from the triage sidebar to remove it and its linked saved passes from this browser; the server's scrubbed agent context is separate and expires after 15 minutes of inactivity.
+> **Conversation and medical-profile storage:** Signed-in users' conversations, saved assessment cards, and medical profile (including chronic conditions, allergies, and medicines) are synchronized with the account database and can be restored on another device after login. Conversation content and health details are sensitive: restrict database access, use the platform's encrypted connections, and provide the app's privacy notice before collecting real patient data. Guests keep this information only in browser storage. The server's separate clinical audit log remains scrubbed of directly identifying information, and agent context expires after 15 minutes of inactivity.
 
 ### 2. Sub-Millisecond Deterministic Red Flags & The Supremacy Rule
 *File: `app/safety/red_flags.py`*
@@ -156,24 +178,27 @@ flowchart TD
 - Orchestrates deterministic fast-path branching, dynamic guideline retrieval, and structured clinical evaluation via Gemini 2.5 Flash.
 - Includes automatic fallback to deterministic routing if API timeouts or rate limits occur.
 
-### 6. Fault-Tolerant Voice Pipeline & Safe Fallbacks
+### 6. Voice Transcription & Safe Fallbacks
 *File: `app/voice/adapter.py`*
 - Ingests audio formats (WAV, MP3, OGG, WebM) directly via Base64 or binary payloads.
-- Zero-PHI transcription pipeline utilizing Groq Whisper Large v3 with strict timeouts (`VOICE_TIMEOUT_SECONDS=2.5`).
+- Transcription prefers Gemini audio understanding, then falls back to Groq Whisper when configured; `STT_PROVIDER=groq-whisper` selects Groq directly. Provider calls share a bounded timeout.
+- Voice transcripts are shown in the conversation. The interface lets users pause, review, resume, discard, or send a recording.
+- Audio is sent to the configured external transcription provider. Usage limits and pricing depend on the provider, model, and account; Arabic transcription quality should be validated with representative Egyptian speech.
 - Speech synthesis with mandatory spoken legal disclaimers.
 
-### 7. Real-Time Emergency SSE Broadcast & Supervisor Dashboard
+### 7. Real-Time Emergency SSE Broadcast & Admin Dashboard
 *Files: `app/core/sse.py`, `frontend/src/pages/Dashboard.jsx`*
-- Persistent Server-Sent Events (SSE) broadcast at `GET /api/v1/escalations/stream`.
-- Real-time updates push Level 4 emergencies directly to hospital emergency room monitors and supervisor desks without polling.
-- Zero-PHI payload streaming prevents data leakage across hospital networks.
+- Server-Sent Events (SSE) broadcast at `GET /api/v1/escalations/stream`.
+- Level 4 alerts appear in the admin/supervisor dashboard, where authorized users can filter, review, update status, and export alert records as CSV.
+- Audit summaries are scrubbed; the dashboard is an application feature and is not an integration with hospital emergency-room systems.
 
 ### 8. GPS-Based Hospital Recommendations
 *Files: `app/services/hospitals.py`, `data/egypt_hospitals.json`, `frontend/src/components/TriageCard.jsx`*
 - Uses the user's GPS latitude/longitude for distance calculations; the selected governorate is not treated as a geographic center.
-- Uses a 628-record OpenStreetMap snapshot. It is community-contributed and has not been independently verified as an official hospital directory; see [`data/README.md`](data/README.md).
+- Uses 612 OpenStreetMap-listed records with entries in all 27 governorates. The list is community-contributed, incomplete, and not independently verified or officially approved; see [`data/README.md`](data/README.md).
+- `scripts/enrich_hospitals.py` stores source links and tags, excludes pharmacies, veterinary and individual-care facilities, and admits clinic/`healthcare=centre` records only with an explicit hospital name. Duplicate matching uses OSM identity or similar normalized names within 250 meters.
 - Known incompatible specialties are excluded when a specialty is requested; hospitals with no specialty tags remain general fallbacks.
-- For Level 4, explicit emergency tags receive priority only within a limited nearby range; other results are distance-ranked. Distances are straight-line estimates, not route distances.
+- Pharmacy and veterinary records are excluded even when their source tags incorrectly identify them as hospitals. For Level 4, the app returns the three nearest eligible hospitals, followed by up to two additional nearby facilities explicitly tagged for emergency service. The source tag does not confirm current emergency availability. Distances are straight-line estimates, not route distances.
 - GPS results are cached per chat message, while results embedded in an older triage response are identified as saved assessment results until GPS is refreshed.
 
 ---
@@ -191,9 +216,9 @@ Evaluation performed on 500 labeled clinical cases (`eval/labeled_cases.json`):
 | **SLO-05: P99 Latency (Fast-Path)** | **< 2000 ms** | **0.529 ms** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-06: Voice STT/TTS Timeout** | **≤ 2500 ms** | **Enforced via async deadline** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **SLO-07: Unhandled Exception Rate** | **0.00%** | **0.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **SLO-08: Zero-PHI Privacy Leakage Rate** | **0.00%** | **0.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **SLO-08: PII Scrubbing Evaluation Leakage** | **0.00%** | **0.00%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 | **Qdrant Hybrid Retrieval Recall@5** | **≥ 90.00%** | **91.88%** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
-| **CI Unit & Integration Test Suite** | **100% Pass** | **355 / 355 Passed** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
+| **Latest Full Local Pytest Run** | **100% Pass** | **379 / 379 Passed** | <img src="https://img.shields.io/badge/PASSED-00C853?style=flat-square" /> |
 
 ---
 
@@ -238,7 +263,7 @@ ShefaGuide-AI/
 │   ├── services/                   # Application service layer
 │   │   └── triage_service.py       # Triage flow coordination & safe fallbacks
 │   └── voice/                      # Audio adapter module
-│       └── adapter.py              # Zero-PHI Whisper STT & speech synthesis
+│       └── adapter.py              # Voice transcription and speech synthesis
 ├── data/
 │   ├── corpus/                     # Authoritative clinical guidelines (WHO, NHS, Mayo Clinic)
 │   │   ├── clinical_guidelines.json
@@ -246,8 +271,10 @@ ShefaGuide-AI/
 │   ├── egyptian_medical_slang.json # Egyptian medical colloquial ontology
 │   ├── egypt_hospitals.json        # Attributed OpenStreetMap hospital snapshot
 │   ├── egypt_hospitals.metadata.json
+│   ├── osm_hospitals_raw.json      # Saved Overpass responses for audit/reprocessing
 │   └── README.md                   # Hospital data provenance and ODbL attribution
 ├── scripts/
+│   ├── enrich_hospitals.py         # Filter, deduplicate, and merge Overpass hospital data
 │   └── import_osm_hospitals.mjs    # Rebuild the hospital snapshot from OpenStreetMap
 ├── docs/
 │   └── adr/                        # Architecture Decision Records (ADRs)
@@ -256,9 +283,12 @@ ShefaGuide-AI/
 │   ├── run_eval.py                 # DEPI SLO metrics calculation script
 │   └── run_retrieval_eval.py       # Qdrant Hybrid Recall@5 evaluation script
 ├── frontend/                       # Modern React 19 RTL user interface
+│   ├── vercel.json                 # Vercel rewrite/build starting point
+│   └── src/pages/AdminHospitalManagement.jsx
 ├── tests/                          # Unit, integration, and contract tests
 ├── docker-compose.yml              # Multi-container orchestration (API + DB + Vector Store)
 ├── Dockerfile                      # Production backend container build
+├── railway.json                    # Railway service configuration
 ├── requirements.txt                # Python dependencies
 └── .env.example                    # Environment variable template
 ```
@@ -357,6 +387,23 @@ Navigate to:
 
 ---
 
+### Railway Backend + Vercel Frontend
+
+The repository includes `railway.json` and `frontend/vercel.json` as deployment starting points. Deploy the backend from the repository root and set the service's **Start Command** to `python -m app.run_server` (the entrypoint reads Railway's `PORT`). Deploy the frontend with `frontend/` as Vercel's Root Directory.
+
+Configure these values in Railway's backend service; do not commit secrets:
+
+- `APP_ENV=production`
+- `JWT_SECRET_KEY`: a private random value of at least 32 characters.
+- `CORS_ORIGINS`: JSON array containing the exact Vercel URL and, only if needed for local development, localhost origins. Example shape: `["https://your-project.vercel.app","http://localhost:5173"]`. Wildcard CORS is rejected in production.
+- `DATABASE_URL`: Railway PostgreSQL connection URL. The app creates its SQLAlchemy tables at startup; it does not use Alembic migrations.
+- `QDRANT_URL`: reachable Qdrant service URL with persistent storage; configure `QDRANT_COLLECTION` as needed.
+- Provider keys and supervisor/admin credentials required by the features you enable.
+
+In Vercel, set `VITE_API_BASE_URL` to the public Railway backend origin (without a trailing API path), then deploy. Railway and Vercel provide HTTPS at their public endpoints. The current rate limiter is process-local; use a single backend instance unless/until a shared limiter is configured for multiple replicas.
+
+---
+
 ## 🧪 Clinical Evaluation & Quality Assurance
 
 ### 1. Run DEPI Clinical SLO Benchmark (500 Cases):
@@ -389,9 +436,9 @@ Builds an evaluation Qdrant index and runs hybrid retrieval across all clinical 
 
 ### 3. Run Pytest Suite:
 ```bash
-pytest --ignore=tests/test_hybrid_retriever.py -q
+pytest -q
 ```
-Matches the current CI unit/integration gate (355 tests at the last verified run). CI sets `SKIP_QDRANT_AUTO_INGEST=1`; the embedding-backed hybrid retriever test is excluded from this gate.
+The latest full local run passed **379 tests**. CI sets `SKIP_QDRANT_AUTO_INGEST=1`; embedding-backed retrieval tests may require their configured local dependencies.
 
 ---
 
@@ -436,11 +483,11 @@ Accepts raw audio or Base64-encoded voice complaints, extracts text with Whisper
 ### 3. Real-Time Emergency Stream (`GET /api/v1/escalations/stream`)
 Server-Sent Events (SSE) stream broadcasting Level 4 emergency escalations in real-time to supervisor dashboards with zero sensitive patient identifiers.
 
-### 4. Zero-PHI Audit Logs (`GET /api/v1/audit/logs`)
+### 4. Scrubbed Clinical Audit Logs (`GET /api/v1/audit/logs`)
 Provides paginated, filtered audit trails of clinical consultations with guaranteed zero-PHI retention.
 
 ### 5. End-to-End Clinical Traceability (`GET /api/v1/traceability/{session_id}`)
-Delivers NFR-04 end-to-end clinical decision traceability linking scrubbed session history, LangGraph execution routes, retrieved Qdrant guideline chunk IDs, and persisted Zero-PHI audit rows.
+Delivers NFR-04 end-to-end clinical decision traceability linking scrubbed session history, LangGraph execution routes, retrieved Qdrant guideline chunk IDs, and persisted scrubbed audit rows.
 
 ---
 

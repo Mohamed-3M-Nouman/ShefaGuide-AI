@@ -30,6 +30,38 @@ def _normalize_ar(text: str) -> str:
 
 _HOSPITALS_JSON_PATH = Path(__file__).resolve().parents[2] / "data" / "egypt_hospitals.json"
 
+_NON_HOSPITAL_CLASSIFICATION_VALUES = frozenset(
+    {
+        "pharmacy",
+        "pharmacies",
+        "phrmacy",
+        "pharmecy",
+        "pharmancy",
+        "farmacy",
+        "farmecy",
+        "drugstore",
+        "chemist",
+        "صيدليه",
+        "veterinary",
+        "veterinarian",
+        "vet",
+        "veterinary_clinic",
+        "animal_hospital",
+        "animal_shelter",
+        "pet",
+        "pet_clinic",
+        "pet_grooming",
+        "pet_shop",
+        "chemist",
+        "drugstore",
+    }
+)
+_NON_HOSPITAL_NAME_RE = re.compile(
+    r"(?:صيدليه|pharm\w*|phrmacy|farmecy|farmacy|veterinar\w*|"
+    r"\bvet\b|بيطر|animal\s+(?:hospital|clinic|shelter)|pet\s+(?:hospital|clinic|shop))",
+    re.IGNORECASE,
+)
+
 EGYPT_HOSPITALS: tuple[dict[str, Any], ...] = (
     # Cairo
     {
@@ -458,6 +490,7 @@ class NearestHospital(BaseModel):
     distance_km: float = Field(..., ge=0.0)
     maps_url: str
     emergency: bool | None = None
+    emergency_alternative: bool = False
     specialties: list[str] = Field(default_factory=list)
     source_url: str | None = None
 
@@ -537,6 +570,47 @@ def _hospital_specialty_values(hospital: dict[str, Any]) -> list[str]:
     return values
 
 
+def _is_non_hospital_facility(hospital: dict[str, Any]) -> bool:
+    """Reject pharmacies and veterinary facilities, including misclassified OSM records."""
+    source_tags = [hospital.get("source_tags")]
+    source_records = hospital.get("source_records")
+    if isinstance(source_records, list):
+        source_tags.extend(
+            record.get("tags")
+            for record in source_records
+            if isinstance(record, dict)
+        )
+
+    names = [
+        str(hospital.get(key) or "")
+        for key in ("name_ar", "name_en", "type_ar")
+    ]
+    classifications: list[str] = []
+    for tags in source_tags:
+        if not isinstance(tags, dict):
+            continue
+        names.extend(
+            str(value)
+            for key, value in tags.items()
+            if key == "name"
+            or key.startswith("name:")
+            or key in {"alt_name", "official_name", "short_name"}
+        )
+        for key in ("amenity", "healthcare", "healthcare:speciality", "shop"):
+            value = tags.get(key)
+            if isinstance(value, str):
+                classifications.extend(re.split(r"[;,|]", value))
+
+    if any(_NON_HOSPITAL_NAME_RE.search(_normalize_ar(name)) for name in names):
+        return True
+
+    return any(
+        _normalize_ar(value).replace("-", "_").replace(" ", "_")
+        in _NON_HOSPITAL_CLASSIFICATION_VALUES
+        for value in classifications
+    )
+
+
 def _hospital_specialty_categories(hospital: dict[str, Any]) -> set[str]:
     specialty_tags = {
         value.lower().replace("-", "_")
@@ -572,7 +646,12 @@ def _active_specialty_categories(specialty_hint: str | None) -> set[str]:
     }
 
 
-def _build_nearest_hospital(hosp: dict[str, Any], dist_km: float) -> NearestHospital:
+def _build_nearest_hospital(
+    hosp: dict[str, Any],
+    dist_km: float,
+    *,
+    emergency_alternative: bool = False,
+) -> NearestHospital:
     h_lat = float(hosp["lat"])
     h_lng = float(hosp["lng"])
     maps_url = f"https://www.google.com/maps/dir/?api=1&destination={h_lat},{h_lng}"
@@ -588,6 +667,7 @@ def _build_nearest_hospital(hosp: dict[str, Any], dist_km: float) -> NearestHosp
         distance_km=round(dist_km, 1),
         maps_url=maps_url,
         emergency=hosp.get("emergency"),
+        emergency_alternative=emergency_alternative,
         specialties=_hospital_specialty_values(hosp),
         source_url=hosp.get("source_url"),
     )
@@ -600,6 +680,7 @@ def find_nearest_hospitals_tool(
     urgency_level: int | None = None,
     specialty_hint: str | None = None,
     limit: int = 3,
+    disabled_hospital_ids: set[str] | None = None,
 ) -> list[NearestHospital]:
     """Return nearby source-listed hospitals without asserting untagged capabilities.
 
@@ -613,6 +694,10 @@ def find_nearest_hospitals_tool(
 
     raw_ranked: list[tuple[float, dict[str, Any]]] = []
     for hosp in load_egypt_hospitals():
+        if _is_non_hospital_facility(hosp):
+            continue
+        if disabled_hospital_ids and str(hosp.get("id")) in disabled_hospital_ids:
+            continue
         h_coords = _validate_coordinates(hosp.get("lat"), hosp.get("lng"))
         if h_coords is None:
             continue
@@ -639,25 +724,31 @@ def find_nearest_hospitals_tool(
 
     proximity_cap_km = candidates[0][0] + _MAX_PROXIMITY_DELTA_KM
     is_emergency = urgency_level == 4
-
-    def rank_key(
-        item: tuple[float, dict[str, Any], set[str]],
-    ) -> tuple[int, float]:
-        distance, hospital, _categories = item
-        emergency_rank = (
-            0
-            if is_emergency
-            and hospital.get("emergency") is True
-            and distance <= proximity_cap_km
-            else 1
-        )
-        return emergency_rank, distance
-
-    candidates.sort(key=rank_key)
-    return [
+    nearest = candidates[:safe_limit]
+    results = [
         _build_nearest_hospital(hospital, distance)
-        for distance, hospital, _categories in candidates[:safe_limit]
+        for distance, hospital, _categories in nearest
     ]
+    if not is_emergency:
+        return results
+
+    nearest_ids = {hospital.id for hospital in results}
+    emergency_alternatives = [
+        (distance, hospital)
+        for distance, hospital, _categories in candidates
+        if hospital.get("emergency") is True
+        and distance <= proximity_cap_km
+        and str(hospital.get("id")) not in nearest_ids
+    ][: min(2, max(0, 10 - len(results)))]
+    results.extend(
+        _build_nearest_hospital(
+            hospital,
+            distance,
+            emergency_alternative=True,
+        )
+        for distance, hospital in emergency_alternatives
+    )
+    return results
 
 
 def get_nearest_hospitals(
