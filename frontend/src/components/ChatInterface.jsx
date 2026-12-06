@@ -186,9 +186,9 @@ export default function ChatInterface() {
     selectSession(sessionId);
   }
 
-  function beginRenameSession(session) {
-    setSessionTitleDraft(session.title);
-    setRenamingSessionId(session.id);
+  function beginRenameSession(sessionId, sessionTitle) {
+    setSessionTitleDraft(sessionTitle);
+    setRenamingSessionId(sessionId);
     setSessionActionsId(null);
   }
 
@@ -197,9 +197,9 @@ export default function ChatInterface() {
     setSessionTitleDraft("");
   }
 
-  function saveSessionRename(event, session) {
+  function saveSessionRename(event, sessionId) {
     event.preventDefault();
-    const result = renameSession(session.id, sessionTitleDraft);
+    const result = renameSession(sessionId, sessionTitleDraft);
     if (!result.renamed) {
       setNetworkError("اكتب اسماً صالحاً للمحادثة قبل الحفظ.");
       return;
@@ -207,16 +207,16 @@ export default function ChatInterface() {
     cancelRenameSession();
   }
 
-  function handleDeleteSession(session) {
+  function handleDeleteSession(sessionId, sessionTitle) {
     setSessionActionsId(null);
     const lastSessionNotice =
       sessions.length === 1 ? " ستظهر جلسة فارغة جديدة تلقائيًا." : "";
     const confirmed = window.confirm(
-      `هل تريد حذف "${session.title}"؟ سيتم حذف رسائل الجلسة وبطاقات الفرز المرتبطة بها من هذا المتصفح. لا يمكن التراجع عن ذلك.${lastSessionNotice}`
+      `هل تريد حذف "${sessionTitle}"؟ سيتم حذف رسائل الجلسة وبطاقات الفرز المرتبطة بها من هذا المتصفح. لا يمكن التراجع عن ذلك.${lastSessionNotice}`
     );
     if (!confirmed) return;
 
-    const isActiveSession = session.id === activeSessionId;
+    const isActiveSession = sessionId === activeSessionId;
     if (isActiveSession) {
       discardVoiceRecording({ clearInput: true });
       abortControllerRef.current?.abort();
@@ -226,7 +226,7 @@ export default function ChatInterface() {
       setAudioError(null);
     }
 
-    const result = deleteSession(session.id);
+    const result = deleteSession(sessionId);
     if (result.deleted && !result.persisted) {
       setNetworkError("تم تحديث المحادثة محلياً، لكن تعذر حفظ التغيير.");
     }
@@ -893,7 +893,7 @@ export default function ChatInterface() {
               >
                 {isRenaming ? (
                   <form
-                    onSubmit={(event) => saveSessionRename(event, sess)}
+                    onSubmit={(event) => saveSessionRename(event, sess.id)}
                     className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-teal-300 bg-white p-2 dark:border-teal-700 dark:bg-slate-950"
                   >
                     <label className="sr-only" htmlFor={`session-title-${sess.id}`}>
@@ -942,7 +942,7 @@ export default function ChatInterface() {
                       </div>
                     </button>
                     <div
-                      ref={sessionActionsRef}
+                      ref={isMenuOpen ? sessionActionsRef : null}
                       className="relative shrink-0 self-center"
                     >
                       <button
@@ -968,7 +968,7 @@ export default function ChatInterface() {
                           <button
                             type="button"
                             role="menuitem"
-                            onClick={() => beginRenameSession(sess)}
+                            onClick={() => beginRenameSession(sess.id, sess.title)}
                             className="w-full rounded-lg px-3 py-2 text-start text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
                           >
                             إعادة تسمية
@@ -976,7 +976,7 @@ export default function ChatInterface() {
                           <button
                             type="button"
                             role="menuitem"
-                            onClick={() => handleDeleteSession(sess)}
+                            onClick={() => handleDeleteSession(sess.id, sess.title)}
                             className="w-full rounded-lg px-3 py-2 text-start text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
                           >
                             حذف المحادثة
