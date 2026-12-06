@@ -44,6 +44,8 @@ from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
 from app.schemas.admin import (
     AdminAnalyticsResponse,
     AdminHospitalItem,
+    AdminUserItem,
+    AdminUserRoleUpdate,
     HospitalReviewUpdate,
 )
 from app.schemas.triage import (
@@ -1745,6 +1747,95 @@ def create_app() -> FastAPI:
             )
         items.sort(key=lambda item: (item.governorate_ar or "", item.name_ar))
         return {"items": items, "count": len(items)}
+
+    @api_v1_router.get(
+        "/admin/users",
+        summary="List registered users and their roles",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def get_admin_users(
+        _admin: Any = Depends(require_admin),
+    ) -> dict[str, Any]:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            )
+        from app.db.crud import create_session_factory, list_users
+
+        try:
+            async with create_session_factory(engine)() as session:
+                users = await list_users(session)
+        except SQLAlchemyError as exc:
+            logger.warning("Admin user list query failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            ) from exc
+        items = [
+            AdminUserItem(
+                id=user.id,
+                name=user.name,
+                email=user.email,
+                role=user.role,  # type: ignore[arg-type]
+                is_active=user.is_active,
+                created_at=user.created_at,
+            )
+            for user in users
+        ]
+        return {"items": items, "count": len(items)}
+
+    @api_v1_router.patch(
+        "/admin/users/{user_id}/role",
+        response_model=AdminUserItem,
+        summary="Promote or demote a user's role",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def patch_admin_user_role(
+        user_id: int,
+        payload: AdminUserRoleUpdate,
+        admin: Any = Depends(require_admin),
+    ) -> AdminUserItem:
+        if user_id == admin.id and payload.role != "admin":
+            raise StarletteHTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="لا يمكنك إزالة صلاحية المشرف عن حسابك الحالي.",
+            )
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            )
+        from app.db.crud import create_session_factory, get_user_by_id
+
+        try:
+            async with create_session_factory(engine)() as session, session.begin():
+                target_user = await get_user_by_id(session, user_id)
+                if target_user is None:
+                    raise StarletteHTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User not found",
+                    )
+                target_user.role = payload.role
+                await session.flush()
+                return AdminUserItem(
+                    id=target_user.id,
+                    name=target_user.name,
+                    email=target_user.email,
+                    role=target_user.role,  # type: ignore[arg-type]
+                    is_active=target_user.is_active,
+                    created_at=target_user.created_at,
+                )
+        except SQLAlchemyError as exc:
+            logger.warning("Admin user role update failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            ) from exc
 
     @api_v1_router.patch(
         "/admin/hospitals/{hospital_id}",

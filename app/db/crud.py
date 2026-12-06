@@ -418,6 +418,12 @@ async def get_user_by_id(session: AsyncSession, user_id: int) -> User | None:
     return await session.get(User, user_id)
 
 
+async def list_users(session: AsyncSession) -> list[User]:
+    """Return all registered accounts ordered newest-first."""
+    query = select(User).order_by(User.created_at.desc(), User.id.desc())
+    return list((await session.scalars(query)).all())
+
+
 async def create_user(
     session: AsyncSession,
     *,

@@ -1,4 +1,4 @@
-import { NavLink, Link, useNavigate } from "react-router";
+import { NavLink, Link, useLocation, useNavigate } from "react-router";
 import { useApp } from "../context/appContext";
 import BrandLogo from "./BrandLogo";
 
@@ -14,9 +14,12 @@ function getNavLinkClass({ isActive }) {
 
 export default function TopNavbar() {
   const navigate = useNavigate();
+  const location = useLocation();
   const { theme, toggleTheme, savedPasses, authUser, authStatus, logout } = useApp();
   const isAdmin = authUser?.role === "admin";
   const isAuthenticated = authStatus === "authenticated";
+  const isOnDashboard = location.pathname.startsWith("/dashboard");
+  const showAdminView = isAdmin && isOnDashboard;
 
   function handleLogout() {
     logout();
@@ -26,7 +29,7 @@ export default function TopNavbar() {
   return (
     <header className="shrink-0 border-b border-slate-200 bg-white/95 backdrop-blur-sm dark:border-slate-800 dark:bg-slate-900/95 print:hidden">
       <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-1.5 px-3 py-1.5 md:gap-3 md:px-4 md:py-2.5">
-        <Link to={isAdmin ? "/dashboard" : "/"} className="order-1 group flex items-center gap-2 md:gap-2.5">
+        <Link to={showAdminView ? "/dashboard" : "/"} className="order-1 group flex items-center gap-2 md:gap-2.5">
           <BrandLogo className="h-8 w-8 shrink-0 drop-shadow-xs transition-transform group-hover:scale-105 md:h-10 md:w-10" />
           <div className="leading-tight">
             <div className="flex items-center gap-2">
@@ -36,13 +39,13 @@ export default function TopNavbar() {
               </span>
             </div>
             <p className="hidden text-[11px] text-slate-500 dark:text-slate-400 sm:block">
-              {isAdmin ? "لوحة إدارة النظام" : "منصة الفرز الطبي الذكي الآمن"}
+              {showAdminView ? "لوحة إدارة النظام" : "منصة الفرز الطبي الذكي الآمن"}
             </p>
           </div>
         </Link>
 
         <nav aria-label="التنقل الرئيسي" className="order-3 flex w-full items-center gap-1 overflow-x-auto pb-0.5 md:order-2 md:w-auto md:flex-wrap md:overflow-visible md:pb-0">
-          {isAdmin ? (
+          {showAdminView ? (
             <NavLink to="/dashboard" className={getNavLinkClass}>لوحة الإدارة</NavLink>
           ) : (
             <>
@@ -62,6 +65,18 @@ export default function TopNavbar() {
         </nav>
 
         <div className="order-2 flex items-center gap-1.5 md:order-3 md:gap-2">
+          {isAdmin && (
+            <Link
+              to={showAdminView ? "/triage" : "/dashboard"}
+              className={`inline-flex items-center gap-1 rounded-xl border px-2.5 py-1 text-[11px] font-bold transition-colors whitespace-nowrap md:px-3 md:py-1.5 md:text-xs ${
+                showAdminView
+                  ? "border-teal-200 bg-teal-50 text-[#0D9488] hover:bg-teal-100 dark:border-teal-800/70 dark:bg-teal-950/50 dark:text-teal-300 dark:hover:bg-teal-950"
+                  : "border-indigo-200 bg-indigo-50 text-[#4F46E5] hover:bg-indigo-100 dark:border-indigo-800/70 dark:bg-indigo-950/50 dark:text-indigo-300 dark:hover:bg-indigo-950"
+              }`}
+            >
+              {showAdminView ? "وضع المريض" : "لوحة الإدارة"}
+            </Link>
+          )}
           <span className="hidden rounded-full border border-emerald-200 bg-emerald-50 px-2.5 py-1 text-[11px] font-bold text-emerald-800 dark:border-emerald-800/60 dark:bg-emerald-950/50 dark:text-emerald-300 md:inline-flex">
             🔒 {isAuthenticated ? "حساب موثّق" : "وضع الزائر"}
           </span>

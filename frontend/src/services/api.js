@@ -494,6 +494,25 @@ export async function updateAdminHospitalStatus(hospitalId, payload) {
   );
 }
 
+export async function fetchAdminUsers() {
+  const url = new URL("/api/v1/admin/users", API_BASE_URL || window.location.origin);
+  return adminJsonRequest(url.toString());
+}
+
+export async function updateAdminUserRole(userId, role) {
+  return adminJsonRequest(
+    new URL(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/role`,
+      API_BASE_URL || window.location.origin
+    ).toString(),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
+    }
+  );
+}
+
 /**
  * Create an EventSource connection for real-time emergency escalations stream.
  * @param {{ replayRecent?: boolean }} [options]
