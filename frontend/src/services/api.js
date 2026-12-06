@@ -3,9 +3,10 @@
  * Handles Zero-PHI requests, Voice Triage, Speech Synthesis, Escalations, and SSE streams.
  */
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"
-).replace(/\/+$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(
+  /\/+$/,
+  ""
+);
 
 const AUTH_TOKEN_STORAGE_KEY = "shefaguide_access_token";
 
@@ -54,7 +55,7 @@ async function authRequest(path, options = {}) {
       throw timeoutError;
     }
     throw new Error(
-      "تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الـ Backend على المنفذ 8000 وحاول مرة أخرى.",
+      "تعذر الاتصال بالخادم حالياً. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.",
       { cause: err }
     );
   } finally {
