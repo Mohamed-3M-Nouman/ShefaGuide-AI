@@ -24,10 +24,19 @@ from sqlalchemy.pool import NullPool
 from app.api import auth
 from app.core.config import settings
 from app.core.rate_limiter import rate_limiter
-from app.db.crud import create_engine, create_session_factory, list_error_logs, record_error
+from app.db.crud import (
+    AuditLogCreate,
+    create_engine,
+    create_session_factory,
+    increment_governorate_daily_activity,
+    list_error_logs,
+    log_interaction,
+    record_error,
+)
 from app.db.models import Base, User
 from app.main import create_app
 from app.safety.pii_scrubber import contains_pii
+from app.schemas.triage import SymptomCategory, UrgencyLevel
 from app.services import triage_service
 
 TEST_SECRET = "test-jwt-secret-for-pytest-only-0123456789"
@@ -111,6 +120,155 @@ def _admin_token(client: TestClient) -> str:
     response = _login(client, ADMIN_EMAIL, ADMIN_PASSWORD)
     assert response.status_code == 200, response.text
     return response.json()["access_token"]
+
+
+def test_account_workspace_is_restored_only_for_its_authenticated_owner(
+    client: TestClient,
+) -> None:
+    first = _signup(client, **PATIENT).json()
+    second = _signup(
+        client,
+        name="Other Patient",
+        email="other@example.com",
+        password="s3cret-pass",
+    ).json()
+    assert first["user"]["id"] != second["user"]["id"]
+    second_headers = _bearer(second["access_token"])
+    second_workspace_before = client.get(
+        "/api/v1/auth/workspace",
+        headers=second_headers,
+    )
+    assert second_workspace_before.status_code == 200
+    assert second_workspace_before.json()["workspace_initialized"] is False
+    headers = _bearer(first["access_token"])
+    workspace = {
+        "sessions": [
+            {
+                "id": "owned-session-1",
+                "title": "زيارة الطبيب",
+                "messages": [{"role": "user", "content": "أعاني من صداع متكرر"}],
+            }
+        ],
+        "active_session_id": "owned-session-1",
+        "saved_passes": [{"id": "pass-1", "summary": "ملخص صحي"}],
+        "medical_profile": {
+            "age": 28,
+            "gender": "female",
+            "chronic_conditions": ["سكر"],
+            "allergies": ["penicillin"],
+            "medications": ["دواء منتظم"],
+            "governorate": "القاهرة",
+        },
+    }
+
+    saved = client.put("/api/v1/auth/workspace", json=workspace, headers=headers)
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["workspace_initialized"] is True
+    assert saved.json()["medical_profile"]["medications"] == ["دواء منتظم"]
+    assert saved.json()["medical_profile"]["governorate"] == "القاهرة"
+
+    restored = client.get("/api/v1/auth/workspace", headers=headers)
+    assert restored.status_code == 200
+    assert restored.json()["sessions"] == workspace["sessions"]
+    assert restored.json()["saved_passes"] == workspace["saved_passes"]
+
+    other_workspace = client.get(
+        "/api/v1/auth/workspace",
+        headers=second_headers,
+    )
+    assert other_workspace.status_code == 200
+    assert other_workspace.json()["workspace_initialized"] is False
+    assert other_workspace.json()["sessions"] == []
+    assert other_workspace.json()["saved_passes"] == []
+    assert client.get("/api/v1/auth/workspace").status_code == 401
+
+
+def test_admin_analytics_and_hospital_review_require_admin_and_persist(
+    client: TestClient,
+    engine: AsyncEngine,
+) -> None:
+    patient = _signup(client, **PATIENT).json()
+    patient_headers = _bearer(patient["access_token"])
+    assert client.get("/api/v1/admin/analytics", headers=patient_headers).status_code == 403
+
+    today = datetime.now(UTC).date()
+
+    async def seed_analytics() -> None:
+        async with create_session_factory(engine)() as session, session.begin():
+            await log_interaction(
+                session,
+                AuditLogCreate(
+                    session_id="analytics-critical-1",
+                    user_input="حالة طوارئ للاختبار",
+                    symptom_category=SymptomCategory.CARDIOPULMONARY,
+                    urgency_level=UrgencyLevel.EMERGENCY_ESCALATION,
+                    recommended_specialty="طوارئ القلب",
+                    escalation_triggered=True,
+                ),
+            )
+            await increment_governorate_daily_activity(
+                session,
+                governorate="القاهرة",
+                activity_day=today,
+            )
+
+    _run(seed_analytics())
+    admin_headers = _bearer(_admin_token(client))
+    analytics = client.get(
+        "/api/v1/admin/analytics",
+        params={"start_date": today.isoformat(), "end_date": today.isoformat()},
+        headers=admin_headers,
+    )
+    assert analytics.status_code == 200, analytics.text
+    assert analytics.json()["total_assessments"] == 1
+    assert analytics.json()["critical_assessments"] == 1
+    assert analytics.json()["critical_percentage"] == 100
+    assert analytics.json()["active_governorates"] == [{"governorate": "القاهرة", "count": 1}]
+
+    critical_alerts = client.get(
+        "/api/v1/escalations",
+        params={
+            "start_date": today.isoformat(),
+            "end_date": today.isoformat(),
+            "urgency_level": 4,
+        },
+        headers=admin_headers,
+    )
+    assert critical_alerts.status_code == 200, critical_alerts.text
+    assert critical_alerts.json()["count"] == 1
+    assert critical_alerts.json()["items"][0]["urgency_level"] == 4
+    assert client.get(
+        "/api/v1/escalations",
+        params={
+            "start_date": (today + timedelta(days=1)).isoformat(),
+            "end_date": today.isoformat(),
+        },
+        headers=admin_headers,
+    ).status_code == 422
+
+    hospitals = client.get("/api/v1/admin/hospitals", headers=admin_headers)
+    assert hospitals.status_code == 200, hospitals.text
+    first_hospital = hospitals.json()["items"][0]
+    hospital_id = first_hospital["id"]
+    disabled = client.patch(
+        f"/api/v1/admin/hospitals/{hospital_id}",
+        json={"is_active": False, "review_note": "تم تعطيله للاختبار"},
+        headers=admin_headers,
+    )
+    assert disabled.status_code == 200, disabled.text
+    assert disabled.json()["is_active"] is False
+    assert disabled.json()["review_note"] == "تم تعطيله للاختبار"
+    inactive = client.get(
+        "/api/v1/admin/hospitals",
+        params={"status": "inactive", "query": hospital_id},
+        headers=admin_headers,
+    )
+    assert inactive.status_code == 200
+    assert [item["id"] for item in inactive.json()["items"]] == [hospital_id]
+    assert (
+        client.get("/api/v1/admin/hospitals", headers=patient_headers).status_code
+        == 403
+    )
 
 
 # --------------------------------------------------------------------------- #1 + #2 sign up

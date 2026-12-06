@@ -21,15 +21,39 @@ const GOVERNORATES = [
   "القليوبية",
   "المنوفية",
   "الغربية",
+  "البحيرة",
+  "كفر الشيخ",
+  "دمياط",
+  "بورسعيد",
+  "الإسماعيلية",
+  "السويس",
+  "شمال سيناء",
+  "جنوب سيناء",
+  "بني سويف",
+  "الفيوم",
   "أسيوط",
-  "المنيا",
+  "الوادي الجديد",
   "سوهاج",
+  "قنا",
+  "الأقصر",
+  "أسوان",
+  "البحر الأحمر",
+  "مطروح",
+  "المنيا",
   "أخرى",
 ];
 
 export default function ProfileVaultPage() {
   const navigate = useNavigate();
-  const { patientVault, updatePatientVault, clearPatientVault, authUser } = useApp();
+  const {
+    patientVault,
+    updatePatientVault,
+    clearPatientVault,
+    authUser,
+    authStatus,
+    workspaceSyncStatus,
+    workspaceSyncError,
+  } = useApp();
   const isRegisteredPatient = authUser?.role === "patient";
   const [savedNotice, setSavedNotice] = useState(false);
 
@@ -74,14 +98,23 @@ export default function ProfileVaultPage() {
                     الملف الصحي للمريض
                   </h1>
                   <span className="rounded-full bg-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-900 dark:bg-emerald-900 dark:text-emerald-200">
-                    {isRegisteredPatient ? "حساب مريض" : "RAM فقط"}
+                    {isRegisteredPatient ? "حساب مريض" : "على هذا الجهاز"}
                   </span>
                 </div>
                 <p className="mt-1.5 text-xs sm:text-sm leading-6 opacity-90">
                   {isRegisteredPatient
-                    ? "تم تحميل العمر والنوع والحالات المزمنة والحساسية الأساسية من ملف حسابك. التعديلات التي تجريها هنا تُستخدم في جلسة المتصفح الحالية فقط؛ لا يتم إرسال تحديثات الملف إلى الخادم لأن واجهة تحديث الملف الطبي غير متاحة في الـBackend الحالي."
-                    : "هذه البيانات الاختيارية تبقى في ذاكرة التشغيل المؤقتة (RAM) للجلسة الحالية لمساعدتك في عرض سياق مختصر على بطاقة الطبيب، ولا تُحفظ في التخزين الدائم للمتصفح."}
+                    ? workspaceSyncStatus === "syncing"
+                      ? "جارٍ مزامنة الملف الطبي والمحادثات مع قاعدة بيانات الحساب."
+                      : workspaceSyncStatus === "error"
+                        ? workspaceSyncError || "تعذرت مزامنة بيانات الحساب."
+                        : "يُحفظ الملف الطبي والمحادثات في قاعدة بيانات الحساب لتظهر بعد تسجيل الدخول من جهاز آخر."
+                    : "يُحفظ الملف الطبي وسجل الجلسات محلياً في هذا المتصفح فقط، ولا يُرفع إلى الخادم."}
                 </p>
+                {isRegisteredPatient && (
+                  <p className="mt-1 text-[11px] leading-5 opacity-85">
+                    قد تتضمن المحادثات نصوصاً صحية أو تعريفية كتبتها؛ لا تدخل معلومات لا ترغب في حفظها.
+                  </p>
+                )}
               </div>
             </div>
 
@@ -220,9 +253,37 @@ export default function ProfileVaultPage() {
             />
           </div>
 
+          <div>
+            <label
+              htmlFor="vault-medications"
+              className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300"
+            >
+              الأدوية الحالية (اختياري، افصل بينها بفاصلة)
+            </label>
+            <input
+              id="vault-medications"
+              type="text"
+              value={(patientVault.medications || []).join("، ")}
+              onChange={(event) =>
+                updatePatientVault({
+                  medications: event.target.value
+                    .split(/[،,]/)
+                    .map((item) => item.trim())
+                    .filter(Boolean),
+                })
+              }
+              placeholder="مثال: دواء موصوف من الطبيب"
+              autoComplete="off"
+              className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+            />
+          </div>
+
           {savedNotice && (
             <p className="rounded-xl bg-emerald-50 px-4 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
-              ✓ تم تحديث بيانات الجلسة الحالية بنجاح.
+              ✓ تم تحديث الملف.{" "}
+              {authStatus === "authenticated"
+                ? "ستظهر حالة المزامنة في أعلى الصفحة."
+                : "سيُحفظ محلياً على هذا الجهاز."}
             </p>
           )}
 
@@ -238,7 +299,9 @@ export default function ProfileVaultPage() {
               type="submit"
               className="rounded-2xl bg-[#0D9488] px-6 py-3 text-xs sm:text-sm font-extrabold text-white shadow-sm hover:bg-teal-700 transition-colors cursor-pointer"
             >
-              حفظ في الذاكرة المؤقتة والانتقال للفرز ←
+              {authStatus === "authenticated"
+                ? "حفظ الملف الطبي والانتقال للتقييم ←"
+                : "حفظ في الذاكرة المؤقتة والانتقال للفرز ←"}
             </button>
           </div>
         </form>

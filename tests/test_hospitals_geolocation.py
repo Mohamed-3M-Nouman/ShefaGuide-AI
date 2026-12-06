@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import re
 from typing import Any
 
 import pytest
@@ -33,12 +34,18 @@ from app.schemas.triage import (
 )
 from app.services import triage_service
 from app.services.hospitals import (
+    _is_non_hospital_facility,
     extract_coordinates_from_profile,
     find_nearest_hospitals_tool,
     format_hospital_candidates_for_verifier,
     haversine_km,
     is_hospital_lookup_intent,
     load_egypt_hospitals,
+)
+
+_EXPLICIT_HOSPITAL_NAME_RE = re.compile(
+    r"مستشفى|مستشفي|\bhospital\b",
+    re.IGNORECASE,
 )
 
 
@@ -99,7 +106,12 @@ def test_find_nearest_hospitals_tool_specialty_and_proximity_bounds() -> None:
         specialty_hint="طوارئ القلب والأوعية الدموية",
         limit=3,
     )
-    assert len(hospitals_l4) == 3
+    assert 3 <= len(hospitals_l4) <= 5
+    assert not any(h.emergency_alternative for h in hospitals_l4[:3])
+    assert all(h.emergency_alternative for h in hospitals_l4[3:])
+    assert [h.distance_km for h in hospitals_l4[:3]] == sorted(
+        h.distance_km for h in hospitals_l4[:3]
+    )
     # Every recommended hospital must remain within Cairo/Giza proximity (never Aswan/Alexandria)
     assert all(h.distance_km <= 20.0 for h in hospitals_l4)
 
@@ -111,7 +123,10 @@ def test_find_nearest_hospitals_tool_specialty_and_proximity_bounds() -> None:
         specialty_hint="طوارئ القلب",
         limit=3,
     )
-    assert len(alex_hospitals) == 3
+    assert 3 <= len(alex_hospitals) <= 5
+    assert [h.distance_km for h in alex_hospitals[:3]] == sorted(
+        h.distance_km for h in alex_hospitals[:3]
+    )
     assert all(h.distance_km <= 25.0 for h in alex_hospitals)
 
 
@@ -259,6 +274,70 @@ def test_respiratory_hint_does_not_match_psychiatric_hospitals(
     assert [hospital.id for hospital in results] == ["general", "pulmonology"]
 
 
+def test_pharmacies_and_veterinary_facilities_are_never_returned(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {
+            "id": "arabic-pharmacy",
+            "name_ar": "صيدلية الشوا - Elshawwa Pharmacy",
+            "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
+            "lat": 30.0001,
+            "lng": 31.0,
+            "source_records": [
+                {
+                    "tags": {
+                        "amenity": "صيدلية",
+                        "healthcare": "hospital",
+                        "healthcare:speciality": "phrmacy",
+                    }
+                }
+            ],
+        },
+        {
+            "id": "english-pharmacy",
+            "name_ar": "Ibrahim Shaaban Pharmacy",
+            "type_ar": "مستشفى",
+            "lat": 30.0002,
+            "lng": 31.0,
+            "source_tags": {"amenity": "hospital", "name": "Pharmancy"},
+        },
+        {
+            "id": "veterinary-hospital",
+            "name_ar": "مستشفى بيطري",
+            "name_en": "German Veterinary Hospital Egypt",
+            "type_ar": "مستشفى",
+            "lat": 30.0003,
+            "lng": 31.0,
+            "source_tags": {"amenity": "hospital", "healthcare": "hospital"},
+        },
+        {
+            "id": "tagged-veterinary",
+            "name_ar": "مستشفى الرحمة",
+            "type_ar": "مستشفى",
+            "lat": 30.0004,
+            "lng": 31.0,
+            "source_records": [{"tags": {"amenity": "hospital", "healthcare": "veterinary"}}],
+        },
+        {
+            "id": "general-hospital",
+            "name_ar": "مستشفى عام",
+            "type_ar": "مستشفى عام",
+            "lat": 30.001,
+            "lng": 31.0,
+            "source_tags": {"amenity": "hospital"},
+        },
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    results = find_nearest_hospitals_tool(30.0, 31.0)
+
+    assert [hospital.id for hospital in results] == ["general-hospital"]
+
+
 def test_emergency_priority_uses_only_explicit_emergency_metadata(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -292,7 +371,8 @@ def test_emergency_priority_uses_only_explicit_emergency_metadata(
         limit=2,
     )
 
-    assert [hospital.id for hospital in results] == ["tagged-emergency", "university"]
+    assert [hospital.id for hospital in results] == ["university", "tagged-emergency"]
+    assert all(not hospital.emergency_alternative for hospital in results)
 
     routine_results = find_nearest_hospitals_tool(
         30.0,
@@ -301,6 +381,41 @@ def test_emergency_priority_uses_only_explicit_emergency_metadata(
         limit=2,
     )
     assert [hospital.id for hospital in routine_results] == ["university", "tagged-emergency"]
+
+
+def test_level_four_returns_nearest_three_then_two_unique_nearby_emergency_options(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    hospitals = (
+        {"id": "nearest-1", "name_ar": "مستشفى 1", "type_ar": "مستشفى", "lat": 30.0001, "lng": 31.0},
+        {"id": "emergency-1", "name_ar": "مستشفى طوارئ 1", "type_ar": "مستشفى", "lat": 30.0002, "lng": 31.0, "emergency": True},
+        {"id": "nearest-2", "name_ar": "مستشفى 2", "type_ar": "مستشفى", "lat": 30.0003, "lng": 31.0},
+        {"id": "emergency-2", "name_ar": "مستشفى طوارئ 2", "type_ar": "مستشفى", "lat": 30.0004, "lng": 31.0, "emergency": True},
+        {"id": "emergency-3", "name_ar": "مستشفى طوارئ 3", "type_ar": "مستشفى", "lat": 30.0005, "lng": 31.0, "emergency": True},
+        {"id": "far-emergency", "name_ar": "طوارئ بعيدة", "type_ar": "مستشفى", "lat": 30.3, "lng": 31.0, "emergency": True},
+    )
+    monkeypatch.setattr(
+        "app.services.hospitals.load_egypt_hospitals",
+        lambda: hospitals,
+    )
+
+    results = find_nearest_hospitals_tool(30.0, 31.0, urgency_level=4, limit=3)
+
+    assert [hospital.id for hospital in results] == [
+        "nearest-1",
+        "emergency-1",
+        "nearest-2",
+        "emergency-2",
+        "emergency-3",
+    ]
+    assert [hospital.emergency_alternative for hospital in results] == [
+        False,
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert len({hospital.id for hospital in results}) == len(results)
 
 
 def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> None:
@@ -314,6 +429,7 @@ def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> 
         for hospital in hospitals
     )
     assert all(hospital.get("source_records") for hospital in hospitals)
+    assert all(not _is_non_hospital_facility(hospital) for hospital in hospitals)
     assert all(
         extract_coordinates_from_profile(
             {"latitude": hospital.get("lat"), "longitude": hospital.get("lng")}
@@ -321,19 +437,35 @@ def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> 
         is not None
         for hospital in hospitals
     )
-    assert all(
-        source.get("tags", {}).get("healthcare")
-        not in {"clinic", "doctor", "dentist", "pharmacy", "health_post", "physiotherapist"}
-        for hospital in hospitals
-        for source in hospital["source_records"]
-    )
-    assert all(
-        source.get("tags", {}).get("amenity") == "hospital"
-        or source.get("tags", {}).get("healthcare") == "hospital"
-        or source.get("tags", {}).get("building") == "hospital"
-        for hospital in hospitals
-        for source in hospital["source_records"]
-    )
+    for hospital in hospitals:
+        for source in hospital["source_records"]:
+            tags = source.get("tags", {})
+            names = " ".join(
+                str(tags.get(key) or "")
+                for key in ("name", "name:ar", "name:en")
+            )
+            explicit_hospital_name = bool(
+                _EXPLICIT_HOSPITAL_NAME_RE.search(names)
+            )
+            assert tags.get("healthcare") not in {
+                "doctor",
+                "dentist",
+                "pharmacy",
+                "health_post",
+                "physiotherapist",
+            }
+            assert tags.get("amenity") != "doctors"
+            if (
+                tags.get("amenity") == "clinic"
+                or tags.get("healthcare") in {"clinic", "centre"}
+            ):
+                assert explicit_hospital_name
+            assert (
+                tags.get("amenity") == "hospital"
+                or tags.get("healthcare") == "hospital"
+                or tags.get("building") == "hospital"
+                or explicit_hospital_name
+            )
     source_ids = [
         (source.get("type"), source.get("id"))
         for hospital in hospitals
@@ -407,8 +539,11 @@ def test_post_nearest_hospitals_endpoint_validation_and_rate_limit(monkeypatch: 
     )
     assert ok_resp.status_code == 200
     data = ok_resp.json()
-    assert data["count"] == 3
-    assert len(data["hospitals"]) == 3
+    assert data["count"] == len(data["hospitals"])
+    assert 3 <= data["count"] <= 5
+    assert data["hospital_review_status"] == "unavailable"
+    assert not any(hospital["emergency_alternative"] for hospital in data["hospitals"][:3])
+    assert all(hospital["emergency_alternative"] for hospital in data["hospitals"][3:])
     # Raw user coordinates are not echoed in the top-level response
     assert "latitude" not in data
     assert "longitude" not in data
@@ -571,7 +706,7 @@ async def test_standalone_hospital_lookup_with_and_without_coords(
     assert resp_with_gps.urgency_level == UrgencyLevel.ROUTINE_SPECIALIST
     assert resp_with_gps.recommended_specialty == HOSPITAL_LOOKUP_SPECIALTY_AR
     assert resp_with_gps.recommended_specialty != OUT_OF_SCOPE_SPECIALTY_AR
-    assert len(resp_with_gps.nearest_hospitals) == 3
+    assert 3 <= len(resp_with_gps.nearest_hospitals) <= 5
     assert resp_with_gps.disclaimer_ar == DEFAULT_DISCLAIMER_AR
 
     # B) Without coordinates -> returns empty list + polite Arabic GPS prompt, NOT out_of_scope
@@ -635,7 +770,7 @@ async def test_level4_emergency_fast_path_attaches_hospitals_without_gemini(
     assert resp.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION
     assert resp.escalation_triggered is True
     assert "طوارئ" in resp.recommended_specialty
-    assert len(resp.nearest_hospitals) == 3
+    assert 3 <= len(resp.nearest_hospitals) <= 5
     assert resp.nearest_hospitals[0].distance_km <= 5.0
 
 
@@ -695,7 +830,7 @@ async def test_zero_phi_gps_stripped_from_session_store_and_db_models(
     assert triage_resp.status_code == 200
     body = triage_resp.json()
     assert body["urgency_level"] == 4
-    assert len(body["nearest_hospitals"]) == 3
+    assert 3 <= len(body["nearest_hospitals"]) <= 5
 
     # Verify EphemeralSessionStore has NO coordinates
     rec = session_store.get_session("sess-zerophi-gps")
@@ -816,5 +951,5 @@ async def test_end_to_end_langgraph_verifier_hospital_ownership_and_zero_phi(
     )
     resp_true = await triage_service.process_triage(req_true)
     assert len(captured_prompts) == 2
-    assert len(resp_true.nearest_hospitals) == 3
+    assert 3 <= len(resp_true.nearest_hospitals) <= 5
 

@@ -1,10 +1,12 @@
-import { useState, useEffect, useCallback, useMemo } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { AppContext } from "./appContext";
 import {
   clearAuthToken,
+  fetchAccountWorkspace,
   fetchCurrentUser,
   getAuthToken,
   loginUser,
+  saveAccountWorkspace,
   setAuthToken,
   signupPatient,
 } from "../services/api";
@@ -16,6 +18,7 @@ const INITIAL_VAULT = {
   governorate: "",
   chronicConditions: [],
   allergies: "",
+  medications: [],
   latitude: null,
   longitude: null,
 };
@@ -32,20 +35,37 @@ function createEmptySession(index = 1) {
   return {
     id: "sess-" + crypto.randomUUID().slice(0, 10),
     title: `${"جلسة فرز #" + index}`,
+    titleIsCustom: false,
     createdAt: new Date().toISOString(),
     messages: [],
   };
 }
 
-function toPatientVault(user) {
+function toPatientVault(user, workspaceProfile = {}) {
   return {
     ...INITIAL_VAULT,
-    age: user?.age == null ? "" : String(user.age),
-    gender: user?.gender === "male" ? "ذكر" : user?.gender === "female" ? "أنثى" : "",
-    chronicConditions: Array.isArray(user?.chronic_conditions)
-      ? user.chronic_conditions
+    age: (workspaceProfile?.age ?? user?.age) == null
+      ? ""
+      : String(workspaceProfile?.age ?? user?.age),
+    gender: (workspaceProfile?.gender ?? user?.gender) === "male"
+      ? "ذكر"
+      : (workspaceProfile?.gender ?? user?.gender) === "female"
+        ? "أنثى"
+        : "",
+    chronicConditions: Array.isArray(workspaceProfile?.chronic_conditions)
+      ? workspaceProfile.chronic_conditions
+      : Array.isArray(user?.chronic_conditions)
+        ? user.chronic_conditions
       : [],
-    allergies: Array.isArray(user?.allergies) ? user.allergies.join("، ") : "",
+    allergies: Array.isArray(workspaceProfile?.allergies)
+      ? workspaceProfile.allergies.join("، ")
+      : Array.isArray(user?.allergies)
+        ? user.allergies.join("، ")
+        : "",
+    medications: Array.isArray(workspaceProfile?.medications)
+      ? workspaceProfile.medications
+      : [],
+    governorate: workspaceProfile?.governorate || "",
   };
 }
 
@@ -89,7 +109,44 @@ function splitProfileList(value) {
     .filter(Boolean);
 }
 
+function getPatientProfilePayload(patientVault) {
+  const normalizedAge = normalizeArabicDigits(patientVault.age);
+  const ageValue = Number.parseInt(normalizedAge.match(/\d+/)?.[0] || "", 10);
+  const validAge =
+    Number.isInteger(ageValue) && ageValue >= 0 && ageValue <= 130 ? ageValue : null;
+  const gender =
+    patientVault.gender === "ذكر" || patientVault.gender === "male"
+      ? "male"
+      : patientVault.gender === "أنثى" || patientVault.gender === "female"
+        ? "female"
+        : null;
+  const hasCoords =
+    typeof patientVault.latitude === "number" &&
+    typeof patientVault.longitude === "number";
+  const profile = {
+    age: validAge,
+    gender,
+    chronic_conditions: splitProfileList(patientVault.chronicConditions),
+    allergies: splitProfileList(patientVault.allergies),
+    medications: splitProfileList(patientVault.medications),
+    governorate: patientVault.governorate || "",
+    ...(hasCoords
+      ? { latitude: patientVault.latitude, longitude: patientVault.longitude }
+      : {}),
+  };
+  const hasData =
+    profile.age !== null ||
+    profile.gender ||
+    profile.chronic_conditions.length ||
+    profile.allergies.length ||
+    profile.medications.length ||
+    profile.governorate ||
+    hasCoords;
+  return hasData ? profile : null;
+}
+
 const USER_HISTORY_STORAGE_PREFIX = "shefaguide_user_history_v1:";
+const GUEST_WORKSPACE_STORAGE_KEY = "shefaguide_guest_workspace_v1";
 
 function getUserHistoryStorageKey(user) {
   const identifier = user?.id || user?.email;
@@ -113,18 +170,6 @@ function readUserHistoryFromStorage(user) {
   }
 }
 
-function writeUserHistoryToStorage(user, payload) {
-  if (typeof window === "undefined") return false;
-  const key = getUserHistoryStorageKey(user);
-  if (!key) return false;
-  try {
-    window.localStorage.setItem(key, JSON.stringify(payload));
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function removeUserHistoryFromStorage(user) {
   if (typeof window === "undefined") return;
   const key = getUserHistoryStorageKey(user);
@@ -133,6 +178,37 @@ function removeUserHistoryFromStorage(user) {
     window.localStorage.removeItem(key);
   } catch {
     // ignore storage errors
+  }
+}
+
+function readGuestWorkspace() {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(GUEST_WORKSPACE_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    return {
+      sessions: Array.isArray(parsed?.sessions) ? parsed.sessions : null,
+      savedPasses: Array.isArray(parsed?.savedPasses) ? parsed.savedPasses : [],
+      activeSessionId:
+        typeof parsed?.activeSessionId === "string" ? parsed.activeSessionId : null,
+      medicalProfile:
+        parsed?.medicalProfile && typeof parsed.medicalProfile === "object"
+          ? parsed.medicalProfile
+          : {},
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGuestWorkspace(payload) {
+  if (typeof window === "undefined") return false;
+  try {
+    window.localStorage.setItem(GUEST_WORKSPACE_STORAGE_KEY, JSON.stringify(payload));
+    return true;
+  } catch {
+    return false;
   }
 }
 
@@ -145,6 +221,9 @@ export default function AppProvider({ children }) {
   const [activeSessionId, setActiveSessionId] = useState(null);
   const currentSessionId = activeSessionId || sessions[0]?.id;
   const [savedPasses, setSavedPasses] = useState([]);
+  const [workspaceSyncStatus, setWorkspaceSyncStatus] = useState("idle");
+  const [workspaceSyncError, setWorkspaceSyncError] = useState("");
+  const workspaceSaveQueueRef = useRef(Promise.resolve());
   const [modalState, setModalState] = useState({
     isOpen: false,
     triageData: null,
@@ -159,49 +238,171 @@ export default function AppProvider({ children }) {
   }, [theme]);
 
   useEffect(() => {
-    if (authStatus !== "authenticated" || !authUser?.id && !authUser?.email) return;
-    writeUserHistoryToStorage(authUser, {
+    if (authStatus === "guest") {
+      const guestProfile = {
+        ...patientVault,
+        latitude: null,
+        longitude: null,
+      };
+      const saved = writeGuestWorkspace({
+        sessions,
+        activeSessionId: currentSessionId,
+        savedPasses,
+        medicalProfile: guestProfile,
+      });
+      const timerId = window.setTimeout(() => {
+        setWorkspaceSyncStatus(saved ? "saved" : "error");
+        setWorkspaceSyncError(
+          saved ? "" : "تعذر حفظ بيانات الضيف في تخزين هذا المتصفح."
+        );
+      }, 0);
+      return () => window.clearTimeout(timerId);
+    }
+
+    if (authStatus !== "authenticated" || !authUser?.id) return undefined;
+    const payload = {
       sessions,
-      activeSessionId: currentSessionId,
-      savedPasses,
-    });
-  }, [authStatus, authUser, sessions, currentSessionId, savedPasses]);
+      active_session_id: currentSessionId || null,
+      saved_passes: savedPasses,
+      medical_profile: (() => {
+        const profile = getPatientProfilePayload(patientVault) || {};
+        return {
+          age: profile.age ?? null,
+          gender: profile.gender ?? null,
+          chronic_conditions: profile.chronic_conditions ?? [],
+          allergies: profile.allergies ?? [],
+          medications: profile.medications ?? [],
+          governorate: profile.governorate ?? "",
+        };
+      })(),
+    };
+    const accessToken = getAuthToken();
+    const timeoutId = window.setTimeout(() => {
+      workspaceSaveQueueRef.current = workspaceSaveQueueRef.current
+        .catch(() => undefined)
+        .then(async () => {
+          setWorkspaceSyncStatus("syncing");
+          try {
+            await saveAccountWorkspace(payload, accessToken);
+            removeUserHistoryFromStorage(authUser);
+            setWorkspaceSyncStatus("saved");
+            setWorkspaceSyncError("");
+          } catch (error) {
+            setWorkspaceSyncStatus("error");
+            setWorkspaceSyncError(
+              error?.message || "تعذرت مزامنة بيانات الحساب مع قاعدة البيانات."
+            );
+          }
+        });
+    }, 700);
+    return () => window.clearTimeout(timeoutId);
+  }, [
+    authStatus,
+    authUser,
+    sessions,
+    currentSessionId,
+    savedPasses,
+    patientVault,
+  ]);
 
   useEffect(() => {
     let cancelled = false;
     async function restoreSession() {
       if (!getAuthToken()) {
-        if (!cancelled) setAuthStatus("guest");
+        const guestWorkspace = readGuestWorkspace();
+        if (!cancelled) {
+          if (guestWorkspace?.sessions?.length) {
+            setSessions(guestWorkspace.sessions);
+            setActiveSessionId(
+              guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
+            );
+          }
+          setSavedPasses(guestWorkspace?.savedPasses || []);
+          setPatientVault({
+            ...INITIAL_VAULT,
+            ...(guestWorkspace?.medicalProfile || {}),
+          });
+          setAuthStatus("guest");
+        }
         return;
       }
       try {
-        const user = await fetchCurrentUser();
+        const [user, accountWorkspace] = await Promise.all([
+          fetchCurrentUser(),
+          fetchAccountWorkspace(),
+        ]);
         if (cancelled) return;
         const role = readValidatedTokenRole() || "patient";
         const nextAuthUser = toAuthUser(user, role);
         setAuthUser(nextAuthUser);
-        const savedHistory = readUserHistoryFromStorage(nextAuthUser);
-        if (savedHistory?.sessions) {
-          setSessions(savedHistory.sessions);
-          setActiveSessionId(savedHistory.activeSessionId || savedHistory.sessions[0]?.id || null);
+        const remoteSessions = Array.isArray(accountWorkspace?.sessions)
+          ? accountWorkspace.sessions
+          : [];
+        const remotePasses = Array.isArray(accountWorkspace?.saved_passes)
+          ? accountWorkspace.saved_passes
+          : [];
+        const legacyHistory =
+          accountWorkspace?.workspace_initialized ||
+          remoteSessions.length ||
+          remotePasses.length
+            ? null
+            : readUserHistoryFromStorage(nextAuthUser);
+        const restoredSessions =
+          remoteSessions.length > 0
+            ? remoteSessions
+            : legacyHistory?.sessions || null;
+        const restoredPasses =
+          remotePasses.length > 0 || !legacyHistory
+            ? remotePasses
+            : legacyHistory.savedPasses;
+        if (restoredSessions) {
+          setSessions(restoredSessions);
+          setActiveSessionId(
+            accountWorkspace?.active_session_id ||
+              legacyHistory?.activeSessionId ||
+              restoredSessions[0]?.id ||
+              null
+          );
+        } else {
+          const fresh = createEmptySession(1);
+          setSessions([fresh]);
+          setActiveSessionId(fresh.id);
         }
-        if (savedHistory) {
-          setSavedPasses(savedHistory.savedPasses);
-        }
-        const restoredVault = toPatientVault(user);
+        setSavedPasses(restoredPasses);
+        const restoredVault = toPatientVault(user, accountWorkspace?.medical_profile);
         setPatientVault((prev) => ({
           ...restoredVault,
           latitude: prev.latitude ?? null,
           longitude: prev.longitude ?? null,
         }));
+        setWorkspaceSyncStatus("saved");
+        setWorkspaceSyncError("");
         setAuthStatus("authenticated");
       } catch (error) {
         if (cancelled) return;
-        clearAuthToken();
-        setAuthUser(INITIAL_GUEST_AUTH);
-        setPatientVault(INITIAL_VAULT);
-        setAuthStatus("guest");
-        if (error?.status && error.status !== 401) {
+        setWorkspaceSyncStatus("error");
+        setWorkspaceSyncError(
+          error?.message || "تعذر تحميل بيانات الحساب من قاعدة البيانات."
+        );
+        if (error?.status === 401) {
+          clearAuthToken();
+          setAuthUser(INITIAL_GUEST_AUTH);
+          setPatientVault(INITIAL_VAULT);
+          const guestWorkspace = readGuestWorkspace();
+          if (guestWorkspace?.sessions?.length) {
+            setSessions(guestWorkspace.sessions);
+            setActiveSessionId(
+              guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
+            );
+          }
+          setSavedPasses(guestWorkspace?.savedPasses || []);
+          setPatientVault({
+            ...INITIAL_VAULT,
+            ...(guestWorkspace?.medicalProfile || {}),
+          });
+          setAuthStatus("guest");
+        } else {
+          setAuthStatus("unavailable");
           console.warn("Session restoration failed:", error.message);
         }
       }
@@ -216,36 +417,65 @@ export default function AppProvider({ children }) {
     setTheme((prev) => (prev === "dark" ? "light" : "dark"));
   }, []);
 
-  const applyAuthResponse = useCallback((response) => {
+  const applyAuthResponse = useCallback(async (response) => {
     if (!response?.access_token || !response?.user || !response?.role) {
       throw new Error("استجابة المصادقة من الخادم غير مكتملة.");
     }
     setAuthToken(response.access_token);
     const nextAuthUser = toAuthUser(response.user, response.role);
+    let accountWorkspace;
+    try {
+      accountWorkspace = await fetchAccountWorkspace();
+    } catch (error) {
+      clearAuthToken();
+      throw error;
+    }
     setAuthUser(nextAuthUser);
-    const savedHistory = readUserHistoryFromStorage(nextAuthUser);
-    if (savedHistory?.sessions) {
-      setSessions(savedHistory.sessions);
-      setActiveSessionId(savedHistory.activeSessionId || savedHistory.sessions[0]?.id || null);
+    const remoteSessions = Array.isArray(accountWorkspace?.sessions)
+      ? accountWorkspace.sessions
+      : [];
+    const remotePasses = Array.isArray(accountWorkspace?.saved_passes)
+      ? accountWorkspace.saved_passes
+      : [];
+    const legacyHistory =
+      accountWorkspace?.workspace_initialized ||
+      remoteSessions.length ||
+      remotePasses.length
+        ? null
+        : readUserHistoryFromStorage(nextAuthUser);
+    const restoredSessions =
+      remoteSessions.length > 0 ? remoteSessions : legacyHistory?.sessions || null;
+    if (restoredSessions) {
+      setSessions(restoredSessions);
+      setActiveSessionId(
+        accountWorkspace?.active_session_id ||
+          legacyHistory?.activeSessionId ||
+          restoredSessions[0]?.id ||
+          null
+      );
     } else {
       const fresh = createEmptySession(1);
       setSessions([fresh]);
       setActiveSessionId(fresh.id);
     }
-    setSavedPasses(savedHistory?.savedPasses || []);
-    const nextVault = toPatientVault(response.user);
+    setSavedPasses(
+      remotePasses.length || !legacyHistory ? remotePasses : legacyHistory.savedPasses
+    );
+    const nextVault = toPatientVault(response.user, accountWorkspace?.medical_profile);
     setPatientVault((prev) => ({
       ...nextVault,
       latitude: prev.latitude ?? null,
       longitude: prev.longitude ?? null,
     }));
+    setWorkspaceSyncStatus("saved");
+    setWorkspaceSyncError("");
     setAuthStatus("authenticated");
     return response;
   }, []);
 
   const login = useCallback(async ({ email, password, coords = null }) => {
     const response = await loginUser({ email, password });
-    const applied = applyAuthResponse(response);
+    const applied = await applyAuthResponse(response);
     if (coords && typeof coords.latitude === "number" && typeof coords.longitude === "number") {
       setPatientVault((prev) => ({ ...prev, ...coords }));
     }
@@ -257,14 +487,27 @@ export default function AppProvider({ children }) {
   }, [applyAuthResponse]);
 
   const logout = useCallback(() => {
+    const guestWorkspace = readGuestWorkspace();
     clearAuthToken();
     setAuthUser(INITIAL_GUEST_AUTH);
-    setPatientVault(INITIAL_VAULT);
+    setPatientVault({
+      ...INITIAL_VAULT,
+      ...(guestWorkspace?.medicalProfile || {}),
+    });
     setAuthStatus("guest");
-    const freshSession = createEmptySession(1);
-    setSessions([freshSession]);
-    setActiveSessionId(freshSession.id);
-    setSavedPasses([]);
+    if (guestWorkspace?.sessions?.length) {
+      setSessions(guestWorkspace.sessions);
+      setActiveSessionId(
+        guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
+      );
+    } else {
+      const freshSession = createEmptySession(1);
+      setSessions([freshSession]);
+      setActiveSessionId(freshSession.id);
+    }
+    setSavedPasses(guestWorkspace?.savedPasses || []);
+    setWorkspaceSyncStatus("saved");
+    setWorkspaceSyncError("");
     setModalState({
       isOpen: false,
       triageData: null,
@@ -293,37 +536,10 @@ export default function AppProvider({ children }) {
     }
   }, [authStatus, authUser]);
 
-  const patientProfilePayload = useMemo(() => {
-    const normalizedAge = normalizeArabicDigits(patientVault.age);
-    const ageValue = Number.parseInt(normalizedAge.match(/\d+/)?.[0] || "", 10);
-    const validAge =
-      Number.isInteger(ageValue) && ageValue >= 0 && ageValue <= 130 ? ageValue : null;
-    const gender =
-      patientVault.gender === "ذكر" || patientVault.gender === "male"
-        ? "male"
-        : patientVault.gender === "أنثى" || patientVault.gender === "female"
-          ? "female"
-          : null;
-    const hasCoords =
-      typeof patientVault.latitude === "number" &&
-      typeof patientVault.longitude === "number";
-    const profile = {
-      age: validAge,
-      gender,
-      chronic_conditions: splitProfileList(patientVault.chronicConditions),
-      allergies: splitProfileList(patientVault.allergies),
-      ...(hasCoords
-        ? { latitude: patientVault.latitude, longitude: patientVault.longitude }
-        : {}),
-    };
-    const hasData =
-      profile.age !== null ||
-      profile.gender ||
-      profile.chronic_conditions.length ||
-      profile.allergies.length ||
-      hasCoords;
-    return hasData ? profile : null;
-  }, [patientVault]);
+  const patientProfilePayload = useMemo(
+    () => getPatientProfilePayload(patientVault),
+    [patientVault]
+  );
 
   const createNewSession = useCallback(() => {
     const next = createEmptySession(sessions.length + 1);
@@ -354,15 +570,23 @@ export default function AppProvider({ children }) {
     setActiveSessionId(nextActiveSessionId);
     setSavedPasses(nextSavedPasses);
 
-    const persisted =
-      authStatus !== "authenticated" ||
-      writeUserHistoryToStorage(authUser, {
-        sessions: nextSessions,
-        activeSessionId: nextActiveSessionId,
-        savedPasses: nextSavedPasses,
-      });
-    return { deleted: true, persisted };
-  }, [sessions, currentSessionId, savedPasses, authStatus, authUser]);
+    return { deleted: true, persisted: true };
+  }, [sessions, currentSessionId, savedPasses]);
+
+  const renameSession = useCallback((sessionId, rawTitle) => {
+    const title = String(rawTitle || "").trim().slice(0, 60);
+    if (!title) return { renamed: false, persisted: true };
+    const existing = sessions.find((session) => session.id === sessionId);
+    if (!existing) return { renamed: false, persisted: true };
+
+    const nextSessions = sessions.map((session) =>
+      session.id === sessionId
+        ? { ...session, title, titleIsCustom: true }
+        : session
+    );
+    setSessions(nextSessions);
+    return { renamed: true, persisted: true };
+  }, [sessions]);
 
   const selectSession = useCallback((sessionId) => {
     setActiveSessionId(sessionId);
@@ -373,7 +597,7 @@ export default function AppProvider({ children }) {
       prev.map((sess) => {
         if (sess.id !== targetSessionId) return sess;
         const updatedTitle =
-          maybeTitle && sess.messages.length === 0
+          maybeTitle && sess.messages.length === 0 && !sess.titleIsCustom
             ? maybeTitle.slice(0, 38) + (maybeTitle.length > 38 ? "..." : "")
             : sess.title;
         return { ...sess, title: updatedTitle, messages: [...sess.messages, messageObj] };
@@ -381,28 +605,75 @@ export default function AppProvider({ children }) {
     );
   }, []);
 
+  const updateMessageInSession = useCallback(
+    (targetSessionId, messageId, patch, maybeTitle) => {
+      setSessions((prev) =>
+        prev.map((session) => {
+          if (session.id !== targetSessionId) return session;
+          const messageIndex = session.messages.findIndex(
+            (message) => message.id === messageId
+          );
+          if (messageIndex === -1) return session;
+
+          const messages = [...session.messages];
+          messages[messageIndex] = { ...messages[messageIndex], ...patch };
+          const updateTitle =
+            maybeTitle &&
+            messageIndex === 0 &&
+            !session.titleIsCustom;
+          const title = updateTitle
+            ? maybeTitle.slice(0, 38) + (maybeTitle.length > 38 ? "..." : "")
+            : session.title;
+          return { ...session, title, messages };
+        })
+      );
+    },
+    []
+  );
+
   const activeSession = useMemo(
     () => sessions.find((session) => session.id === currentSessionId) || sessions[0],
     [sessions, currentSessionId]
   );
 
-  const recordSavedPass = useCallback(({ triageData, patientComplaint, chatHistory }) => {
+  const recordSavedPass = useCallback(({
+    triageData,
+    patientComplaint,
+    chatHistory,
+    sessionId,
+    dedupeBySessionId = false,
+  }) => {
     if (!triageData) return;
+    const savedSessionId = sessionId || triageData.session_id || currentSessionId;
     const newPass = {
       passId: "pass-" + crypto.randomUUID().slice(0, 8),
-      sessionId: triageData.session_id || currentSessionId,
+      sessionId: savedSessionId,
       createdAt: new Date().toISOString(),
       patientComplaint: patientComplaint || "",
       triageData,
       patientVaultSnapshot: { ...patientVault },
       chatHistory: Array.isArray(chatHistory) ? chatHistory : activeSession?.messages || [],
     };
-    setSavedPasses((prev) => [newPass, ...prev]);
+    setSavedPasses((prev) => {
+      if (
+        dedupeBySessionId &&
+        savedSessionId &&
+        prev.some(
+          (pass) =>
+            (pass.sessionId || pass.triageData?.session_id) === savedSessionId
+        )
+      ) {
+        return prev;
+      }
+      return [newPass, ...prev];
+    });
   }, [activeSession, currentSessionId, patientVault]);
 
   const clearSavedPasses = useCallback(() => setSavedPasses([]), []);
 
   const loadSamplePasses = useCallback(() => {
+    if (authStatus !== "guest") return;
+
     const sampleComplaints = [
       "عندي كحة ناشفة مع حرارة خفيفة من يومين ومفيش ضيق نفس",
       "صداع نصفي من الصبح مع حساسية للضوء والغثيان خف شوية",
@@ -418,10 +689,13 @@ export default function AppProvider({ children }) {
       patientVaultSnapshot: { ...patientVault },
     }));
     setSavedPasses((prev) => {
-      const existingIds = new Set(prev.map((pass) => pass.passId));
-      return [...prev, ...samples.filter((sample) => !existingIds.has(sample.passId))];
+      return prev.length === 0 ? samples : prev;
     });
-  }, [patientVault]);
+  }, [authStatus, patientVault]);
+
+  const removeSavedPass = useCallback((passId) => {
+    setSavedPasses((prev) => prev.filter((pass) => pass.passId !== passId));
+  }, []);
 
   const openDoctorPass = useCallback(
     (triageData, patientComplaint, customVaultSnapshot, customChatHistory) => {
@@ -451,6 +725,8 @@ export default function AppProvider({ children }) {
     toggleTheme,
     authUser,
     authStatus,
+    workspaceSyncStatus,
+    workspaceSyncError,
     login,
     signup,
     logout,
@@ -464,21 +740,25 @@ export default function AppProvider({ children }) {
     activeSessionId: currentSessionId,
     createNewSession,
     deleteSession,
+    renameSession,
     selectSession,
     appendMessageToSession,
+    updateMessageInSession,
     savedPasses,
     recordSavedPass,
     clearSavedPasses,
     loadSamplePasses,
+    removeSavedPass,
     modalState,
     openDoctorPass,
     closeDoctorPass,
     wipeAllMemory,
   }), [
-    theme, toggleTheme, authUser, authStatus, login, signup, logout, continueAsGuest,
+    theme, toggleTheme, authUser, authStatus, workspaceSyncStatus, workspaceSyncError,
+    login, signup, logout, continueAsGuest,
     patientVault, patientProfilePayload, updatePatientVault, clearPatientVault,
-    sessions, activeSession, currentSessionId, createNewSession, deleteSession, selectSession,
-    appendMessageToSession, savedPasses, recordSavedPass, clearSavedPasses, loadSamplePasses,
+    sessions, activeSession, currentSessionId, createNewSession, deleteSession, renameSession, selectSession,
+    appendMessageToSession, updateMessageInSession, savedPasses, recordSavedPass, clearSavedPasses, loadSamplePasses, removeSavedPass,
     modalState, openDoctorPass, closeDoctorPass, wipeAllMemory,
   ]);
 

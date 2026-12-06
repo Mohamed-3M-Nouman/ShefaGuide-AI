@@ -68,6 +68,10 @@ def reset_voice_and_rate_limiter(monkeypatch: pytest.MonkeyPatch) -> Generator[N
     """Ensure rate limiter and voice settings are clean around every test."""
     rate_limiter.reset()
     monkeypatch.setattr(settings, "GROQ_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setattr(settings, "GEMINI_STT_MODEL", "gemini-3.8-flash")
+    monkeypatch.setattr(settings, "STT_PROVIDER", "gemini-groq")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     monkeypatch.setattr(settings, "VOICE_TIMEOUT_SECONDS", 2.5)
     yield
     rate_limiter.reset()
@@ -168,6 +172,85 @@ def test_stt_successful_groq_whisper_transcription(
     assert call_kwargs["headers"] == {"Authorization": "Bearer gsk_test_valid_key"}
     assert call_kwargs["data"] == {"model": "whisper-large-v3", "language": "ar"}
     assert call_kwargs["files"] == {"file": ("patient.webm", b"fake-webm-bytes", "audio/webm")}
+
+
+def test_gemini_stt_request_sends_audio_in_memory_and_returns_transcript(
+    async_runner: asyncio.Runner,
+) -> None:
+    adapter = VoiceAdapter()
+    expected_text = "عندي ألم في صدري"
+    response = MagicMock()
+    response.raise_for_status = MagicMock()
+    response.json.return_value = {
+        "candidates": [
+            {"content": {"parts": [{"text": expected_text}]}}
+        ]
+    }
+    mock_post = AsyncMock(return_value=response)
+
+    with patch("httpx.AsyncClient.post", new=mock_post):
+        transcript = async_runner.run(
+            adapter._request_gemini_transcription(
+                audio_bytes=b"fake-webm-bytes",
+                filename="patient.webm",
+                language="ar-EG",
+                api_key="gemini-test-key",
+                timeout_s=2.0,
+            )
+        )
+
+    assert transcript == expected_text
+    call_args = mock_post.call_args
+    assert call_args.args[0].endswith("/models/gemini-3.8-flash:generateContent")
+    assert call_args.kwargs["headers"] == {"x-goog-api-key": "gemini-test-key"}
+    parts = call_args.kwargs["json"]["contents"][0]["parts"]
+    assert "Egyptian Arabic (Masri)" in parts[0]["text"]
+    assert parts[1]["inline_data"]["mime_type"] == "audio/webm"
+    assert base64.b64decode(parts[1]["inline_data"]["data"]) == b"fake-webm-bytes"
+
+
+def test_gemini_stt_is_primary_when_configured(
+    async_runner: asyncio.Runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "gemini-test-key")
+    adapter = VoiceAdapter(api_key="gsk_test_key")
+    gemini_request = AsyncMock(return_value="تفريغ Gemini")
+    groq_request = AsyncMock(return_value="تفريغ Groq")
+
+    with (
+        patch.object(adapter, "_request_gemini_transcription", new=gemini_request),
+        patch.object(adapter, "_request_groq_transcription", new=groq_request),
+    ):
+        result = async_runner.run(adapter.transcribe_audio(audio_bytes=b"audio-bytes"))
+
+    assert result.success is True
+    assert result.text == "تفريغ Gemini"
+    assert result.provider == "gemini-audio"
+    gemini_request.assert_awaited_once()
+    groq_request.assert_not_awaited()
+
+
+def test_groq_whisper_is_used_when_gemini_stt_fails(
+    async_runner: asyncio.Runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "gemini-test-key")
+    adapter = VoiceAdapter(api_key="gsk_test_key")
+    gemini_request = AsyncMock(side_effect=httpx.HTTPError("Gemini unavailable"))
+    groq_request = AsyncMock(return_value="تفريغ Groq الاحتياطي")
+
+    with (
+        patch.object(adapter, "_request_gemini_transcription", new=gemini_request),
+        patch.object(adapter, "_request_groq_transcription", new=groq_request),
+    ):
+        result = async_runner.run(adapter.transcribe_audio(audio_bytes=b"audio-bytes"))
+
+    assert result.success is True
+    assert result.text == "تفريغ Groq الاحتياطي"
+    assert result.provider == "groq-whisper"
+    gemini_request.assert_awaited_once()
+    groq_request.assert_awaited_once()
 
 
 # ===========================================================================

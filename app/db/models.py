@@ -46,7 +46,7 @@ explicitly before it builds the rows.
 from __future__ import annotations
 
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from enum import Enum
 from typing import Any
 
@@ -54,6 +54,7 @@ from sqlalchemy import (
     JSON,
     Boolean,
     CheckConstraint,
+    Date,
     DateTime,
     Float,
     ForeignKey,
@@ -276,3 +277,53 @@ class ErrorLog(Base):
     message: Mapped[str] = mapped_column(ScrubbedText, nullable=False)
     session_id: Mapped[str | None] = mapped_column(ScrubbedText)
     source: Mapped[str] = mapped_column(ScrubbedText, nullable=False, default="server")
+
+
+class AccountWorkspace(Base):
+    """Authenticated user's cross-device workspace, including user-owned clinical content."""
+
+    __tablename__ = "account_workspaces"
+
+    user_id: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    sessions: Mapped[list[dict[str, Any]]] = mapped_column(PlainJSON, nullable=False, default=list)
+    saved_passes: Mapped[list[dict[str, Any]]] = mapped_column(
+        PlainJSON, nullable=False, default=list
+    )
+    active_session_id: Mapped[str | None] = mapped_column(String(64))
+    medical_profile: Mapped[dict[str, Any]] = mapped_column(
+        PlainJSON, nullable=False, default=dict
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class HospitalReviewOverride(Base):
+    """Admin-controlled availability override for a source hospital record."""
+
+    __tablename__ = "hospital_review_overrides"
+
+    hospital_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    review_note: Mapped[str | None] = mapped_column(String(500))
+    updated_by: Mapped[int] = mapped_column(
+        Integer, ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
+    )
+
+
+class GovernorateDailyActivity(Base):
+    """Daily assessment counts aggregated by governorate, without user/session identifiers."""
+
+    __tablename__ = "governorate_daily_activity"
+    __table_args__ = (
+        CheckConstraint("assessment_count >= 0", name="ck_governorate_activity_nonnegative"),
+    )
+
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    governorate: Mapped[str] = mapped_column(String(80), primary_key=True)
+    assessment_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

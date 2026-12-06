@@ -46,12 +46,20 @@ function AuthRoute() {
 }
 
 function AppRoutes() {
-  const { authStatus } = useApp();
+  const { authStatus, workspaceSyncError } = useApp();
 
   return (
     <div className="flex h-dvh flex-col overflow-hidden bg-[#F8FAFC] text-slate-900 dark:bg-[#0F172A] dark:text-slate-100 print:h-auto print:overflow-visible print:bg-white">
       <MedicalDisclaimer />
       {authStatus !== "loading" && <TopNavbar />}
+      {authStatus === "unavailable" && workspaceSyncError && (
+        <p
+          role="alert"
+          className="shrink-0 border-b border-amber-300 bg-amber-50 px-4 py-2 text-center text-xs font-semibold text-amber-900 dark:border-amber-800 dark:bg-amber-950/60 dark:text-amber-200"
+        >
+          تعذر استعادة بيانات الحساب من الخادم. لم يتم حذف بيانات الحساب؛ أعد تحميل الصفحة بعد عودة الاتصال.
+        </p>
+      )}
       <Routes>
         <Route path="/" element={<LandingRoute />} />
         <Route path="/auth" element={<AuthRoute />} />

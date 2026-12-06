@@ -149,6 +149,8 @@ def test_voice_placeholder_key_rejected_with_safe_fallback(
 ) -> None:
     monkeypatch.setattr(settings, "GROQ_API_KEY", placeholder_key)
     monkeypatch.setattr(settings, "STT_API_KEY", placeholder_key)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
 
     adapter = VoiceAdapter(api_key=placeholder_key)
     mock_post = AsyncMock()
@@ -168,7 +170,12 @@ def test_voice_placeholder_key_rejected_with_safe_fallback(
     assert res.text == "النص البديل"
 
 
-def test_voice_stt_timeout_safe_fallback(async_runner: asyncio.Runner) -> None:
+def test_voice_stt_timeout_safe_fallback(
+    async_runner: asyncio.Runner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "")
+    monkeypatch.setenv("GOOGLE_API_KEY", "")
     adapter = VoiceAdapter(api_key="gsk_valid_timeout_test", timeout_seconds=0.05)
 
     async def _slow_post(*args: Any, **kwargs: Any) -> Any:

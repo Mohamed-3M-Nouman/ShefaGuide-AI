@@ -34,6 +34,7 @@ Configuration (`app.core.config.Settings`, so values load from `.env` under uvic
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -44,11 +45,12 @@ import bcrypt
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.core.config import settings
+from app.core.regions import EGYPT_GOVERNORATES
 from app.db import crud as db_crud
 from app.db.crud import (
     create_session_factory,
@@ -57,7 +59,7 @@ from app.db.crud import (
     get_user_by_email,
     get_user_by_id,
 )
-from app.db.models import User, UserRole
+from app.db.models import PatientProfile, User, UserRole
 
 logger = logging.getLogger("shefaguide.auth")
 
@@ -205,6 +207,8 @@ class PatientProfileIn(BaseModel):
     gender: Literal["male", "female"] | None = None
     chronic_conditions: list[str] = Field(default_factory=list, max_length=50)
     allergies: list[str] = Field(default_factory=list, max_length=50)
+    medications: list[str] = Field(default_factory=list, max_length=50)
+    governorate: str = Field(default="", max_length=80)
 
     @field_validator("chronic_conditions", "allergies")
     @classmethod
@@ -213,6 +217,54 @@ class PatientProfileIn(BaseModel):
         if any(len(item) > 120 for item in cleaned):
             raise ValueError("each item must be at most 120 characters")
         return cleaned
+
+    @field_validator("medications")
+    @classmethod
+    def _clean_medications(cls, items: list[str]) -> list[str]:
+        cleaned = [item.strip() for item in items if item and item.strip()]
+        if any(len(item) > 120 for item in cleaned):
+            raise ValueError("each item must be at most 120 characters")
+        return cleaned
+
+    @field_validator("governorate")
+    @classmethod
+    def _clean_governorate(cls, value: str) -> str:
+        cleaned = value.strip()
+        if cleaned and cleaned not in EGYPT_GOVERNORATES:
+            raise ValueError("governorate must be an Egyptian governorate from the supported list")
+        return cleaned
+
+
+class AccountWorkspacePayload(BaseModel):
+    """Bounded account-owned clinical workspace sync request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    sessions: list[dict[str, Any]] = Field(default_factory=list, max_length=200)
+    saved_passes: list[dict[str, Any]] = Field(default_factory=list, max_length=500)
+    active_session_id: str | None = Field(default=None, max_length=64)
+    medical_profile: PatientProfileIn = Field(default_factory=PatientProfileIn)
+
+    @model_validator(mode="after")
+    def _validate_workspace_size(self) -> AccountWorkspacePayload:
+        encoded = json.dumps(self.model_dump(mode="json"), ensure_ascii=False).encode("utf-8")
+        if len(encoded) > 5 * 1024 * 1024:
+            raise ValueError("account workspace must be no larger than 5 MB")
+        for item in self.sessions:
+            if not isinstance(item.get("id"), str) or not item["id"].strip():
+                raise ValueError("every session must have a non-empty id")
+            messages = item.get("messages", [])
+            if not isinstance(messages, list) or len(messages) > 1000:
+                raise ValueError("each session must contain at most 1000 messages")
+        return self
+
+
+class AccountWorkspaceOut(BaseModel):
+    workspace_initialized: bool = False
+    sessions: list[dict[str, Any]] = Field(default_factory=list)
+    saved_passes: list[dict[str, Any]] = Field(default_factory=list)
+    active_session_id: str | None = None
+    medical_profile: PatientProfileIn = Field(default_factory=PatientProfileIn)
 
 
 class SignupRequest(PatientProfileIn):
@@ -420,6 +472,8 @@ async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engin
                 gender=body.gender,
                 chronic_conditions=body.chronic_conditions,
                 allergies=body.allergies,
+                medications=body.medications,
+                governorate=body.governorate,
             )
     except IntegrityError as exc:  # concurrent sign-up with the same email
         raise HTTPException(
@@ -448,6 +502,93 @@ async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)
 @router.get("/me", response_model=UserOut, summary="The logged-in account and medical profile")
 async def me(user: User = Depends(get_current_user)) -> UserOut:
     return UserOut.from_user(user)
+
+
+@router.get(
+    "/workspace",
+    response_model=AccountWorkspaceOut,
+    summary="Load the authenticated user's chats, archive and medical profile",
+)
+async def account_workspace(
+    user: User = Depends(get_current_user),
+    engine: AsyncEngine = Depends(get_db_engine),
+) -> AccountWorkspaceOut:
+    try:
+        async with create_session_factory(engine)() as session:
+            row = await db_crud.get_account_workspace(session, user.id)
+            profile = user.profile
+            extras = row.medical_profile if row is not None else {}
+            return AccountWorkspaceOut(
+                workspace_initialized=bool(
+                    row and (row.active_session_id or row.sessions or row.saved_passes)
+                ),
+                sessions=list(row.sessions or []) if row else [],
+                saved_passes=list(row.saved_passes or []) if row else [],
+                active_session_id=row.active_session_id if row else None,
+                medical_profile=PatientProfileIn(
+                    age=profile.age if profile else None,
+                    gender=profile.gender if profile else None,
+                    chronic_conditions=list(profile.chronic_conditions or []) if profile else [],
+                    allergies=list(profile.allergies or []) if profile else [],
+                    medications=extras.get("medications", []) if isinstance(extras, dict) else [],
+                    governorate=extras.get("governorate", "") if isinstance(extras, dict) else "",
+                ),
+            )
+    except SQLAlchemyError as exc:
+        raise _db_unavailable(exc) from exc
+
+
+@router.put(
+    "/workspace",
+    response_model=AccountWorkspaceOut,
+    summary="Save the authenticated user's chats, archive and medical profile",
+)
+async def save_account_workspace(
+    body: AccountWorkspacePayload,
+    user: User = Depends(get_current_user),
+    engine: AsyncEngine = Depends(get_db_engine),
+) -> AccountWorkspaceOut:
+    profile_payload = body.medical_profile
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            db_user = await get_user_by_id(session, user.id)
+            if db_user is None or not db_user.is_active:
+                raise _unauthorized("Invalid or expired token")
+            if db_user.profile is None:
+                db_user.profile = PatientProfile(
+                    age=profile_payload.age,
+                    gender=profile_payload.gender,
+                    chronic_conditions=profile_payload.chronic_conditions,
+                    allergies=profile_payload.allergies,
+                )
+            else:
+                db_user.profile.age = profile_payload.age
+                db_user.profile.gender = profile_payload.gender
+                db_user.profile.chronic_conditions = profile_payload.chronic_conditions
+                db_user.profile.allergies = profile_payload.allergies
+            row = await db_crud.save_account_workspace(
+                session,
+                user_id=user.id,
+                sessions=body.sessions,
+                saved_passes=body.saved_passes,
+                active_session_id=body.active_session_id,
+                medical_profile={
+                    "medications": profile_payload.medications,
+                    "governorate": profile_payload.governorate,
+                },
+            )
+            await session.flush()
+            return AccountWorkspaceOut(
+                workspace_initialized=bool(
+                    row.active_session_id or row.sessions or row.saved_passes
+                ),
+                sessions=list(row.sessions or []),
+                saved_passes=list(row.saved_passes or []),
+                active_session_id=row.active_session_id,
+                medical_profile=profile_payload,
+            )
+    except SQLAlchemyError as exc:
+        raise _db_unavailable(exc) from exc
 
 
 # --------------------------------------------------------------------------- admin bootstrap

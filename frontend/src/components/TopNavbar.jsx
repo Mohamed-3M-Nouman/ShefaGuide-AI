@@ -47,7 +47,7 @@ export default function TopNavbar() {
           ) : (
             <>
               <NavLink to="/" end className={getNavLinkClass}>الرئيسية</NavLink>
-              <NavLink to="/triage" className={getNavLinkClass}>مساحة الفرز</NavLink>
+              <NavLink to="/triage" className={getNavLinkClass}>التقييم الذكي</NavLink>
               <NavLink to="/profile" className={getNavLinkClass}>الملف الطبي</NavLink>
               <NavLink to="/history" className={getNavLinkClass}>
                 <span>أرشيف البطاقات</span>

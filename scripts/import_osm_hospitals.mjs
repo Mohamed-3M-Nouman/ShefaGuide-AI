@@ -3,8 +3,8 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const hospitalsPath = path.join(root, "data", "egypt_hospitals.json");
-const metadataPath = path.join(root, "data", "egypt_hospitals.metadata.json");
+const hospitalsPath = path.join(root, "data", "osm_hospitals_snapshot.json");
+const metadataPath = path.join(root, "data", "osm_hospitals_snapshot.metadata.json");
 const query = [
   "[out:json][timeout:120];",
   'area["ISO3166-1"="EG"][admin_level=2]->.eg;',
@@ -15,12 +15,32 @@ const query = [
   ");",
   "out center tags;",
 ].join("");
-const endpoint = "https://overpass-api.de/api/interpreter";
+const endpoints = [
+  "https://overpass-api.de/api/interpreter",
+  "https://overpass.kumi.systems/api/interpreter",
+];
 const nonHospitalHealthcare = new Set([
   "clinic",
   "doctor",
   "dentist",
   "pharmacy",
+  "phrmacy",
+  "pharmecy",
+  "pharmancy",
+  "farmacy",
+  "farmecy",
+  "drugstore",
+  "chemist",
+  "صيدلية",
+  "veterinary",
+  "veterinarian",
+  "vet",
+  "veterinary_clinic",
+  "animal_hospital",
+  "animal_shelter",
+  "pet",
+  "pet_clinic",
+  "pet_grooming",
   "health_post",
   "physiotherapist",
 ]);
@@ -30,8 +50,26 @@ const nonHospitalAmenities = new Set([
   "doctor",
   "dentist",
   "pharmacy",
+  "phrmacy",
+  "pharmecy",
+  "pharmancy",
+  "farmacy",
+  "farmecy",
+  "drugstore",
+  "chemist",
+  "صيدلية",
+  "veterinary",
+  "veterinarian",
+  "vet",
+  "veterinary_clinic",
+  "animal_hospital",
+  "animal_shelter",
+  "pet",
 ]);
+const nonHospitalShops = new Set(["chemist", "drugstore", "pet", "pet_grooming"]);
 const nonHospitalName = /(?:عياد[هة]|وحدة\s+صحية|مركز\s+صحي|\bclinics?\b|\boutpatient\b)/iu;
+const nonHospitalFacilityName =
+  /(?:صيدلي[هة]|pharm\w*|phrmacy|farmecy|farmacy|veterinar\w*|\bvet\b|بيطر|animal\s+(?:hospital|clinic|shelter)|pet\s+(?:hospital|clinic|shop))/iu;
 
 function clean(value) {
   return typeof value === "string" ? value.trim() : "";
@@ -65,14 +103,40 @@ function mapHospital(element) {
   const healthcare = clean(tags.healthcare).toLowerCase().replaceAll("-", "_");
   const amenity = clean(tags.amenity).toLowerCase().replaceAll("-", "_");
   const building = clean(tags.building).toLowerCase().replaceAll("-", "_");
+  const healthcareSpecialities = clean(tags["healthcare:speciality"])
+    .toLowerCase()
+    .split(/[;,|]/)
+    .map((value) => value.trim().replaceAll("-", "_"))
+    .filter(Boolean);
+  const facilityNames = Object.entries(tags)
+    .filter(
+      ([key]) =>
+        key === "name" ||
+        key.startsWith("name:") ||
+        ["alt_name", "official_name", "short_name"].includes(key)
+    )
+    .map(([, value]) => clean(value))
+    .filter(Boolean);
+  const hasNonHospitalClassification =
+    nonHospitalAmenities.has(amenity) ||
+    nonHospitalHealthcare.has(healthcare) ||
+    nonHospitalShops.has(clean(tags.shop).toLowerCase()) ||
+    healthcareSpecialities.some(
+      (specialty) =>
+        nonHospitalHealthcare.has(specialty) ||
+        nonHospitalAmenities.has(specialty) ||
+        nonHospitalShops.has(specialty)
+    );
   if (
     (amenity !== "hospital" &&
       healthcare !== "hospital" &&
       building !== "hospital") ||
-    (amenity && amenity !== "hospital" && nonHospitalAmenities.has(amenity)) ||
-    nonHospitalHealthcare.has(healthcare) ||
+    hasNonHospitalClassification ||
     nonHospitalName.test(nameAr) ||
-    nonHospitalName.test(clean(tags.name))
+    nonHospitalName.test(clean(tags.name)) ||
+    [nameAr, ...facilityNames].some((name) =>
+      nonHospitalFacilityName.test(name)
+    )
   ) {
     return null;
   }
@@ -221,19 +285,39 @@ function mergeDuplicateRecords(records) {
 }
 
 async function main() {
-  const url = `${endpoint}?data=${encodeURIComponent(query)}`;
-  const response = await fetch(url, {
-    headers: { "User-Agent": "ShefaGuide-AI OSM hospital data importer" },
-    signal: AbortSignal.timeout(180_000),
-  });
-  const body = await response.text();
-  if (!response.ok) {
-    throw new Error(`Overpass request failed (${response.status}): ${body.slice(0, 500)}`);
-  }
+  let payload = null;
+  let queryEndpoint = "";
+  let lastError = null;
+  for (const candidateEndpoint of endpoints) {
+    try {
+      const url = `${candidateEndpoint}?data=${encodeURIComponent(query)}`;
+      const response = await fetch(url, {
+        headers: { "User-Agent": "ShefaGuide-AI OSM hospital data importer" },
+        signal: AbortSignal.timeout(180_000),
+      });
+      const body = await response.text();
+      if (!response.ok) {
+        throw new Error(
+          `Overpass request failed (${response.status}): ${body.slice(0, 500)}`
+        );
+      }
 
-  const payload = JSON.parse(body);
-  if (payload.remark || !Array.isArray(payload.elements)) {
-    throw new Error(`Overpass returned an incomplete response: ${payload.remark ?? "missing elements"}`);
+      const candidatePayload = JSON.parse(body);
+      if (candidatePayload.remark || !Array.isArray(candidatePayload.elements)) {
+        throw new Error(
+          `Overpass returned an incomplete response: ${candidatePayload.remark ?? "missing elements"}`
+        );
+      }
+      payload = candidatePayload;
+      queryEndpoint = candidateEndpoint;
+      break;
+    } catch (error) {
+      lastError = error;
+      console.warn(`Overpass endpoint failed (${candidateEndpoint}): ${error.message}`);
+    }
+  }
+  if (!payload) {
+    throw new Error(`All Overpass endpoints failed: ${lastError?.message ?? "unknown error"}`);
   }
 
   const uniqueElements = [
@@ -256,7 +340,7 @@ async function main() {
   const metadata = {
     source: "OpenStreetMap",
     source_url: "https://www.openstreetmap.org/",
-    query_endpoint: endpoint,
+    query_endpoint: queryEndpoint,
     retrieved_at: retrievedAt,
     license: "Open Data Commons Open Database License (ODbL) 1.0",
     license_url: "https://opendatacommons.org/licenses/odbl/1-0/",
@@ -278,7 +362,7 @@ async function main() {
   await writeFile(hospitalsPath, `${JSON.stringify(records, null, 2)}\n`, "utf8");
   await writeFile(metadataPath, `${JSON.stringify(metadata, null, 2)}\n`, "utf8");
   console.log(
-    `Imported ${records.length} named OSM hospitals; ` +
+    `Staged ${records.length} named OSM hospitals in ${hospitalsPath}; ` +
       `${metadata.records_with_phone} have a listed phone, ` +
       `${metadata.records_with_specialties} have specialty tags, and ` +
       `${metadata.records_with_emergency_tag} have an explicit emergency tag.`

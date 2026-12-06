@@ -43,10 +43,14 @@ export default function ChatInterface() {
     activeSession,
     activeSessionId,
     authStatus,
+    workspaceSyncStatus,
+    workspaceSyncError,
     createNewSession,
     deleteSession,
+    renameSession,
     selectSession,
     appendMessageToSession,
+    updateMessageInSession,
     recordSavedPass,
     patientVault,
     patientProfilePayload,
@@ -57,6 +61,9 @@ export default function ChatInterface() {
   const [isLoading, setIsLoading] = useState(false);
   const [networkError, setNetworkError] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [sessionActionsId, setSessionActionsId] = useState(null);
+  const [renamingSessionId, setRenamingSessionId] = useState(null);
+  const [sessionTitleDraft, setSessionTitleDraft] = useState("");
 
   // Audio recording state
   const [isRecording, setIsRecording] = useState(false);
@@ -79,10 +86,32 @@ export default function ChatInterface() {
   const textareaRef = useRef(null);
   const abortControllerRef = useRef(null);
   const activeSessionIdRef = useRef(activeSessionId);
+  const sessionActionsRef = useRef(null);
 
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
   }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!sessionActionsId) return undefined;
+
+    function handleOutsidePointerDown(event) {
+      if (!sessionActionsRef.current?.contains(event.target)) {
+        setSessionActionsId(null);
+      }
+    }
+
+    function handleGlobalKeyDown(event) {
+      if (event.key === "Escape") setSessionActionsId(null);
+    }
+
+    document.addEventListener("pointerdown", handleOutsidePointerDown);
+    document.addEventListener("keydown", handleGlobalKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handleOutsidePointerDown);
+      document.removeEventListener("keydown", handleGlobalKeyDown);
+    };
+  }, [sessionActionsId]);
 
   const messages = activeSession?.messages || [];
 
@@ -139,6 +168,8 @@ export default function ChatInterface() {
     setIsLoading(false);
     setNetworkError(null);
     setAudioError(null);
+    setSessionActionsId(null);
+    setRenamingSessionId(null);
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -151,10 +182,33 @@ export default function ChatInterface() {
     setIsLoading(false);
     setNetworkError(null);
     setAudioError(null);
+    setSessionActionsId(null);
     selectSession(sessionId);
   }
 
+  function beginRenameSession(session) {
+    setSessionTitleDraft(session.title);
+    setRenamingSessionId(session.id);
+    setSessionActionsId(null);
+  }
+
+  function cancelRenameSession() {
+    setRenamingSessionId(null);
+    setSessionTitleDraft("");
+  }
+
+  function saveSessionRename(event, session) {
+    event.preventDefault();
+    const result = renameSession(session.id, sessionTitleDraft);
+    if (!result.renamed) {
+      setNetworkError("اكتب اسماً صالحاً للمحادثة قبل الحفظ.");
+      return;
+    }
+    cancelRenameSession();
+  }
+
   function handleDeleteSession(session) {
+    setSessionActionsId(null);
     const lastSessionNotice =
       sessions.length === 1 ? " ستظهر جلسة فارغة جديدة تلقائيًا." : "";
     const confirmed = window.confirm(
@@ -174,9 +228,7 @@ export default function ChatInterface() {
 
     const result = deleteSession(session.id);
     if (result.deleted && !result.persisted) {
-      setNetworkError(
-        "تم حذف الجلسة من الصفحة، لكن تعذر حفظ الحذف في تخزين هذا المتصفح. قد تعود بعد إعادة التحميل."
-      );
+      setNetworkError("تم تحديث المحادثة محلياً، لكن تعذر حفظ التغيير.");
     }
   }
 
@@ -583,7 +635,7 @@ export default function ChatInterface() {
 
       const base64Data = reader.result;
       const cleanFallback = fallbackText.trim();
-      const userText = cleanFallback || "🎙️ [تسجيل صوتي للمريض]";
+      const userText = cleanFallback || "جارٍ تحويل التسجيل الصوتي إلى نص...";
       const audioExt = getAudioExtension(audioBlob?.type || "audio/webm");
 
       const userMessage = {
@@ -596,7 +648,11 @@ export default function ChatInterface() {
           minute: "2-digit",
         }),
       };
-      appendMessageToSession(targetSessionId, userMessage, userText);
+      appendMessageToSession(
+        targetSessionId,
+        userMessage,
+        cleanFallback || undefined
+      );
 
       try {
         const result = await sendVoiceTriage({
@@ -606,6 +662,7 @@ export default function ChatInterface() {
           language: "ar",
           fallback_text: cleanFallback || null,
           include_synthesis: false,
+          patient_profile: patientProfilePayload,
           signal: controller.signal,
         });
 
@@ -617,8 +674,17 @@ export default function ChatInterface() {
         }
 
         const triageData = result.triage || result;
-        const complaintText =
-          result.transcription?.text || cleanFallback || "تسجيل صوتي للمريض";
+        const transcriptText = String(result.transcription?.text || "").trim();
+        const complaintText = transcriptText || cleanFallback;
+        const displayedUserText =
+          complaintText || "لم يتم التعرف على التسجيل الصوتي؛ اكتب الأعراض أو أعد التسجيل.";
+        const resolvedUserMessage = { ...userMessage, text: displayedUserText };
+        updateMessageInSession(
+          targetSessionId,
+          userMessage.id,
+          { text: displayedUserText },
+          complaintText || undefined
+        );
 
         const assistantMessage = {
           id: crypto.randomUUID(),
@@ -633,11 +699,11 @@ export default function ChatInterface() {
           triageData?.urgency_level === 4 ||
           triageData?.escalation_triggered === true ||
           !triageData?.clarifying_questions?.length;
-        if (isFinalTurn) {
+        if (isFinalTurn && complaintText) {
           recordSavedPass({
             triageData,
             patientComplaint: complaintText,
-            chatHistory: [...priorMessages, userMessage, assistantMessage],
+            chatHistory: [...priorMessages, resolvedUserMessage, assistantMessage],
           });
         }
       } catch (err) {
@@ -675,7 +741,7 @@ export default function ChatInterface() {
               textResponse?.urgency_level === 4 ||
               textResponse?.escalation_triggered === true ||
               !textResponse?.clarifying_questions?.length;
-            if (isFinalTurn) {
+            if (isFinalTurn && cleanFallback) {
               recordSavedPass({
                 triageData: textResponse,
                 patientComplaint: cleanFallback,
@@ -705,14 +771,16 @@ export default function ChatInterface() {
           role: "assistant",
           data: fallbackData,
           isFallback: true,
-          originalInput: cleanFallback || "تسجيل صوتي",
+          originalInput: cleanFallback,
         };
         appendMessageToSession(targetSessionId, fallbackMessage);
-        recordSavedPass({
-          triageData: fallbackData,
-          patientComplaint: cleanFallback || "تسجيل صوتي",
-          chatHistory: [...priorMessages, userMessage, fallbackMessage],
-        });
+        if (cleanFallback) {
+          recordSavedPass({
+            triageData: fallbackData,
+            patientComplaint: cleanFallback,
+            chatHistory: [...priorMessages, userMessage, fallbackMessage],
+          });
+        }
       } finally {
         if (
           abortControllerRef.current === controller &&
@@ -787,48 +855,137 @@ export default function ChatInterface() {
           <div className="px-2 py-1">
             <p className="text-[11px] font-bold text-slate-500">
               {authStatus === "authenticated"
-                ? `محادثات محفوظة على هذا الجهاز (${sessions.length})`
-                : `جلسات الذاكرة المؤقتة (${sessions.length})`}
+                ? `محادثات محفوظة على حسابك (${sessions.length})`
+                : `جلسات محفوظة على هذا الجهاز (${sessions.length})`}
             </p>
             <p className="mt-1 text-[10px] leading-4 text-slate-400">
               {authStatus === "authenticated"
-                ? "تُحفظ في هذا المتصفح فقط، ولا تتم مزامنتها مع أجهزتك الأخرى."
-                : "تختفي هذه الجلسات عند إغلاق التبويب."}
+                ? workspaceSyncStatus === "syncing"
+                  ? "جارٍ مزامنة المحادثات والملف الطبي مع حسابك..."
+                  : workspaceSyncStatus === "error"
+                    ? workspaceSyncError || "تعذرت مزامنة بيانات الحساب."
+                    : "تُحفظ في حسابك ويمكن استعادتها بعد تسجيل الدخول من جهاز آخر."
+                : "تُحفظ محلياً في هذا المتصفح فقط، ولا تُرفع إلى الخادم."}
             </p>
+            {authStatus === "authenticated" && (
+              <p className="mt-1 text-[10px] leading-4 text-slate-400">
+                قد تحتوي المحادثات على معلومات صحية أو تعريفية كتبتها، وتُزامن مع قاعدة بيانات الحساب.
+              </p>
+            )}
+            {authStatus === "unavailable" && workspaceSyncError && (
+              <p className="mt-1 text-[10px] leading-4 text-amber-700 dark:text-amber-300" role="alert">
+                {workspaceSyncError}
+              </p>
+            )}
           </div>
           {sessions.map((sess) => {
             const isCurrent = sess.id === activeSessionId;
+            const isRenaming = renamingSessionId === sess.id;
+            const isMenuOpen = sessionActionsId === sess.id;
             return (
               <div
                 key={sess.id}
-                className="flex items-stretch gap-1"
+                className="relative flex items-stretch gap-1"
+                onContextMenu={(event) => {
+                  event.preventDefault();
+                  setSessionActionsId(sess.id);
+                }}
               >
-                <button
-                  type="button"
-                  onClick={() => handleSelectSession(sess.id)}
-                  className={`min-w-0 flex-1 rounded-xl px-3 py-2.5 text-start transition-colors cursor-pointer ${
-                    isCurrent
-                      ? "bg-teal-50 text-[#0D9488] border border-teal-200 font-bold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800"
-                      : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
-                  }`}
-                >
-                  <div className="truncate text-xs">{sess.title}</div>
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[10px] opacity-70">
-                    <span className="font-en truncate" dir="ltr">
-                      {sess.id}
-                    </span>
-                    <span className="shrink-0">{sess.messages.length} رسالة</span>
-                  </div>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleDeleteSession(sess)}
-                  aria-label={`حذف جلسة ${sess.title}`}
-                  title="حذف الجلسة وبطاقاتها المرتبطة"
-                  className="shrink-0 self-center rounded-lg px-2 py-2 text-[10px] font-bold text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
-                >
-                  حذف
-                </button>
+                {isRenaming ? (
+                  <form
+                    onSubmit={(event) => saveSessionRename(event, sess)}
+                    className="flex min-w-0 flex-1 items-center gap-1 rounded-xl border border-teal-300 bg-white p-2 dark:border-teal-700 dark:bg-slate-950"
+                  >
+                    <label className="sr-only" htmlFor={`session-title-${sess.id}`}>
+                      اسم المحادثة
+                    </label>
+                    <input
+                      id={`session-title-${sess.id}`}
+                      autoFocus
+                      value={sessionTitleDraft}
+                      onChange={(event) => setSessionTitleDraft(event.target.value)}
+                      maxLength={60}
+                      className="min-w-0 flex-1 rounded-lg bg-transparent px-2 py-1 text-xs outline-none"
+                      aria-label="اسم المحادثة"
+                    />
+                    <button
+                      type="submit"
+                      className="rounded-lg bg-teal-600 px-2 py-1 text-[10px] font-bold text-white hover:bg-teal-700 cursor-pointer"
+                    >
+                      حفظ
+                    </button>
+                    <button
+                      type="button"
+                      onClick={cancelRenameSession}
+                      className="rounded-lg px-2 py-1 text-[10px] font-bold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      إلغاء
+                    </button>
+                  </form>
+                ) : (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => handleSelectSession(sess.id)}
+                      className={`min-w-0 flex-1 rounded-xl px-3 py-2.5 text-start transition-colors cursor-pointer ${
+                        isCurrent
+                          ? "bg-teal-50 text-[#0D9488] border border-teal-200 font-bold dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800"
+                          : "text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800"
+                      }`}
+                    >
+                      <div className="truncate text-xs">{sess.title}</div>
+                      <div className="mt-1 flex items-center justify-between gap-2 text-[10px] opacity-70">
+                        <span className="font-en truncate" dir="ltr">
+                          {sess.id}
+                        </span>
+                        <span className="shrink-0">{sess.messages.length} رسالة</span>
+                      </div>
+                    </button>
+                    <div
+                      ref={sessionActionsRef}
+                      className="relative shrink-0 self-center"
+                    >
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setSessionActionsId((current) =>
+                            current === sess.id ? null : sess.id
+                          )
+                        }
+                        aria-label={`خيارات المحادثة ${sess.title}`}
+                        aria-haspopup="menu"
+                        aria-expanded={isMenuOpen}
+                        title="خيارات المحادثة"
+                        className="rounded-lg px-2 py-2 text-sm font-bold text-slate-500 hover:bg-slate-100 hover:text-slate-800 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                      >
+                        ⋯
+                      </button>
+                      {isMenuOpen && (
+                        <div
+                          role="menu"
+                          className="absolute end-0 top-full z-20 mt-1 min-w-36 rounded-xl border border-slate-200 bg-white p-1 shadow-lg dark:border-slate-700 dark:bg-slate-900"
+                        >
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => beginRenameSession(sess)}
+                            className="w-full rounded-lg px-3 py-2 text-start text-xs font-semibold text-slate-700 hover:bg-slate-100 dark:text-slate-200 dark:hover:bg-slate-800 cursor-pointer"
+                          >
+                            إعادة تسمية
+                          </button>
+                          <button
+                            type="button"
+                            role="menuitem"
+                            onClick={() => handleDeleteSession(sess)}
+                            className="w-full rounded-lg px-3 py-2 text-start text-xs font-semibold text-rose-600 hover:bg-rose-50 dark:text-rose-300 dark:hover:bg-rose-950/40 cursor-pointer"
+                          >
+                            حذف المحادثة
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </>
+                )}
               </div>
             );
           })}
@@ -969,6 +1126,7 @@ export default function ChatInterface() {
                   patientComplaint="حالة تجريبية منتقاة للمعاينة"
                   sessionId={activeSessionId}
                   hospitalCacheId={`demo-${selectedCase}`}
+                  isDemo
                 />
               </div>
             )}
@@ -1236,6 +1394,9 @@ export default function ChatInterface() {
                   {input.length}/1500
                 </span>
               </div>
+              <p className="mt-1 text-[10px] leading-5 text-slate-400">
+                عند إرسال التسجيل، يُرسل الصوت إلى مزود تحويل الكلام إلى نص المُعدّ على الخادم؛ راجع النص الظاهر قبل الإرسال.
+              </p>
             </form>
           </div>
         </footer>

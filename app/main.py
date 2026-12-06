@@ -14,6 +14,8 @@ import re
 import secrets
 import time
 from contextlib import asynccontextmanager
+from datetime import UTC, date, datetime, timedelta
+from datetime import time as datetime_time
 from typing import Any
 
 from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, Query, Request, status
@@ -36,8 +38,14 @@ from app.api.auth import (
 from app.api.auth import router as auth_router
 from app.core.config import configure_langsmith_tracing, settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
+from app.core.regions import normalize_governorate
 from app.core.sse import escalation_broadcaster
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
+from app.schemas.admin import (
+    AdminAnalyticsResponse,
+    AdminHospitalItem,
+    HospitalReviewUpdate,
+)
 from app.schemas.triage import (
     DEFAULT_DISCLAIMER_AR,
     AuditDocReference,
@@ -351,6 +359,7 @@ async def persist_audit_log(
     latency_ms: float | None = None,
     detected_red_flags: list[str] | None = None,
     db_engine: Any | None = None,
+    governorate: str | None = None,
 ) -> str | None:
     """Asynchronously persist audit log and human escalation, returning EscalationQueue ID if created."""
     try:
@@ -415,9 +424,36 @@ async def persist_audit_log(
             _, escalation_row = await log_interaction(
                 session, audit_data, detected_red_flags=detected_flags
             )
+            safe_governorate = normalize_governorate(governorate)
+            if safe_governorate:
+                from app.db.crud import increment_governorate_daily_activity
+
+                await increment_governorate_daily_activity(
+                    session, governorate=safe_governorate
+                )
             return str(escalation_row.id) if escalation_row is not None else None
     except Exception as exc:
         logger.warning("Audit DB interaction logging skipped: %s", scrub_pii(str(exc)))
+        return None
+
+
+async def _load_disabled_hospital_ids(db_engine: Any | None) -> set[str] | None:
+    """Load admin-disabled hospitals; None means the review state is unavailable."""
+    if db_engine is None:
+        logger.warning(
+            "Hospital review overrides unavailable; returning source-directory results without overrides."
+        )
+        return None
+    try:
+        from app.db.crud import create_session_factory, list_disabled_hospital_ids
+
+        async with create_session_factory(db_engine)() as session:
+            return await list_disabled_hospital_ids(session)
+    except SQLAlchemyError as exc:
+        logger.warning(
+            "Hospital review overrides unavailable; returning source-directory results without overrides: %s",
+            type(exc).__name__,
+        )
         return None
 
 
@@ -939,6 +975,7 @@ def create_app() -> FastAPI:
                 response=resp_obj,
                 latency_ms=lat_ms,
                 db_engine=getattr(app.state, "db_engine", None),
+                governorate=(payload.patient_profile or {}).get("governorate"),
             )
             _publish_sse_escalation_if_needed(
                 session_id=payload.session_id,
@@ -974,7 +1011,13 @@ def create_app() -> FastAPI:
             )
         try:
             start_t = time.perf_counter()
-            response = await triage_service.process_triage(payload)
+            disabled_hospital_ids = await _load_disabled_hospital_ids(
+                getattr(app.state, "db_engine", None)
+            )
+            response = await triage_service.process_triage(
+                payload,
+                disabled_hospital_ids=disabled_hospital_ids,
+            )
             elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
             await _schedule_audit(response, elapsed_ms)
             return response
@@ -1118,6 +1161,7 @@ def create_app() -> FastAPI:
                 response=resp_obj,
                 latency_ms=lat_ms,
                 db_engine=getattr(app.state, "db_engine", None),
+                governorate=(payload.patient_profile or {}).get("governorate"),
             )
             _publish_sse_escalation_if_needed(
                 session_id=payload.session_id,
@@ -1173,6 +1217,7 @@ def create_app() -> FastAPI:
                     session_id=payload.session_id,
                     user_input=transcribed_text[:1500],
                     input_mode="voice",
+                    patient_profile=payload.patient_profile,
                 )
                 triage_response = await triage_service.process_triage(triage_req)
                 elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 2)
@@ -1276,22 +1321,43 @@ def create_app() -> FastAPI:
         dependencies=[Depends(_enforce_rate_limit), Depends(require_supervisor_key)],
     )
     async def get_escalations(
-        status: str | None = Query(default=None),
+        status_filter: str | None = Query(default=None, alias="status"),
         limit: int = Query(default=50, ge=1, le=500),
+        start_date: date | None = Query(default=None),
+        end_date: date | None = Query(default=None),
+        urgency_level: int | None = Query(default=None, ge=1, le=4),
     ) -> EscalationListResponse:
+        if start_date and end_date and end_date < start_date:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="end_date must be on or after start_date",
+            )
         engine = getattr(app.state, "db_engine", None)
         if engine is None:
             return EscalationListResponse(items=[], count=0)
         try:
             from app.db.crud import create_session_factory, list_escalations
 
-            norm_status = status.strip().lower() if status else None
+            norm_status = status_filter.strip().lower() if status_filter else None
             if norm_status in ("all", ""):
                 norm_status = None
+            start_at = (
+                datetime.combine(start_date, datetime_time.min, UTC) if start_date else None
+            )
+            end_at = (
+                datetime.combine(end_date, datetime_time.max, UTC) if end_date else None
+            )
 
             session_factory = create_session_factory(engine)
             async with session_factory() as session:
-                records = await list_escalations(session, status=norm_status, limit=limit)
+                records = await list_escalations(
+                    session,
+                    status=norm_status,
+                    limit=limit,
+                    start_at=start_at,
+                    end_at=end_at,
+                    urgency_level=urgency_level,
+                )
                 items = [
                     EscalationItem(
                         id=str(r.id),
@@ -1299,6 +1365,7 @@ def create_app() -> FastAPI:
                         session_id=r.session_id,
                         created_at=_format_datetime(r.created_at) or "",
                         symptom_category=r.symptom_category,
+                        urgency_level=r.audit_log.urgency_level,
                         detected_red_flags=_safe_str_list(r.detected_red_flags),
                         scrubbed_summary=r.scrubbed_summary,
                         status=r.status,
@@ -1364,6 +1431,7 @@ def create_app() -> FastAPI:
                     session_id=updated.session_id,
                     created_at=_format_datetime(updated.created_at) or "",
                     symptom_category=updated.symptom_category,
+                    urgency_level=updated.audit_log.urgency_level,
                     detected_red_flags=_safe_str_list(updated.detected_red_flags),
                     scrubbed_summary=updated.scrubbed_summary,
                     status=updated.status,
@@ -1550,27 +1618,224 @@ def create_app() -> FastAPI:
             for row in rows
         ]
 
+    @api_v1_router.get(
+        "/admin/analytics",
+        response_model=AdminAnalyticsResponse,
+        summary="Aggregated admin assessment metrics",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def get_admin_analytics(
+        start_date: date | None = Query(default=None),
+        end_date: date | None = Query(default=None),
+        _admin: Any = Depends(require_admin),
+    ) -> AdminAnalyticsResponse:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Analytics database is currently unavailable",
+            )
+        effective_end = end_date or datetime.now(UTC).date()
+        effective_start = start_date or (effective_end - timedelta(days=29))
+        if effective_end < effective_start:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="end_date must be on or after start_date",
+            )
+        start_at = datetime.combine(effective_start, datetime_time.min, UTC)
+        end_at = datetime.combine(effective_end, datetime_time.max, UTC)
+        from app.db.crud import (
+            create_session_factory,
+            get_triage_dashboard_metrics,
+            list_governorate_activity,
+        )
+
+        try:
+            async with create_session_factory(engine)() as session:
+                metrics = await get_triage_dashboard_metrics(
+                    session,
+                    start_at=start_at,
+                    end_at=end_at,
+                )
+                regions = await list_governorate_activity(
+                    session,
+                    start_day=effective_start,
+                    end_day=effective_end,
+                    limit=5,
+                )
+        except SQLAlchemyError as exc:
+            logger.warning("Admin analytics query failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Analytics database is currently unavailable",
+            ) from exc
+        return AdminAnalyticsResponse(
+            **metrics,
+            active_governorates=[
+                {"governorate": governorate, "count": count}
+                for governorate, count in regions
+            ],
+        )
+
+    @api_v1_router.get(
+        "/admin/hospitals",
+        summary="List hospitals and admin review status",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def get_admin_hospitals(
+        query: str = Query(default="", max_length=120),
+        status_filter: str = Query(default="all", alias="status"),
+        _admin: Any = Depends(require_admin),
+    ) -> dict[str, Any]:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Hospital review database is unavailable",
+            )
+        normalized_status = status_filter.strip().lower()
+        if normalized_status not in {"all", "active", "inactive"}:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="status must be all, active, or inactive",
+            )
+        from app.db.crud import create_session_factory, list_hospital_review_overrides
+        from app.services.hospitals import load_egypt_hospitals
+
+        try:
+            async with create_session_factory(engine)() as session:
+                overrides = await list_hospital_review_overrides(session)
+        except SQLAlchemyError as exc:
+            logger.warning("Hospital review status query failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Hospital review database is unavailable",
+            ) from exc
+        search = query.strip().casefold()
+        items: list[AdminHospitalItem] = []
+        for hospital in load_egypt_hospitals():
+            hospital_id = str(hospital.get("id", ""))
+            if not hospital_id:
+                continue
+            override = overrides.get(hospital_id)
+            is_active = override.is_active if override is not None else True
+            if normalized_status == "active" and not is_active:
+                continue
+            if normalized_status == "inactive" and is_active:
+                continue
+            if search and not any(
+                search in str(hospital.get(field) or "").casefold()
+                for field in ("id", "name_ar", "name_en", "governorate_ar")
+            ):
+                continue
+            items.append(
+                AdminHospitalItem(
+                    id=hospital_id,
+                    name_ar=str(hospital.get("name_ar") or "اسم غير متاح"),
+                    name_en=hospital.get("name_en"),
+                    governorate_ar=hospital.get("governorate_ar"),
+                    address_ar=hospital.get("address_ar"),
+                    source_url=hospital.get("source_url"),
+                    is_active=is_active,
+                    review_note=override.review_note if override else None,
+                    updated_at=override.updated_at if override else None,
+                )
+            )
+        items.sort(key=lambda item: (item.governorate_ar or "", item.name_ar))
+        return {"items": items, "count": len(items)}
+
+    @api_v1_router.patch(
+        "/admin/hospitals/{hospital_id}",
+        response_model=AdminHospitalItem,
+        summary="Enable or disable a hospital recommendation",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def patch_admin_hospital(
+        hospital_id: str,
+        payload: HospitalReviewUpdate,
+        admin: Any = Depends(require_admin),
+    ) -> AdminHospitalItem:
+        from app.db.crud import create_session_factory, set_hospital_review_status
+        from app.services.hospitals import load_egypt_hospitals
+
+        hospital = next(
+            (
+                item
+                for item in load_egypt_hospitals()
+                if str(item.get("id")) == hospital_id
+            ),
+            None,
+        )
+        if hospital is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Hospital record not found",
+            )
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Hospital review database is unavailable",
+            )
+        note = payload.review_note.strip() if payload.review_note else None
+        try:
+            async with create_session_factory(engine)() as session, session.begin():
+                override = await set_hospital_review_status(
+                    session,
+                    hospital_id=hospital_id,
+                    is_active=payload.is_active,
+                    review_note=note or None,
+                    admin_user_id=admin.id,
+                )
+        except SQLAlchemyError as exc:
+            logger.warning("Hospital review update failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Hospital review database is unavailable",
+            ) from exc
+        return AdminHospitalItem(
+            id=hospital_id,
+            name_ar=str(hospital.get("name_ar") or "اسم غير متاح"),
+            name_en=hospital.get("name_en"),
+            governorate_ar=hospital.get("governorate_ar"),
+            address_ar=hospital.get("address_ar"),
+            source_url=hospital.get("source_url"),
+            is_active=override.is_active,
+            review_note=override.review_note,
+            updated_at=override.updated_at,
+        )
+
     @api_v1_router.post(
         "/hospitals/nearest",
         summary="Return the nearest Egyptian hospitals for ephemeral GPS coordinates (Zero-PHI POST body)",
         tags=["Hospitals"],
         dependencies=[Depends(_enforce_rate_limit)],
     )
-    def nearest_hospitals_endpoint(
+    async def nearest_hospitals_endpoint(
         payload: NearestHospitalsRequest,
     ) -> dict[str, Any]:
         from app.services.hospitals import find_nearest_hospitals_tool
 
+        disabled_hospital_ids = await _load_disabled_hospital_ids(
+            getattr(app.state, "db_engine", None)
+        )
         items = find_nearest_hospitals_tool(
             payload.latitude,
             payload.longitude,
             urgency_level=payload.urgency_level,
             specialty_hint=payload.specialty_hint,
             limit=payload.limit,
+            disabled_hospital_ids=disabled_hospital_ids,
         )
         return {
             "count": len(items),
             "hospitals": [item.model_dump(mode="json") for item in items],
+            "hospital_review_status": (
+                "available" if disabled_hospital_ids is not None else "unavailable"
+            ),
         }
 
     # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
@@ -1670,8 +1935,17 @@ def create_app() -> FastAPI:
     async def escalations_alias(
         status: str | None = Query(default=None),
         limit: int = Query(default=50, ge=1, le=500),
+        start_date: date | None = Query(default=None),
+        end_date: date | None = Query(default=None),
+        urgency_level: int | None = Query(default=None, ge=1, le=4),
     ) -> EscalationListResponse:
-        return await get_escalations(status=status, limit=limit)
+        return await get_escalations(
+            status_filter=status,
+            limit=limit,
+            start_date=start_date,
+            end_date=end_date,
+            urgency_level=urgency_level,
+        )
 
     @app.patch(
         "/escalations/{escalation_id}",
