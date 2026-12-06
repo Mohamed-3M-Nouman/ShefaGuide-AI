@@ -147,6 +147,93 @@ function getPatientProfilePayload(patientVault) {
 
 const USER_HISTORY_STORAGE_PREFIX = "shefaguide_user_history_v1:";
 const GUEST_WORKSPACE_STORAGE_KEY = "shefaguide_guest_workspace_v1";
+const ACTIVE_SESSION_STORAGE_PREFIX = "shefaguide_active_session_v1:";
+const AUTH_USER_STORAGE_KEY = "shefaguide_auth_user_v1";
+
+function readStoredAuthUser() {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.localStorage.getItem(AUTH_USER_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || !parsed.role) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredAuthUser(user) {
+  if (typeof window === "undefined") return;
+  try {
+    if (user) {
+      window.localStorage.setItem(AUTH_USER_STORAGE_KEY, JSON.stringify(user));
+    } else {
+      window.localStorage.removeItem(AUTH_USER_STORAGE_KEY);
+    }
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function isTransientAuthError(error) {
+  const status = error?.status;
+  if (status === 401 || status === 403) return false;
+  return !status || status >= 500 || status === 408 || status === 429;
+}
+
+function delayMs(ms) {
+  return new Promise((resolve) => {
+    window.setTimeout(resolve, ms);
+  });
+}
+
+function readUrlSessionId() {
+  if (typeof window === "undefined") return null;
+  try {
+    const value = new URLSearchParams(window.location.search).get("session");
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function readStoredActiveSessionId(scopeKey) {
+  if (typeof window === "undefined" || !scopeKey) return null;
+  try {
+    const value = window.localStorage.getItem(
+      `${ACTIVE_SESSION_STORAGE_PREFIX}${scopeKey}`
+    );
+    return value && value.trim() ? value.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredActiveSessionId(scopeKey, sessionId) {
+  if (typeof window === "undefined" || !scopeKey) return;
+  try {
+    const key = `${ACTIVE_SESSION_STORAGE_PREFIX}${scopeKey}`;
+    if (sessionId) window.localStorage.setItem(key, sessionId);
+    else window.localStorage.removeItem(key);
+  } catch {
+    // ignore storage errors
+  }
+}
+
+function resolveValidActiveSessionId(sessionsList, ...candidates) {
+  if (!Array.isArray(sessionsList) || sessionsList.length === 0) return null;
+  for (const candidate of candidates) {
+    if (
+      typeof candidate === "string" &&
+      candidate &&
+      sessionsList.some((session) => session.id === candidate)
+    ) {
+      return candidate;
+    }
+  }
+  return sessionsList[0]?.id || null;
+}
 
 function getUserHistoryStorageKey(user) {
   const identifier = user?.id || user?.email;
@@ -214,16 +301,26 @@ function writeGuestWorkspace(payload) {
 
 export default function AppProvider({ children }) {
   const [theme, setTheme] = useState("light");
-  const [authUser, setAuthUser] = useState(INITIAL_GUEST_AUTH);
+  const [authUser, setAuthUser] = useState(() =>
+    getAuthToken() ? readStoredAuthUser() || INITIAL_GUEST_AUTH : INITIAL_GUEST_AUTH
+  );
   const [authStatus, setAuthStatus] = useState("loading");
   const [patientVault, setPatientVault] = useState(INITIAL_VAULT);
   const [sessions, setSessions] = useState(() => [createEmptySession(1)]);
   const [activeSessionId, setActiveSessionId] = useState(null);
-  const currentSessionId = activeSessionId || sessions[0]?.id;
+  const activeSession = useMemo(
+    () =>
+      sessions.find((session) => session.id === activeSessionId) ||
+      sessions[0] ||
+      null,
+    [sessions, activeSessionId]
+  );
+  const currentSessionId = activeSession?.id || null;
   const [savedPasses, setSavedPasses] = useState([]);
   const [workspaceSyncStatus, setWorkspaceSyncStatus] = useState("idle");
   const [workspaceSyncError, setWorkspaceSyncError] = useState("");
   const workspaceSaveQueueRef = useRef(Promise.resolve());
+  const pendingWorkspaceSaveRef = useRef(null);
   const [modalState, setModalState] = useState({
     isOpen: false,
     triageData: null,
@@ -277,25 +374,58 @@ export default function AppProvider({ children }) {
       })(),
     };
     const accessToken = getAuthToken();
-    const timeoutId = window.setTimeout(() => {
+    const scopeKey = `user:${authUser.id}`;
+    writeStoredActiveSessionId(scopeKey, currentSessionId);
+    pendingWorkspaceSaveRef.current = { payload, accessToken, authUser };
+    const flushPendingSave = ({ keepalive = false } = {}) => {
+      const pending = pendingWorkspaceSaveRef.current;
+      if (!pending) return;
+      pendingWorkspaceSaveRef.current = null;
       workspaceSaveQueueRef.current = workspaceSaveQueueRef.current
         .catch(() => undefined)
         .then(async () => {
-          setWorkspaceSyncStatus("syncing");
+          if (!keepalive) setWorkspaceSyncStatus("syncing");
           try {
-            await saveAccountWorkspace(payload, accessToken);
-            removeUserHistoryFromStorage(authUser);
-            setWorkspaceSyncStatus("saved");
-            setWorkspaceSyncError("");
+            await saveAccountWorkspace(pending.payload, pending.accessToken, {
+              keepalive,
+            });
+            removeUserHistoryFromStorage(pending.authUser);
+            if (!keepalive) {
+              setWorkspaceSyncStatus("saved");
+              setWorkspaceSyncError("");
+            }
           } catch (error) {
-            setWorkspaceSyncStatus("error");
-            setWorkspaceSyncError(
-              error?.message || "تعذرت مزامنة بيانات الحساب مع قاعدة البيانات."
-            );
+            if (!keepalive) {
+              setWorkspaceSyncStatus("error");
+              setWorkspaceSyncError(
+                error?.message || "تعذرت مزامنة بيانات الحساب مع قاعدة البيانات."
+              );
+            }
           }
         });
+    };
+
+    const timeoutId = window.setTimeout(() => {
+      flushPendingSave({ keepalive: false });
     }, 700);
-    return () => window.clearTimeout(timeoutId);
+
+    const handleVisibilityOrPageHide = () => {
+      if (
+        document.visibilityState === "hidden" ||
+        pendingWorkspaceSaveRef.current
+      ) {
+        window.clearTimeout(timeoutId);
+        flushPendingSave({ keepalive: true });
+      }
+    };
+
+    window.addEventListener("pagehide", handleVisibilityOrPageHide);
+    document.addEventListener("visibilitychange", handleVisibilityOrPageHide);
+    return () => {
+      window.clearTimeout(timeoutId);
+      window.removeEventListener("pagehide", handleVisibilityOrPageHide);
+      document.removeEventListener("visibilitychange", handleVisibilityOrPageHide);
+    };
   }, [
     authStatus,
     authUser,
@@ -308,15 +438,23 @@ export default function AppProvider({ children }) {
   useEffect(() => {
     let cancelled = false;
     async function restoreSession() {
+      const urlSessionId = readUrlSessionId();
       if (!getAuthToken()) {
+        writeStoredAuthUser(null);
         const guestWorkspace = readGuestWorkspace();
         if (!cancelled) {
-          if (guestWorkspace?.sessions?.length) {
-            setSessions(guestWorkspace.sessions);
-            setActiveSessionId(
-              guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
-            );
-          }
+          const guestSessions = guestWorkspace?.sessions?.length
+            ? guestWorkspace.sessions
+            : [createEmptySession(1)];
+          const resolvedGuestSessionId = resolveValidActiveSessionId(
+            guestSessions,
+            urlSessionId,
+            readStoredActiveSessionId("guest"),
+            guestWorkspace?.activeSessionId
+          );
+          setSessions(guestSessions);
+          setActiveSessionId(resolvedGuestSessionId);
+          writeStoredActiveSessionId("guest", resolvedGuestSessionId);
           setSavedPasses(guestWorkspace?.savedPasses || []);
           setPatientVault({
             ...INITIAL_VAULT,
@@ -326,85 +464,126 @@ export default function AppProvider({ children }) {
         }
         return;
       }
-      try {
-        const [user, accountWorkspace] = await Promise.all([
-          fetchCurrentUser(),
-          fetchAccountWorkspace(),
-        ]);
-        if (cancelled) return;
-        const role = readValidatedTokenRole() || "patient";
-        const nextAuthUser = toAuthUser(user, role);
-        setAuthUser(nextAuthUser);
-        const remoteSessions = Array.isArray(accountWorkspace?.sessions)
-          ? accountWorkspace.sessions
-          : [];
-        const remotePasses = Array.isArray(accountWorkspace?.saved_passes)
-          ? accountWorkspace.saved_passes
-          : [];
-        const legacyHistory =
-          accountWorkspace?.workspace_initialized ||
-          remoteSessions.length ||
-          remotePasses.length
-            ? null
-            : readUserHistoryFromStorage(nextAuthUser);
-        const restoredSessions =
-          remoteSessions.length > 0
-            ? remoteSessions
-            : legacyHistory?.sessions || null;
-        const restoredPasses =
-          remotePasses.length > 0 || !legacyHistory
-            ? remotePasses
-            : legacyHistory.savedPasses;
-        if (restoredSessions) {
-          setSessions(restoredSessions);
-          setActiveSessionId(
-            accountWorkspace?.active_session_id ||
-              legacyHistory?.activeSessionId ||
-              restoredSessions[0]?.id ||
-              null
-          );
-        } else {
-          const fresh = createEmptySession(1);
-          setSessions([fresh]);
-          setActiveSessionId(fresh.id);
-        }
-        setSavedPasses(restoredPasses);
-        const restoredVault = toPatientVault(user, accountWorkspace?.medical_profile);
-        setPatientVault((prev) => ({
-          ...restoredVault,
-          latitude: prev.latitude ?? null,
-          longitude: prev.longitude ?? null,
-        }));
-        setWorkspaceSyncStatus("saved");
-        setWorkspaceSyncError("");
-        setAuthStatus("authenticated");
-      } catch (error) {
-        if (cancelled) return;
-        setWorkspaceSyncStatus("error");
-        setWorkspaceSyncError(
-          error?.message || "تعذر تحميل بيانات الحساب من قاعدة البيانات."
-        );
-        if (error?.status === 401) {
-          clearAuthToken();
-          setAuthUser(INITIAL_GUEST_AUTH);
-          setPatientVault(INITIAL_VAULT);
-          const guestWorkspace = readGuestWorkspace();
-          if (guestWorkspace?.sessions?.length) {
-            setSessions(guestWorkspace.sessions);
-            setActiveSessionId(
-              guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
+      const retryDelays = [1000, 2500];
+      let lastError = null;
+      for (let attempt = 0; attempt <= retryDelays.length; attempt += 1) {
+        try {
+          const [user, accountWorkspace] = await Promise.all([
+            fetchCurrentUser(),
+            fetchAccountWorkspace(),
+          ]);
+          if (cancelled) return;
+          const role = readValidatedTokenRole() || "patient";
+          const nextAuthUser = toAuthUser(user, role);
+          setAuthUser(nextAuthUser);
+          writeStoredAuthUser(nextAuthUser);
+          const scopeKey = `user:${nextAuthUser.id}`;
+          const remoteSessions = Array.isArray(accountWorkspace?.sessions)
+            ? accountWorkspace.sessions
+            : [];
+          const remotePasses = Array.isArray(accountWorkspace?.saved_passes)
+            ? accountWorkspace.saved_passes
+            : [];
+          const legacyHistory =
+            accountWorkspace?.workspace_initialized ||
+            remoteSessions.length ||
+            remotePasses.length
+              ? null
+              : readUserHistoryFromStorage(nextAuthUser);
+          const restoredSessions =
+            remoteSessions.length > 0
+              ? remoteSessions
+              : legacyHistory?.sessions || null;
+          const restoredPasses =
+            remotePasses.length > 0 || !legacyHistory
+              ? remotePasses
+              : legacyHistory.savedPasses;
+          if (restoredSessions) {
+            const resolvedId = resolveValidActiveSessionId(
+              restoredSessions,
+              urlSessionId,
+              readStoredActiveSessionId(scopeKey),
+              accountWorkspace?.active_session_id,
+              legacyHistory?.activeSessionId
             );
+            setSessions(restoredSessions);
+            setActiveSessionId(resolvedId);
+            writeStoredActiveSessionId(scopeKey, resolvedId);
+          } else {
+            const fresh = createEmptySession(1);
+            setSessions([fresh]);
+            setActiveSessionId(fresh.id);
+            writeStoredActiveSessionId(scopeKey, fresh.id);
           }
-          setSavedPasses(guestWorkspace?.savedPasses || []);
-          setPatientVault({
-            ...INITIAL_VAULT,
-            ...(guestWorkspace?.medicalProfile || {}),
-          });
-          setAuthStatus("guest");
-        } else {
-          setAuthStatus("unavailable");
-          console.warn("Session restoration failed:", error.message);
+          setSavedPasses(restoredPasses);
+          const restoredVault = toPatientVault(user, accountWorkspace?.medical_profile);
+          setPatientVault((prev) => ({
+            ...restoredVault,
+            latitude: prev.latitude ?? null,
+            longitude: prev.longitude ?? null,
+          }));
+          setWorkspaceSyncStatus("saved");
+          setWorkspaceSyncError("");
+          setAuthStatus("authenticated");
+          return;
+        } catch (error) {
+          if (cancelled) return;
+          lastError = error;
+          if (
+            attempt < retryDelays.length &&
+            isTransientAuthError(error)
+          ) {
+            await delayMs(retryDelays[attempt]);
+            if (cancelled) return;
+            continue;
+          }
+          break;
         }
+      }
+      if (cancelled) return;
+      const error = lastError;
+      setWorkspaceSyncStatus("error");
+      setWorkspaceSyncError(
+        error?.message || "تعذر تحميل بيانات الحساب من قاعدة البيانات."
+      );
+      if (error?.status === 401) {
+        clearAuthToken();
+        writeStoredAuthUser(null);
+        setAuthUser(INITIAL_GUEST_AUTH);
+        setPatientVault(INITIAL_VAULT);
+        const guestWorkspace = readGuestWorkspace();
+        const guestSessions = guestWorkspace?.sessions?.length
+          ? guestWorkspace.sessions
+          : [createEmptySession(1)];
+        const resolvedGuestSessionId = resolveValidActiveSessionId(
+          guestSessions,
+          urlSessionId,
+          readStoredActiveSessionId("guest"),
+          guestWorkspace?.activeSessionId
+        );
+        setSessions(guestSessions);
+        setActiveSessionId(resolvedGuestSessionId);
+        writeStoredActiveSessionId("guest", resolvedGuestSessionId);
+        setSavedPasses(guestWorkspace?.savedPasses || []);
+        setPatientVault({
+          ...INITIAL_VAULT,
+          ...(guestWorkspace?.medicalProfile || {}),
+        });
+        setAuthStatus("guest");
+      } else {
+        const storedUser = readStoredAuthUser();
+        const tokenRole = readValidatedTokenRole();
+        if (storedUser) {
+          setAuthUser(storedUser);
+        } else if (tokenRole) {
+          setAuthUser((prev) => ({
+            ...prev,
+            mode: tokenRole === "admin" ? "admin" : "personal",
+            role: tokenRole,
+          }));
+        }
+        setAuthStatus("unavailable");
+        console.warn("Session restoration failed:", error?.message);
       }
     }
     restoreSession();
@@ -431,6 +610,7 @@ export default function AppProvider({ children }) {
       throw error;
     }
     setAuthUser(nextAuthUser);
+    writeStoredAuthUser(nextAuthUser);
     const remoteSessions = Array.isArray(accountWorkspace?.sessions)
       ? accountWorkspace.sessions
       : [];
@@ -445,18 +625,22 @@ export default function AppProvider({ children }) {
         : readUserHistoryFromStorage(nextAuthUser);
     const restoredSessions =
       remoteSessions.length > 0 ? remoteSessions : legacyHistory?.sessions || null;
+    const scopeKey = `user:${nextAuthUser.id}`;
     if (restoredSessions) {
-      setSessions(restoredSessions);
-      setActiveSessionId(
-        accountWorkspace?.active_session_id ||
-          legacyHistory?.activeSessionId ||
-          restoredSessions[0]?.id ||
-          null
+      const resolvedId = resolveValidActiveSessionId(
+        restoredSessions,
+        readStoredActiveSessionId(scopeKey),
+        accountWorkspace?.active_session_id,
+        legacyHistory?.activeSessionId
       );
+      setSessions(restoredSessions);
+      setActiveSessionId(resolvedId);
+      writeStoredActiveSessionId(scopeKey, resolvedId);
     } else {
       const fresh = createEmptySession(1);
       setSessions([fresh]);
       setActiveSessionId(fresh.id);
+      writeStoredActiveSessionId(scopeKey, fresh.id);
     }
     setSavedPasses(
       remotePasses.length || !legacyHistory ? remotePasses : legacyHistory.savedPasses
@@ -487,24 +671,27 @@ export default function AppProvider({ children }) {
   }, [applyAuthResponse]);
 
   const logout = useCallback(() => {
+    pendingWorkspaceSaveRef.current = null;
     const guestWorkspace = readGuestWorkspace();
     clearAuthToken();
+    writeStoredAuthUser(null);
     setAuthUser(INITIAL_GUEST_AUTH);
     setPatientVault({
       ...INITIAL_VAULT,
       ...(guestWorkspace?.medicalProfile || {}),
     });
     setAuthStatus("guest");
-    if (guestWorkspace?.sessions?.length) {
-      setSessions(guestWorkspace.sessions);
-      setActiveSessionId(
-        guestWorkspace.activeSessionId || guestWorkspace.sessions[0].id
-      );
-    } else {
-      const freshSession = createEmptySession(1);
-      setSessions([freshSession]);
-      setActiveSessionId(freshSession.id);
-    }
+    const guestSessions = guestWorkspace?.sessions?.length
+      ? guestWorkspace.sessions
+      : [createEmptySession(1)];
+    const resolvedGuestSessionId = resolveValidActiveSessionId(
+      guestSessions,
+      readStoredActiveSessionId("guest"),
+      guestWorkspace?.activeSessionId
+    );
+    setSessions(guestSessions);
+    setActiveSessionId(resolvedGuestSessionId);
+    writeStoredActiveSessionId("guest", resolvedGuestSessionId);
     setSavedPasses(guestWorkspace?.savedPasses || []);
     setWorkspaceSyncStatus("saved");
     setWorkspaceSyncError("");
@@ -545,8 +732,12 @@ export default function AppProvider({ children }) {
     const next = createEmptySession(sessions.length + 1);
     setSessions((prev) => [next, ...prev]);
     setActiveSessionId(next.id);
+    writeStoredActiveSessionId(
+      authStatus === "authenticated" && authUser?.id ? `user:${authUser.id}` : "guest",
+      next.id
+    );
     return next.id;
-  }, [sessions.length]);
+  }, [sessions.length, authStatus, authUser]);
 
   const deleteSession = useCallback((sessionId) => {
     const remainingSessions = sessions.filter((session) => session.id !== sessionId);
@@ -568,10 +759,14 @@ export default function AppProvider({ children }) {
 
     setSessions(nextSessions);
     setActiveSessionId(nextActiveSessionId);
+    writeStoredActiveSessionId(
+      authStatus === "authenticated" && authUser?.id ? `user:${authUser.id}` : "guest",
+      nextActiveSessionId
+    );
     setSavedPasses(nextSavedPasses);
 
     return { deleted: true, persisted: true };
-  }, [sessions, currentSessionId, savedPasses]);
+  }, [sessions, currentSessionId, savedPasses, authStatus, authUser]);
 
   const renameSession = useCallback((sessionId, rawTitle) => {
     const title = String(rawTitle || "").trim().slice(0, 60);
@@ -590,7 +785,11 @@ export default function AppProvider({ children }) {
 
   const selectSession = useCallback((sessionId) => {
     setActiveSessionId(sessionId);
-  }, []);
+    writeStoredActiveSessionId(
+      authStatus === "authenticated" && authUser?.id ? `user:${authUser.id}` : "guest",
+      sessionId
+    );
+  }, [authStatus, authUser]);
 
   const appendMessageToSession = useCallback((targetSessionId, messageObj, maybeTitle) => {
     setSessions((prev) =>
@@ -629,11 +828,6 @@ export default function AppProvider({ children }) {
       );
     },
     []
-  );
-
-  const activeSession = useMemo(
-    () => sessions.find((session) => session.id === currentSessionId) || sessions[0],
-    [sessions, currentSessionId]
   );
 
   const recordSavedPass = useCallback(({
@@ -762,6 +956,8 @@ export default function AppProvider({ children }) {
     modalState, openDoctorPass, closeDoctorPass, wipeAllMemory,
   ]);
 
-  return <AppContext.Provider value={value}>{children}</AppContext.Provider>;
+  return (
+    <AppContext.Provider value={value}>{children}</AppContext.Provider>
+  );
 }
 

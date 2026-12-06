@@ -1,5 +1,5 @@
-import { useState, useRef, useEffect } from "react";
-import { Link } from "react-router";
+import { useState, useRef, useEffect, useCallback } from "react";
+import { Link, useSearchParams } from "react-router";
 import TriageCard from "./TriageCard";
 import { mockResponses } from "../data/mockResponses";
 import { useApp } from "../context/appContext";
@@ -37,6 +37,48 @@ function getAudioExtension(mimeType) {
   return "webm";
 }
 
+const SESSION_DRAFT_PREFIX = "shefaguide_draft_v1:";
+
+function readSessionDraft(sessionId) {
+  if (typeof window === "undefined" || !sessionId) return "";
+  try {
+    return window.localStorage.getItem(`${SESSION_DRAFT_PREFIX}${sessionId}`) || "";
+  } catch {
+    return "";
+  }
+}
+
+function writeSessionDraft(sessionId, text) {
+  if (typeof window === "undefined" || !sessionId) return;
+  try {
+    const key = `${SESSION_DRAFT_PREFIX}${sessionId}`;
+    if (text && text.trim()) {
+      window.localStorage.setItem(key, text);
+    } else {
+      window.localStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore storage errors on restricted mobile browsers.
+  }
+}
+
+function clearSessionDraft(sessionId) {
+  if (typeof window === "undefined" || !sessionId) return;
+  try {
+    window.localStorage.removeItem(`${SESSION_DRAFT_PREFIX}${sessionId}`);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function joinTranscriptParts(...parts) {
+  return parts
+    .map((part) => String(part || "").trim())
+    .filter(Boolean)
+    .join(" ")
+    .slice(0, 1500);
+}
+
 export default function ChatInterface() {
   const {
     sessions,
@@ -57,10 +99,12 @@ export default function ChatInterface() {
     savedPasses,
   } = useApp();
 
-  const [input, setInput] = useState("");
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [input, setInput] = useState(() => readSessionDraft(activeSessionId));
   const [isLoading, setIsLoading] = useState(false);
   const [networkError, setNetworkError] = useState(null);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [sessionActionsId, setSessionActionsId] = useState(null);
   const [renamingSessionId, setRenamingSessionId] = useState(null);
   const [sessionTitleDraft, setSessionTitleDraft] = useState("");
@@ -69,6 +113,8 @@ export default function ChatInterface() {
   const [isRecording, setIsRecording] = useState(false);
   const [recordingSeconds, setRecordingSeconds] = useState(0);
   const [audioError, setAudioError] = useState(null);
+  const [voiceSupportNotice, setVoiceSupportNotice] = useState(null);
+  const [interimTranscript, setInterimTranscript] = useState("");
   const [hasVoiceDraft, setHasVoiceDraft] = useState(false);
 
   // Optional dev mock preview toggle
@@ -80,6 +126,9 @@ export default function ChatInterface() {
   const recordingControlRef = useRef(null);
   const recordingRequestIdRef = useRef(0);
   const recognitionRef = useRef(null);
+  const isRecordingRef = useRef(false);
+  const voiceBaseTextRef = useRef("");
+  const voiceFinalTextRef = useRef("");
   const liveTranscriptRef = useRef("");
   const recordingTimerRef = useRef(null);
   const chatScrollAnchorRef = useRef(null);
@@ -88,9 +137,48 @@ export default function ChatInterface() {
   const activeSessionIdRef = useRef(activeSessionId);
   const sessionActionsRef = useRef(null);
 
+  const resizeTextarea = useCallback(() => {
+    if (!textareaRef.current) return;
+    textareaRef.current.style.height = "auto";
+    textareaRef.current.style.height = `${Math.min(
+      textareaRef.current.scrollHeight,
+      140
+    )}px`;
+  }, []);
+
   useEffect(() => {
     activeSessionIdRef.current = activeSessionId;
   }, [activeSessionId]);
+
+  useEffect(() => {
+    if (!activeSessionId) return;
+    if (searchParams.get("session") !== activeSessionId) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.set("session", activeSessionId);
+      setSearchParams(nextParams, { replace: true });
+    }
+  }, [activeSessionId, searchParams, setSearchParams]);
+
+  const [trackedSessionId, setTrackedSessionId] = useState(activeSessionId);
+
+  if (trackedSessionId !== activeSessionId) {
+    const restoredDraft = readSessionDraft(activeSessionId);
+    setTrackedSessionId(activeSessionId);
+    setInput(restoredDraft);
+    setInterimTranscript("");
+  }
+
+  useEffect(() => {
+    const restoredDraft = readSessionDraft(activeSessionId);
+    liveTranscriptRef.current = restoredDraft;
+    voiceBaseTextRef.current = restoredDraft;
+    voiceFinalTextRef.current = "";
+    window.requestAnimationFrame(resizeTextarea);
+  }, [activeSessionId, resizeTextarea]);
+
+  useEffect(() => {
+    resizeTextarea();
+  }, [input, resizeTextarea]);
 
   useEffect(() => {
     if (!sessionActionsId) return undefined;
@@ -149,40 +237,41 @@ export default function ChatInterface() {
   function handleInputChange(event) {
     const val = event.target.value;
     setInput(val);
-    if (hasVoiceDraft) liveTranscriptRef.current = val;
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-      textareaRef.current.style.height = `${Math.min(
-        textareaRef.current.scrollHeight,
-        140
-      )}px`;
+    writeSessionDraft(activeSessionId, val);
+    if (hasVoiceDraft) {
+      liveTranscriptRef.current = val;
+      voiceBaseTextRef.current = val;
+      voiceFinalTextRef.current = "";
     }
+    resizeTextarea();
   }
 
   function handleNewSession() {
-    discardVoiceRecording({ clearInput: true });
+    discardVoiceRecording({ clearInput: false });
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
-    createNewSession();
-    setInput("");
+    const nextId = createNewSession();
+    setInput(readSessionDraft(nextId));
     setIsLoading(false);
     setNetworkError(null);
     setAudioError(null);
+    setVoiceSupportNotice(null);
     setSessionActionsId(null);
     setRenamingSessionId(null);
-    if (textareaRef.current) {
-      textareaRef.current.style.height = "auto";
-    }
+    setIsMobileSidebarOpen(false);
+    resizeTextarea();
   }
 
   function handleSelectSession(sessionId) {
-    discardVoiceRecording({ clearInput: true });
+    discardVoiceRecording({ clearInput: false });
     abortControllerRef.current?.abort();
     abortControllerRef.current = null;
     setIsLoading(false);
     setNetworkError(null);
     setAudioError(null);
+    setVoiceSupportNotice(null);
     setSessionActionsId(null);
+    setIsMobileSidebarOpen(false);
     selectSession(sessionId);
   }
 
@@ -227,6 +316,7 @@ export default function ChatInterface() {
     }
 
     const result = deleteSession(sessionId);
+    clearSessionDraft(sessionId);
     if (result.deleted && !result.persisted) {
       setNetworkError("تم تحديث المحادثة محلياً، لكن تعذر حفظ التغيير.");
     }
@@ -261,7 +351,12 @@ export default function ChatInterface() {
     };
 
     appendMessageToSession(targetSessionId, userMessage, text);
+    clearSessionDraft(targetSessionId);
     setInput("");
+    liveTranscriptRef.current = "";
+    voiceBaseTextRef.current = "";
+    voiceFinalTextRef.current = "";
+    setInterimTranscript("");
     if (textareaRef.current) {
       textareaRef.current.style.height = "auto";
     }
@@ -294,6 +389,7 @@ export default function ChatInterface() {
           triageData: response,
           patientComplaint: text,
           chatHistory: [...priorMessages, userMessage, assistantMessage],
+          sessionId: targetSessionId,
         });
       }
     } catch (err) {
@@ -322,6 +418,7 @@ export default function ChatInterface() {
         triageData: fallbackData,
         patientComplaint: text,
         chatHistory: [...priorMessages, userMessage, fallbackMessage],
+        sessionId: targetSessionId,
       });
     } finally {
       if (
@@ -354,65 +451,149 @@ export default function ChatInterface() {
   }
 
   function stopBrowserRecognition() {
+    isRecordingRef.current = false;
+    setInterimTranscript("");
     if (recognitionRef.current) {
+      const activeRecognition = recognitionRef.current;
+      recognitionRef.current = null;
       try {
-        recognitionRef.current.stop();
+        activeRecognition.stop();
       } catch {
         // Recognition may already have stopped.
       }
-      recognitionRef.current = null;
     }
   }
 
   function startBrowserRecognition(baseText) {
     const SpeechRecognition =
       window.SpeechRecognition || window.webkitSpeechRecognition;
-    if (!SpeechRecognition) return;
-
-    try {
-      const recognition = new SpeechRecognition();
-      recognition.lang = "ar-EG";
-      recognition.continuous = true;
-      recognition.interimResults = true;
-      recognition.onresult = (event) => {
-        if (recognitionRef.current !== recognition) return;
-        const transcript = Array.from(event.results)
-          .map((result) => result[0]?.transcript || "")
-          .filter(Boolean)
-          .join(" ")
-          .trim();
-        const combined = [baseText.trim(), transcript]
-          .filter(Boolean)
-          .join(" ")
-          .slice(0, 1500);
-        liveTranscriptRef.current = combined;
-        setInput(combined);
-      };
-      recognition.onerror = (event) => {
-        if (
-          recognitionRef.current === recognition &&
-          ["not-allowed", "service-not-allowed"].includes(event.error)
-        ) {
-          setAudioError(
-            "التعرف النصي من المتصفح غير متاح؛ يمكنك إرسال التسجيل الصوتي أو كتابة الأعراض."
-          );
-        }
-      };
-      recognitionRef.current = recognition;
-      recognition.start();
-    } catch {
-      recognitionRef.current = null;
+    if (!SpeechRecognition) {
+      setVoiceSupportNotice(
+        "التحويل الفوري للنص غير مدعوم في هذا المتصفح؛ يتم تسجيل الصوت لإرساله للمعالجة."
+      );
+      return;
     }
+
+    voiceBaseTextRef.current = String(baseText || "").trim();
+    voiceFinalTextRef.current = "";
+    setInterimTranscript("");
+    setVoiceSupportNotice(null);
+
+    const launchRecognition = () => {
+      try {
+        const recognition = new SpeechRecognition();
+        recognition.lang = "ar-EG";
+        recognition.continuous = true;
+        recognition.interimResults = true;
+        recognition.maxAlternatives = 1;
+
+        recognition.onresult = (event) => {
+          if (recognitionRef.current !== recognition) return;
+          const startIndex =
+            typeof event.resultIndex === "number" ? event.resultIndex : 0;
+          const interimParts = [];
+
+          for (let i = startIndex; i < event.results.length; i += 1) {
+            const result = event.results[i];
+            const segment = String(result?.[0]?.transcript || "").trim();
+            if (!segment) continue;
+
+            if (result.isFinal) {
+              const currentFinal = voiceFinalTextRef.current;
+              // Guard against Android Chrome re-emitting the trailing final segment.
+              if (
+                currentFinal !== segment &&
+                !currentFinal.endsWith(` ${segment}`)
+              ) {
+                voiceFinalTextRef.current = joinTranscriptParts(
+                  currentFinal,
+                  segment
+                );
+              }
+            } else {
+              interimParts.push(segment);
+            }
+          }
+
+          const interimText = interimParts.join(" ").trim();
+          const confirmedText = joinTranscriptParts(
+            voiceBaseTextRef.current,
+            voiceFinalTextRef.current
+          );
+          const combined = joinTranscriptParts(confirmedText, interimText);
+
+          liveTranscriptRef.current = combined;
+          setInterimTranscript(interimText);
+          setInput(combined);
+          writeSessionDraft(activeSessionIdRef.current, combined);
+        };
+
+        recognition.onerror = (event) => {
+          if (recognitionRef.current !== recognition) return;
+          if (event.error === "no-speech" || event.error === "aborted") {
+            return;
+          }
+          if (
+            ["not-allowed", "service-not-allowed", "audio-capture"].includes(
+              event.error
+            )
+          ) {
+            isRecordingRef.current = false;
+            recognitionRef.current = null;
+            setAudioError(
+              "التعرف النصي من المتصفح غير متاح؛ يمكنك إرسال التسجيل الصوتي أو كتابة الأعراض."
+            );
+            return;
+          }
+          setVoiceSupportNotice(
+            "تعذر التحويل الفوري للنص حالياً؛ يستمر التسجيل الصوتي ويمكنك إرساله مباشرة."
+          );
+        };
+
+        recognition.onend = () => {
+          if (recognitionRef.current !== recognition) return;
+          recognitionRef.current = null;
+          // Commit finalized speech before restarting on mobile browsers that stop on silence.
+          voiceBaseTextRef.current = joinTranscriptParts(
+            voiceBaseTextRef.current,
+            voiceFinalTextRef.current
+          );
+          voiceFinalTextRef.current = "";
+          setInterimTranscript("");
+
+          if (isRecordingRef.current) {
+            window.setTimeout(() => {
+              if (isRecordingRef.current && !recognitionRef.current) {
+                launchRecognition();
+              }
+            }, 150);
+          }
+        };
+
+        recognitionRef.current = recognition;
+        recognition.start();
+      } catch {
+        recognitionRef.current = null;
+        setVoiceSupportNotice(
+          "التحويل الفوري للنص غير متاح؛ يستمر التسجيل الصوتي ويمكنك إرساله مباشرة."
+        );
+      }
+    };
+
+    launchRecognition();
   }
 
   async function startRecording() {
     if (recordingControlRef.current) return;
     setAudioError(null);
+    setVoiceSupportNotice(null);
     const requestId = recordingRequestIdRef.current + 1;
     recordingRequestIdRef.current = requestId;
     const targetSessionId = activeSessionId;
     const startingText = input.trim();
     liveTranscriptRef.current = startingText;
+    voiceBaseTextRef.current = startingText;
+    voiceFinalTextRef.current = "";
 
     let stream = null;
     try {
@@ -438,6 +619,8 @@ export default function ChatInterface() {
           recorderOptions = { mimeType: "audio/webm;codecs=opus" };
         } else if (MediaRecorder.isTypeSupported("audio/webm")) {
           recorderOptions = { mimeType: "audio/webm" };
+        } else if (MediaRecorder.isTypeSupported("audio/mp4")) {
+          recorderOptions = { mimeType: "audio/mp4" };
         }
       }
       const mediaRecorder = recorderOptions
@@ -467,6 +650,8 @@ export default function ChatInterface() {
           recordingControlRef.current = null;
           clearRecordingTimer();
         }
+        isRecordingRef.current = false;
+        setInterimTranscript("");
         const action = control.action;
         if (action === "discard") return;
 
@@ -478,6 +663,7 @@ export default function ChatInterface() {
         if (action === "send") {
           const fallbackText = liveTranscriptRef.current.trim();
           setHasVoiceDraft(false);
+          clearSessionDraft(targetSessionId);
           if (audioBlob.size > 0) {
             await processRecordedAudio(audioBlob, fallbackText, targetSessionId);
           } else if (fallbackText) {
@@ -496,6 +682,7 @@ export default function ChatInterface() {
       };
 
       mediaRecorder.start(250);
+      isRecordingRef.current = true;
       setHasVoiceDraft(true);
       setIsRecording(true);
       setRecordingSeconds(0);
@@ -515,6 +702,7 @@ export default function ChatInterface() {
         }
         if (mediaStreamRef.current === stream) mediaStreamRef.current = null;
       }
+      isRecordingRef.current = false;
       console.warn("Microphone access error:", err);
       setAudioError(
         "تعذر الوصول إلى الميكروفون. يرجى التحقق من أذونات المتصفح أو كتابة الأعراض نصياً."
@@ -531,6 +719,18 @@ export default function ChatInterface() {
       control.recorder.pause();
       clearRecordingTimer();
       stopBrowserRecognition();
+      const confirmed = joinTranscriptParts(
+        voiceBaseTextRef.current,
+        voiceFinalTextRef.current,
+        interimTranscript
+      );
+      if (confirmed) {
+        liveTranscriptRef.current = confirmed;
+        voiceBaseTextRef.current = confirmed;
+        voiceFinalTextRef.current = "";
+        setInput(confirmed);
+        writeSessionDraft(activeSessionIdRef.current, confirmed);
+      }
       setIsRecording(false);
       setHasVoiceDraft(true);
     } catch (err) {
@@ -545,8 +745,11 @@ export default function ChatInterface() {
     try {
       control.recorder.resume();
       setAudioError(null);
+      isRecordingRef.current = true;
       setIsRecording(true);
-      startBrowserRecognition(liveTranscriptRef.current);
+      const currentText = input.trim() || liveTranscriptRef.current;
+      liveTranscriptRef.current = currentText;
+      startBrowserRecognition(currentText);
       recordingTimerRef.current = setInterval(() => {
         setRecordingSeconds((seconds) => seconds + 1);
       }, 1000);
@@ -559,11 +762,14 @@ export default function ChatInterface() {
   function sendVoiceRecording() {
     const control = recordingControlRef.current;
     if (!control || isRecording) return;
-    const fallbackText = liveTranscriptRef.current.trim();
+    const fallbackText = (input.trim() || liveTranscriptRef.current).trim();
+    liveTranscriptRef.current = fallbackText;
     control.action = "send";
     clearRecordingTimer();
     stopBrowserRecognition();
     setAudioError(null);
+    setVoiceSupportNotice(null);
+    clearSessionDraft(control.sessionId);
     setInput("");
     setIsLoading(true);
     setHasVoiceDraft(false);
@@ -577,7 +783,10 @@ export default function ChatInterface() {
       mediaRecorderRef.current = null;
       mediaStreamRef.current = null;
       setIsLoading(false);
-      if (fallbackText) setInput(fallbackText);
+      if (fallbackText) {
+        setInput(fallbackText);
+        writeSessionDraft(control.sessionId, fallbackText);
+      }
       setAudioError("تعذر تجهيز التسجيل؛ النص المحوّل ما زال متاحاً للإرسال.");
     }
   }
@@ -607,9 +816,13 @@ export default function ChatInterface() {
     }
     setIsRecording(false);
     setHasVoiceDraft(false);
+    setInterimTranscript("");
     if (clearInput) {
       setInput("");
       liveTranscriptRef.current = "";
+      voiceBaseTextRef.current = "";
+      voiceFinalTextRef.current = "";
+      clearSessionDraft(activeSessionIdRef.current);
       if (textareaRef.current) textareaRef.current.style.height = "auto";
     }
   }
@@ -704,6 +917,7 @@ export default function ChatInterface() {
             triageData,
             patientComplaint: complaintText,
             chatHistory: [...priorMessages, resolvedUserMessage, assistantMessage],
+            sessionId: targetSessionId,
           });
         }
       } catch (err) {
@@ -746,6 +960,7 @@ export default function ChatInterface() {
                 triageData: textResponse,
                 patientComplaint: cleanFallback,
                 chatHistory: [...priorMessages, userMessage, assistantMessage],
+                sessionId: targetSessionId,
               });
             }
             return;
@@ -779,6 +994,7 @@ export default function ChatInterface() {
             triageData: fallbackData,
             patientComplaint: cleanFallback,
             chatHistory: [...priorMessages, userMessage, fallbackMessage],
+            sessionId: targetSessionId,
           });
         }
       } finally {
@@ -821,23 +1037,45 @@ export default function ChatInterface() {
   );
 
   return (
-    <div className="flex min-h-0 flex-1 bg-[#F8FAFC] dark:bg-[#0F172A]">
+    <div className="relative flex min-h-0 flex-1 bg-[#F8FAFC] dark:bg-[#0F172A]">
+      {isMobileSidebarOpen && (
+        <div
+          aria-hidden="true"
+          onClick={() => setIsMobileSidebarOpen(false)}
+          className="fixed inset-0 z-30 bg-slate-900/40 backdrop-blur-[1px] md:hidden print:hidden"
+        />
+      )}
+
       {/* Collapsible Right-Side Chat History Sidebar (RTL Right Edge) */}
       <aside
         aria-label="سجل المحادثات المؤقت"
         className={`shrink-0 flex-col border-e border-slate-200 bg-white transition-all dark:border-slate-800 dark:bg-slate-900 print:hidden ${
-          isSidebarOpen ? "hidden md:flex md:w-72" : "hidden"
+          isMobileSidebarOpen
+            ? "fixed inset-y-0 start-0 z-40 flex w-72 max-w-[85vw] shadow-2xl md:static md:z-auto md:shadow-none"
+            : isSidebarOpen
+            ? "hidden md:flex md:w-72"
+            : "hidden"
         }`}
       >
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 space-y-3">
-          <button
-            type="button"
-            onClick={handleNewSession}
-            className="flex w-full items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
-          >
-            <span>+</span>
-            <span>محادثة جديدة</span>
-          </button>
+        <div className="p-3 md:p-4 border-b border-slate-200 dark:border-slate-800 space-y-2.5 md:space-y-3">
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleNewSession}
+              className="flex flex-1 items-center justify-center gap-2 rounded-2xl bg-[#0D9488] px-4 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-xs hover:bg-teal-700 transition-colors cursor-pointer"
+            >
+              <span>+</span>
+              <span>محادثة جديدة</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setIsMobileSidebarOpen(false)}
+              aria-label="إغلاق سجل المحادثات"
+              className="md:hidden flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-xs font-bold text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300 cursor-pointer"
+            >
+              ✕
+            </button>
+          </div>
 
           {hasVaultContext && (
             <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-3 py-2 text-[11px] text-emerald-900 dark:border-emerald-800/60 dark:bg-emerald-950/40 dark:text-emerald-200">
@@ -1014,8 +1252,8 @@ export default function ChatInterface() {
       {/* Main Gemini-Style Chat Workspace */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Workspace Toolbar */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white/80 px-4 py-2.5 dark:border-slate-800 dark:bg-slate-900/80 print:hidden">
-          <div className="flex items-center gap-2">
+        <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 bg-white/80 px-3 py-1.5 md:gap-2 md:px-4 md:py-2.5 dark:border-slate-800 dark:bg-slate-900/80 print:hidden">
+          <div className="flex min-w-0 items-center gap-1.5 md:gap-2">
             <button
               type="button"
               onClick={() => setIsSidebarOpen((v) => !v)}
@@ -1025,21 +1263,29 @@ export default function ChatInterface() {
             </button>
             <button
               type="button"
+              onClick={() => setIsMobileSidebarOpen((v) => !v)}
+              aria-expanded={isMobileSidebarOpen}
+              className="md:hidden inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+            >
+              <span>السجل ({sessions.length})</span>
+            </button>
+            <button
+              type="button"
               onClick={handleNewSession}
-              className="md:hidden inline-flex items-center gap-1 rounded-xl bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
+              className="md:hidden inline-flex items-center gap-1 rounded-xl bg-[#0D9488] px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
             >
               <span>+ محادثة جديدة</span>
             </button>
-            <span className="font-en rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+            <span className="font-en truncate max-w-[105px] sm:max-w-none rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300 md:px-2.5 md:py-1 md:text-[11px]">
               {activeSessionId}
             </span>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-1.5 md:gap-2">
             <button
               type="button"
               onClick={() => setIsDemoMode((v) => !v)}
-              className={`rounded-xl px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+              className={`rounded-xl px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer md:px-3 md:py-1.5 md:text-xs ${
                 isDemoMode
                   ? "border border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
                   : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
@@ -1095,7 +1341,7 @@ export default function ChatInterface() {
         {audioError && (
           <aside
             role="alert"
-            className="shrink-0 flex items-center justify-between border-b border-amber-200 bg-amber-50 px-4 py-2 text-xs font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200 print:hidden"
+            className="shrink-0 flex items-center justify-between border-b border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-semibold text-amber-800 dark:border-amber-900 dark:bg-amber-950/60 dark:text-amber-200 md:px-4 md:py-2 print:hidden"
           >
             <span>🎙️ {audioError}</span>
             <button
@@ -1108,14 +1354,31 @@ export default function ChatInterface() {
           </aside>
         )}
 
+        {voiceSupportNotice && !audioError && (
+          <aside
+            role="status"
+            aria-live="polite"
+            className="shrink-0 flex items-center justify-between border-b border-indigo-200 bg-indigo-50 px-3 py-1.5 text-[11px] font-semibold text-indigo-900 dark:border-indigo-900 dark:bg-indigo-950/50 dark:text-indigo-200 md:px-4 md:py-2 md:text-xs print:hidden"
+          >
+            <span>ℹ️ {voiceSupportNotice}</span>
+            <button
+              type="button"
+              onClick={() => setVoiceSupportNotice(null)}
+              className="font-bold cursor-pointer"
+            >
+              ✕
+            </button>
+          </aside>
+        )}
+
         {/* Chat Scroll Stream */}
         <section
           role="log"
           aria-label="رسائل المحادثة"
           aria-live="polite"
-          className="min-h-0 flex-1 overflow-y-auto px-4 py-6 sm:px-6"
+          className="min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-6 md:py-6"
         >
-          <div className="mx-auto max-w-4xl space-y-6">
+          <div className="mx-auto max-w-4xl space-y-3 md:space-y-6">
             {isDemoMode && (
               <div className="rounded-3xl border-2 border-dashed border-amber-300 bg-amber-50/40 p-4 dark:border-amber-700 dark:bg-amber-950/20">
                 <span className="mb-2 inline-block rounded-md bg-amber-200 px-2.5 py-0.5 text-[10px] font-bold text-amber-950">
@@ -1133,16 +1396,16 @@ export default function ChatInterface() {
 
             {/* Gemini-Style Empty State with Quick-Start Egyptian Arabic Chips */}
             {messages.length === 0 && !isDemoMode && (
-              <div className="py-10 text-center space-y-6">
-                <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-3xl bg-gradient-to-br from-[#0D9488] to-[#4F46E5] text-3xl text-white shadow-lg shadow-teal-600/20">
+              <div className="py-4 text-center space-y-3.5 md:py-10 md:space-y-6">
+                <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0D9488] to-[#4F46E5] text-2xl text-white shadow-lg shadow-teal-600/20 md:h-16 md:w-16 md:rounded-3xl md:text-3xl">
                   🩺
                 </div>
 
-                <div className="space-y-2">
-                  <h1 className="text-2xl sm:text-3xl font-black text-slate-900 dark:text-white">
+                <div className="space-y-1.5 md:space-y-2">
+                  <h1 className="text-xl font-black text-slate-900 dark:text-white sm:text-2xl md:text-3xl">
                     أهلاً بك في مساحة الفرز الذكي
                   </h1>
-                  <p className="mx-auto max-w-xl text-sm leading-7 text-slate-600 dark:text-slate-300">
+                  <p className="mx-auto max-w-xl text-xs leading-6 text-slate-600 dark:text-slate-300 md:text-sm md:leading-7">
                     اوصف أعراضك بالعامية المصرية أو اضغط على زر الصوت البنفسجي
                     بالأسفل. جميع النتائج تعتمد على فحص علامات الخطر أولاً ثم
                     التوجيه الطبي الموثق.
@@ -1150,13 +1413,13 @@ export default function ChatInterface() {
                 </div>
 
                 {/* Clickable Egyptian Arabic Quick-Start Chips */}
-                <div className="mx-auto grid max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2 text-start">
+                <div className="mx-auto grid max-w-2xl grid-cols-1 gap-2 sm:grid-cols-2 md:gap-2.5 text-start">
                   {SUGGESTION_CHIPS.map((chip) => (
                     <button
                       key={chip.label}
                       type="button"
                       onClick={() => submitTriageText(chip.text)}
-                      className="rounded-2xl border border-slate-200 bg-white p-3.5 shadow-xs hover:border-[#0D9488] hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-teal-600 dark:hover:bg-teal-950/30 transition-all cursor-pointer"
+                      className="rounded-2xl border border-slate-200 bg-white p-2.5 shadow-xs hover:border-[#0D9488] hover:bg-teal-50/50 dark:border-slate-800 dark:bg-slate-900 dark:hover:border-teal-600 dark:hover:bg-teal-950/30 transition-all cursor-pointer md:p-3.5"
                     >
                       <div className="text-xs font-extrabold text-[#0D9488] dark:text-teal-400">
                         {chip.label}
@@ -1204,7 +1467,11 @@ export default function ChatInterface() {
                         sessionId={activeSessionId}
                         hospitalCacheId={message.id}
                         onSelectClarifyingQuestion={(q) => {
-                          setInput((prev) => (prev ? `${prev} — ${q}: ` : `${q}: `));
+                          setInput((prev) => {
+                            const nextVal = prev ? `${prev} — ${q}: ` : `${q}: `;
+                            writeSessionDraft(activeSessionId, nextVal);
+                            return nextVal;
+                          });
                           textareaRef.current?.focus();
                         }}
                       />
@@ -1240,23 +1507,33 @@ export default function ChatInterface() {
         </section>
 
         {/* Bottom Gemini-Style Input Bar + Animated Indigo Voice Orb */}
-        <footer className="shrink-0 border-t border-slate-200 bg-white px-4 py-3.5 dark:border-slate-800 dark:bg-slate-900 print:hidden">
+        <footer className="shrink-0 border-t border-slate-200 bg-white px-3 py-2 md:px-4 md:py-3.5 dark:border-slate-800 dark:bg-slate-900 print:hidden">
           <div className="mx-auto max-w-4xl">
             {isRecording && (
-              <div className="mb-3 flex items-center justify-between rounded-2xl border border-indigo-300 bg-indigo-50 px-4 py-2 text-indigo-950 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-100">
-                <div className="flex items-center gap-2.5">
-                  <span className="h-3 w-3 rounded-full bg-red-600 animate-ping" />
-                  <span className="text-xs sm:text-sm font-bold">
-                    جاري التسجيل الصوتي ({recordingSeconds} ثانية)... تحدث بوضوح بالعامية
-                  </span>
+              <div className="mb-2 md:mb-3 rounded-2xl border border-indigo-300 bg-indigo-50 px-3 py-1.5 md:px-4 md:py-2 text-indigo-950 dark:border-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-100">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <span className="h-2.5 w-2.5 md:h-3 md:w-3 shrink-0 rounded-full bg-red-600 animate-ping" />
+                    <span className="text-xs sm:text-sm font-bold">
+                      جاري التسجيل الصوتي ({recordingSeconds} ثانية)... تحدث بوضوح بالعامية
+                    </span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={pauseRecording}
+                    className="shrink-0 rounded-xl bg-red-600 px-3 py-1 md:px-3.5 md:py-1.5 text-xs font-extrabold text-white hover:bg-red-700 cursor-pointer"
+                  >
+                    إيقاف مؤقت
+                  </button>
                 </div>
-                <button
-                  type="button"
-                  onClick={pauseRecording}
-                  className="rounded-xl bg-red-600 px-3.5 py-1.5 text-xs font-extrabold text-white hover:bg-red-700 cursor-pointer"
-                >
-                  إيقاف مؤقت
-                </button>
+                {interimTranscript && (
+                  <p
+                    aria-live="polite"
+                    className="mt-1.5 truncate rounded-lg bg-white/80 px-2.5 py-1 text-[11px] font-medium text-indigo-900 dark:bg-slate-900/70 dark:text-indigo-200"
+                  >
+                    {interimTranscript}
+                  </p>
+                )}
               </div>
             )}
 
@@ -1264,17 +1541,17 @@ export default function ChatInterface() {
               <div
                 role="status"
                 aria-live="polite"
-                className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-4 py-2 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
+                className="mb-2 md:mb-3 flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-amber-300 bg-amber-50 px-3 py-1.5 md:px-4 md:py-2 text-amber-950 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-100"
               >
                 <span className="text-xs sm:text-sm font-bold">
                   التسجيل متوقف مؤقتاً. راجع النص أو استكمل التسجيل، ثم اختر طريقة الإرسال.
                 </span>
-                <div className="flex flex-wrap gap-2">
+                <div className="flex flex-wrap gap-1.5 md:gap-2">
                   <button
                     type="button"
                     onClick={resumeRecording}
                     disabled={isLoading}
-                    className="rounded-xl border border-amber-400 px-3 py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
+                    className="rounded-xl border border-amber-400 px-2.5 py-1 md:px-3 md:py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
                   >
                     استكمال التسجيل
                   </button>
@@ -1282,7 +1559,7 @@ export default function ChatInterface() {
                     type="button"
                     onClick={sendVoiceRecording}
                     disabled={isLoading}
-                    className="rounded-xl bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
+                    className="rounded-xl bg-[#0D9488] px-2.5 py-1 md:px-3 md:py-1.5 text-xs font-bold text-white hover:bg-teal-700 cursor-pointer disabled:opacity-50"
                   >
                     إرسال التسجيل الصوتي
                   </button>
@@ -1290,7 +1567,7 @@ export default function ChatInterface() {
                     type="button"
                     onClick={() => discardVoiceRecording({ clearInput: true })}
                     disabled={isLoading}
-                    className="rounded-xl border border-amber-400 px-3 py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
+                    className="rounded-xl border border-amber-400 px-2.5 py-1 md:px-3 md:py-1.5 text-xs font-bold hover:bg-amber-100 dark:hover:bg-amber-900 cursor-pointer disabled:opacity-50"
                   >
                     مسح التسجيل
                   </button>
@@ -1303,7 +1580,7 @@ export default function ChatInterface() {
                 وصف الأعراض
               </label>
 
-              <div className="flex items-end gap-2.5 rounded-2xl border border-slate-300 bg-slate-50/70 p-2 focus-within:border-[#0D9488] focus-within:ring-2 focus-within:ring-teal-100 dark:border-slate-700 dark:bg-slate-800/80 dark:focus-within:ring-teal-900/40">
+              <div className="flex items-end gap-1.5 md:gap-2.5 rounded-2xl border border-slate-300 bg-slate-50/70 p-1.5 md:p-2 focus-within:border-[#0D9488] focus-within:ring-2 focus-within:ring-teal-100 dark:border-slate-700 dark:bg-slate-800/80 dark:focus-within:ring-teal-900/40">
                 <textarea
                   ref={textareaRef}
                   id="symptoms"
@@ -1318,7 +1595,7 @@ export default function ChatInterface() {
                   }
                   maxLength={1500}
                   disabled={isLoading || isRecording}
-                  className="min-w-0 flex-1 resize-none bg-transparent px-3 py-2 text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60 dark:text-white"
+                  className="min-w-0 flex-1 resize-none bg-transparent px-2 py-1.5 md:px-3 md:py-2 text-sm leading-6 text-slate-900 outline-none placeholder:text-slate-400 disabled:opacity-60 dark:text-white"
                 />
 
                 {/* Animated Circular Indigo Voice Orb */}
@@ -1346,7 +1623,7 @@ export default function ChatInterface() {
                       ? "استكمال التسجيل الصوتي"
                       : "التحدث بالصوت (Voice Orb)"
                   }
-                  className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-full text-white shadow-md transition-all cursor-pointer disabled:opacity-50 ${
+                  className={`flex h-10 w-10 md:h-11 md:w-11 shrink-0 items-center justify-center rounded-full text-white shadow-md transition-all cursor-pointer disabled:opacity-50 ${
                     isRecording
                       ? "bg-red-600 ring-4 ring-red-300 animate-pulse"
                       : "bg-[#4F46E5] hover:bg-indigo-700 voice-orb-idle"
@@ -1378,23 +1655,23 @@ export default function ChatInterface() {
                 <button
                   type="submit"
                   disabled={!input.trim() || isLoading || isRecording}
-                  className="shrink-0 rounded-xl bg-[#0D9488] px-4 py-2.5 text-sm font-extrabold text-white shadow-xs hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50 transition-colors cursor-pointer"
+                  className="shrink-0 rounded-xl bg-[#0D9488] px-3 py-2 md:px-4 md:py-2.5 text-xs md:text-sm font-extrabold text-white shadow-xs hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-50 transition-colors cursor-pointer"
                 >
                   إرسال
                 </button>
               </div>
 
-              <div className="mt-2 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
+              <div className="mt-1.5 md:mt-2 flex items-center justify-between gap-2 text-[10px] leading-4 md:text-[11px] text-slate-500 dark:text-slate-400">
                 <span>
                   {authStatus === "authenticated"
                     ? "🔒 تُحفظ محادثات حسابك على هذا المتصفح فقط؛ تجنب كتابة اسمك أو رقم هاتفك ويمكنك حذف الجلسة من القائمة."
                     : "🔒 لا تكتب اسمك أو رقم هاتفك — المحادثة مؤقتة وتختفي عند إغلاق التبويب."}
                 </span>
-                <span className="font-en" dir="ltr">
+                <span className="font-en shrink-0" dir="ltr">
                   {input.length}/1500
                 </span>
               </div>
-              <p className="mt-1 text-[10px] leading-5 text-slate-400">
+              <p className="mt-0.5 md:mt-1 text-[10px] leading-4 md:leading-5 text-slate-400">
                 عند إرسال التسجيل، يُرسل الصوت إلى مزود تحويل الكلام إلى نص المُعدّ على الخادم؛ راجع النص الظاهر قبل الإرسال.
               </p>
             </form>

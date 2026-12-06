@@ -12,7 +12,15 @@ const AUTH_TOKEN_STORAGE_KEY = "shefaguide_access_token";
 
 export function getAuthToken() {
   try {
-    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || "";
+    const persisted = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (persisted) return persisted;
+    const legacySessionToken = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (legacySessionToken) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, legacySessionToken);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      return legacySessionToken;
+    }
+    return "";
   } catch {
     return "";
   }
@@ -20,10 +28,15 @@ export function getAuthToken() {
 
 export function setAuthToken(token) {
   try {
-    if (token) window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-    else window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
   } catch (error) {
-    console.warn("Unable to store the authentication token for this tab:", error);
+    console.warn("Unable to persist the authentication token:", error);
   }
 }
 
@@ -108,12 +121,17 @@ export function fetchAccountWorkspace() {
   });
 }
 
-export function saveAccountWorkspace(payload, tokenOverride = getAuthToken()) {
+export function saveAccountWorkspace(
+  payload,
+  tokenOverride = getAuthToken(),
+  options = {}
+) {
   const token = tokenOverride;
   if (!token) return Promise.reject(new Error("No active session"));
   return authRequest("/api/v1/auth/workspace", {
     method: "PUT",
     body: JSON.stringify(payload),
+    keepalive: Boolean(options.keepalive),
     headers: { Authorization: `Bearer ${token}` },
   });
 }

@@ -34,11 +34,15 @@ Configuration (`app.core.config.Settings`, so values load from `.env` under uvic
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
+import os
 import secrets
+import tempfile
 from datetime import UTC, datetime, timedelta
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 import bcrypt
@@ -64,7 +68,7 @@ from app.db.models import PatientProfile, User, UserRole
 logger = logging.getLogger("shefaguide.auth")
 
 JWT_ALGORITHM: str = "HS256"
-DEFAULT_TOKEN_EXPIRE_MINUTES: int = 24 * 60
+DEFAULT_TOKEN_EXPIRE_MINUTES: int = 7 * 24 * 60
 BCRYPT_ROUNDS: int = 12
 BCRYPT_MAX_PASSWORD_BYTES: int = 72
 MIN_PASSWORD_LENGTH: int = 8
@@ -78,10 +82,29 @@ INVALID_CREDENTIALS_MESSAGE: str = "Invalid email or password"
 @lru_cache(maxsize=1)
 def _generated_secret() -> str:
     logger.warning(
-        "SECURITY WARNING: JWT_SECRET_KEY is unset; using a random per-process secret. "
-        "Tokens will stop working on restart. Set JWT_SECRET_KEY in production."
+        "SECURITY WARNING: JWT_SECRET_KEY is unset; using a stable local fallback secret. "
+        "Set JWT_SECRET_KEY in production."
     )
-    return secrets.token_urlsafe(48)
+    candidate_dirs = [Path(".cache"), Path(tempfile.gettempdir()) / "shefaguide"]
+    for directory in candidate_dirs:
+        key_path = directory / "jwt_fallback_secret"
+        try:
+            if key_path.is_file():
+                existing = key_path.read_text(encoding="utf-8").strip()
+                if len(existing) >= 32:
+                    return existing
+            directory.mkdir(parents=True, exist_ok=True)
+            generated = secrets.token_urlsafe(48)
+            key_path.write_text(generated, encoding="utf-8")
+            try:
+                os.chmod(key_path, 0o600)
+            except OSError:
+                pass
+            return generated
+        except OSError:
+            continue
+    seed = f"{settings.DATABASE_URL}|{settings.SUPERVISOR_API_KEY}|shefaguide-jwt-fallback"
+    return hashlib.sha256(seed.encode("utf-8")).hexdigest()
 
 
 def jwt_auth_configured() -> bool:
