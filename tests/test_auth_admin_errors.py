@@ -782,6 +782,8 @@ def test_forgot_password_and_reset_flow(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    monkeypatch.delenv("MAILJET_API_KEY", raising=False)
+    monkeypatch.delenv("MAILJET_SECRET_KEY", raising=False)
     monkeypatch.setattr(settings, "SMTP_USER", "")
     monkeypatch.setattr(settings, "SMTP_PASS", "")
 
@@ -872,3 +874,72 @@ def test_reset_password_rejects_expired_otp(
         json={"email": PATIENT["email"], "otp": "123456", "new_password": "new-s3cret-pass"},
     )
     assert res.status_code == 400
+
+
+def test_send_password_reset_email_uses_mailjet_when_configured(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MAILJET_API_KEY", "mj-pub-key")
+    monkeypatch.setenv("MAILJET_SECRET_KEY", "mj-sec-key")
+    monkeypatch.setattr(settings, "SMTP_FROM", "")
+    monkeypatch.setattr(settings, "SMTP_USER", "smtp@example.com")
+    monkeypatch.setattr(settings, "SMTP_PASS", "smtp-pass")
+
+    calls: list[dict[str, object]] = []
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    def _fake_post(url: str, **kwargs: object) -> _FakeResponse:
+        calls.append({"url": url, **kwargs})
+        return _FakeResponse()
+
+    def _fail_smtp(*args: object, **kwargs: object) -> None:
+        raise AssertionError("smtplib should not be called when Mailjet keys are set")
+
+    monkeypatch.setattr(auth.httpx, "post", _fake_post)
+    monkeypatch.setattr(auth.smtplib, "SMTP", _fail_smtp)
+    monkeypatch.setattr(auth.smtplib, "SMTP_SSL", _fail_smtp)
+
+    _run(auth.send_password_reset_email("patient@example.com", "654321"))
+
+    assert len(calls) == 1
+    call = calls[0]
+    assert call["url"] == "https://api.mailjet.com/v3.1/send"
+    assert call["auth"] == ("mj-pub-key", "mj-sec-key")
+    payload = call["json"]
+    assert isinstance(payload, dict)
+    messages = payload["Messages"]
+    assert len(messages) == 1
+    msg = messages[0]
+    assert msg["From"] == {"Email": "shefaguide.ai@gmail.com", "Name": "ShefaGuide AI"}
+    assert msg["To"] == [{"Email": "patient@example.com"}]
+    assert "654321" in msg["TextPart"]
+    assert "654321" in msg["HTMLPart"]
+
+
+def test_send_password_reset_email_mailjet_uses_smtp_from_override(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MAILJET_API_KEY", "mj-pub-key")
+    monkeypatch.setenv("MAILJET_SECRET_KEY", "mj-sec-key")
+    monkeypatch.setattr(settings, "SMTP_FROM", "noreply@shefaguide.ai")
+
+    captured_from: list[dict[str, str]] = []
+
+    class _FakeResponse:
+        def raise_for_status(self) -> None:
+            return None
+
+    def _fake_post(url: str, **kwargs: object) -> _FakeResponse:
+        payload = kwargs["json"]
+        assert isinstance(payload, dict)
+        captured_from.append(payload["Messages"][0]["From"])
+        return _FakeResponse()
+
+    monkeypatch.setattr(auth.httpx, "post", _fake_post)
+
+    _run(auth.send_password_reset_email("patient@example.com", "112233"))
+
+    assert captured_from == [{"Email": "noreply@shefaguide.ai", "Name": "ShefaGuide AI"}]

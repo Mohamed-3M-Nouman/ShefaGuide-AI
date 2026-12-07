@@ -49,6 +49,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import bcrypt
+import httpx
 import jwt
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -410,8 +411,62 @@ def _normalize_utc(dt: datetime) -> datetime:
     return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
 
 
+def _build_password_reset_email_content(otp: str) -> tuple[str, str, str]:
+    """Build (subject, text_body, html_body) for the password reset OTP email."""
+    subject = "ShefaGuide AI — رمز إعادة تعيين كلمة المرور | Password Reset OTP"
+    text_body = (
+        f"مرحباً،\n\n"
+        f"رمز التحقق الخاص بإعادة تعيين كلمة المرور في شفاء جايد (ShefaGuide AI) هو: {otp}\n"
+        f"هذا الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط.\n\n"
+        f"Hello,\n"
+        f"Your ShefaGuide AI password reset verification code is: {otp}\n"
+        f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n"
+    )
+    html_body = f"""
+        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #0D9488; margin-top: 0;">شفاء جايد AI — إعادة تعيين كلمة المرور</h2>
+          <p style="color: #334155; font-size: 15px;">استخدم رمز التحقق التالي لإعادة تعيين كلمة المرور الخاصة بحسابك:</p>
+          <div style="background: #f0fdfa; border: 1px dashed #0D9488; border-radius: 10px; padding: 14px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0f172a; direction: ltr;">
+            {otp}
+          </div>
+          <p style="color: #64748b; font-size: 13px; margin-top: 14px;">الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.</p>
+          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
+          <p dir="ltr" style="color: #475569; font-size: 13px;">Your ShefaGuide AI password reset code is <strong>{otp}</strong> (valid for {OTP_EXPIRE_MINUTES} minutes).</p>
+        </div>
+        """
+    return subject, text_body, html_body
+
+
 def _send_password_reset_email_sync(recipient_email: str, otp: str) -> None:
-    """Send the 6-digit OTP via SMTP, or log it clearly when SMTP is unconfigured locally."""
+    """Send the 6-digit OTP via Mailjet HTTP API, falling back to SMTP or local logging."""
+    mailjet_api_key = os.getenv("MAILJET_API_KEY", "").strip()
+    mailjet_secret_key = os.getenv("MAILJET_SECRET_KEY", "").strip()
+
+    if mailjet_api_key and mailjet_secret_key:
+        from_email = (
+            (settings.SMTP_FROM or os.getenv("SMTP_FROM", "")).strip()
+            or "shefaguide.ai@gmail.com"
+        )
+        subject, text_body, html_body = _build_password_reset_email_content(otp)
+        response = httpx.post(
+            "https://api.mailjet.com/v3.1/send",
+            auth=(mailjet_api_key, mailjet_secret_key),
+            json={
+                "Messages": [
+                    {
+                        "From": {"Email": from_email, "Name": "ShefaGuide AI"},
+                        "To": [{"Email": recipient_email}],
+                        "Subject": subject,
+                        "TextPart": text_body,
+                        "HTMLPart": html_body,
+                    }
+                ]
+            },
+            timeout=15.0,
+        )
+        response.raise_for_status()
+        return
+
     smtp_host = (settings.SMTP_HOST or "").strip()
     smtp_user = (settings.SMTP_USER or "").strip()
     smtp_pass = (settings.SMTP_PASS or "").strip()
@@ -427,33 +482,13 @@ def _send_password_reset_email_sync(recipient_email: str, otp: str) -> None:
         )
         return
 
+    subject, text_body, html_body = _build_password_reset_email_content(otp)
     msg = EmailMessage()
-    msg["Subject"] = "ShefaGuide AI — رمز إعادة تعيين كلمة المرور | Password Reset OTP"
+    msg["Subject"] = subject
     msg["From"] = smtp_from
     msg["To"] = recipient_email
-    msg.set_content(
-        f"مرحباً،\n\n"
-        f"رمز التحقق الخاص بإعادة تعيين كلمة المرور في شفاء جايد (ShefaGuide AI) هو: {otp}\n"
-        f"هذا الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط.\n\n"
-        f"Hello,\n"
-        f"Your ShefaGuide AI password reset verification code is: {otp}\n"
-        f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n"
-    )
-    msg.add_alternative(
-        f"""
-        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
-          <h2 style="color: #0D9488; margin-top: 0;">شفاء جايد AI — إعادة تعيين كلمة المرور</h2>
-          <p style="color: #334155; font-size: 15px;">استخدم رمز التحقق التالي لإعادة تعيين كلمة المرور الخاصة بحسابك:</p>
-          <div style="background: #f0fdfa; border: 1px dashed #0D9488; border-radius: 10px; padding: 14px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0f172a; direction: ltr;">
-            {otp}
-          </div>
-          <p style="color: #64748b; font-size: 13px; margin-top: 14px;">الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.</p>
-          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
-          <p dir="ltr" style="color: #475569; font-size: 13px;">Your ShefaGuide AI password reset code is <strong>{otp}</strong> (valid for {OTP_EXPIRE_MINUTES} minutes).</p>
-        </div>
-        """,
-        subtype="html",
-    )
+    msg.set_content(text_body)
+    msg.add_alternative(html_body, subtype="html")
 
     if smtp_port == 465:
         with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
