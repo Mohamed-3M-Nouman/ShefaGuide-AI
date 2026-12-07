@@ -86,6 +86,11 @@ async function authRequest(path, options = {}) {
         : formatErrorDetail(data, fallbackMsg)
     );
     error.status = response.status;
+    try {
+      error.detail = data?.detail ?? null;
+    } catch {
+      error.detail = null;
+    }
     throw error;
   }
   return data;

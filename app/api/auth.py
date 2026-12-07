@@ -61,10 +61,10 @@ from app.core.config import settings
 from app.core.regions import EGYPT_GOVERNORATES
 from app.db import crud as db_crud
 from app.db.crud import (
+    consume_email_verification_otp,
     create_email_verification_otp,
     create_session_factory,
     create_user,
-    consume_email_verification_otp,
     ensure_admin_user,
     get_latest_active_email_verification_otp,
     get_user_by_email,

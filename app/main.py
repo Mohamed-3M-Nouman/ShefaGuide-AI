@@ -41,6 +41,7 @@ from app.core.config import configure_langsmith_tracing, settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
 from app.core.regions import normalize_governorate
 from app.core.sse import escalation_broadcaster
+from app.db.models import User
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
 from app.schemas.admin import (
     AdminAnalyticsResponse,
@@ -69,9 +70,7 @@ from app.schemas.triage import (
     VoiceTriageRequest,
     VoiceTriageResponse,
 )
-from app.db.models import User
-from app.services import triage_service
-from app.services import email_service
+from app.services import email_service, triage_service
 from app.services.triage_service import create_fallback_triage_response
 from app.voice import decode_audio_base64, ensure_spoken_disclaimer, voice_adapter
 

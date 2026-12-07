@@ -218,6 +218,9 @@ export default function AuthPage() {
         setPassword("");
         setShowPassword(false);
         if (response?.verification_required) {
+          if (response.email) {
+            setEmail(response.email);
+          }
           setVerifyMode(true);
           setVerifyOtp("");
           setFormNotice("");
@@ -227,6 +230,8 @@ export default function AuthPage() {
           );
         } else if (response?.access_token) {
           navigate(response.role === 'admin' ? '/dashboard' : '/profile', { replace: true });
+        } else {
+          setFormNotice("استجابة المصادقة من الخادم غير مكتملة.");
         }
       }
     } catch (error) {
@@ -258,15 +263,12 @@ export default function AuthPage() {
     setIsSubmitting(true);
     try {
       const response = await verifyEmailWithOtp({ email: email.trim(), otp: trimmedOtp });
+      const applied = await applyAuthResponse(response);
       setVerifyMode(false);
       setVerifyOtp("");
       setVerifyStatusMsg("");
-      if (response?.access_token && response?.user && response?.role) {
-        const applied = await applyAuthResponse(response);
-        navigate(applied.role === "admin" ? "/dashboard" : "/profile", { replace: true });
-      } else {
-        setActiveTab("login");
-      }
+      setFormNotice("");
+      navigate(applied.role === "admin" ? "/dashboard" : "/profile", { replace: true });
     } catch (error) {
       setFormNotice(error?.message || "رمز التحقق غير صحيح أو منتهي الصلاحية.");
     } finally {

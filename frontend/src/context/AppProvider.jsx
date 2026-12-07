@@ -667,7 +667,11 @@ export default function AppProvider({ children }) {
   }, [applyAuthResponse]);
 
   const signup = useCallback(async (payload) => {
-    return applyAuthResponse(await signupPatient(payload));
+    const response = await signupPatient(payload);
+    if (response?.verification_required) {
+      return response;
+    }
+    return applyAuthResponse(response);
   }, [applyAuthResponse]);
 
   const logout = useCallback(() => {
