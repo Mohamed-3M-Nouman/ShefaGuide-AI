@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 import time
 from threading import RLock
@@ -430,8 +431,11 @@ def _reset_gemini_keys() -> None:
     global _gemini_key_pool, _gemini_key_current_idx, _gemini_key_exhausted
     # Directly parse from settings.GEMINI_API_KEYS or settings.GEMINI_API_KEY
     # to support monkeypatch/test scenarios
-    # Priority: GEMINI_API_KEYS > GEMINI_API_KEY (from settings)
-    keys_str = (getattr(settings, "GEMINI_API_KEYS", "") or "").strip()
+    # Priority: settings object first (for monkeypatch compat), then env var
+    keys_str_settings = (getattr(settings, "GEMINI_API_KEYS", "") or "").strip()
+    keys_str_env = (os.getenv("GEMINI_API_KEYS") or "").strip()
+    keys_str = keys_str_settings if keys_str_settings else keys_str_env
+
     if keys_str:
         _gemini_key_pool = [k.strip() for k in keys_str.split(",") if k.strip()]
         # Remove duplicates while preserving order
@@ -443,8 +447,10 @@ def _reset_gemini_keys() -> None:
                 unique_pool.append(k)
         _gemini_key_pool = unique_pool
     else:
-        # Fall back to GEMINI_API_KEY (single key) from settings
-        base_key = (getattr(settings, "GEMINI_API_KEY", "") or "").strip()
+        # Fall back to GEMINI_API_KEY (single key) - settings first for monkeypatch compat
+        base_key_settings = (getattr(settings, "GEMINI_API_KEY", "") or "").strip()
+        base_key_env = (os.getenv("GEMINI_API_KEY") or "").strip()
+        base_key = base_key_settings if base_key_settings else base_key_env
         if base_key:
             _gemini_key_pool = [base_key]
         else:
@@ -495,8 +501,10 @@ def _build_default_gemini_llm() -> Any | None:
     marked as exhausted and the next key in the pool is tried. If all keys are exhausted,
     falls back to SovereignEG or deterministic safe fallback.
     Only rotates if there are multiple keys in the pool; single key fails fast.
+    Caches the LLM instance per active key to avoid recreating on every call.
     """
     global _gemini_key_pool, _gemini_key_current_idx, _gemini_key_exhausted
+    global _CACHED_LLM_SIG, _CACHED_LLM
     _reset_gemini_keys()
 
     if not _gemini_key_pool:
@@ -510,7 +518,10 @@ def _build_default_gemini_llm() -> Any | None:
             _log_gemini_runtime_mode(False, "placeholder or empty Gemini API key")
             return None
         gemini_timeout = max(10.0, get_verifier_timeout())
-
+        sig = (active_key, settings.GEMINI_MODEL, gemini_timeout)
+        with _LLM_CACHE_LOCK:
+            if _CACHED_LLM is not None and _CACHED_LLM_SIG == sig:
+                return _CACHED_LLM
         try:
             from langchain_google_genai import ChatGoogleGenerativeAI
 
@@ -521,6 +532,9 @@ def _build_default_gemini_llm() -> Any | None:
                 timeout=gemini_timeout,
                 max_retries=0,
             )
+            with _LLM_CACHE_LOCK:
+                _CACHED_LLM_SIG = sig
+                _CACHED_LLM = llm
             _log_gemini_runtime_mode(True, "key #1 (single key)")
             return llm
         except Exception as exc:
@@ -548,6 +562,10 @@ def _build_default_gemini_llm() -> Any | None:
         return None
 
     gemini_timeout = max(10.0, get_verifier_timeout())
+    sig = (active_key, settings.GEMINI_MODEL, gemini_timeout)
+    with _LLM_CACHE_LOCK:
+        if _CACHED_LLM is not None and _CACHED_LLM_SIG == sig:
+            return _CACHED_LLM
 
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
@@ -559,6 +577,9 @@ def _build_default_gemini_llm() -> Any | None:
             timeout=gemini_timeout,
             max_retries=0,
         )
+        with _LLM_CACHE_LOCK:
+            _CACHED_LLM_SIG = sig
+            _CACHED_LLM = llm
         _log_gemini_runtime_mode(True, f"key #{active_index + 1}")
         return llm
     except Exception as exc:
@@ -662,6 +683,7 @@ def _invoke_with_sovereigneg_fallback_and_provider(
             # If primary_llm was auto-built, mark the current key as exhausted
             if primary_llm is None:
                 _mark_gemini_key_exhausted(_get_active_gemini_key_index() or 0)
+                _GEMINI_CB.record_failure(exc)
             logger.warning(
                 "Primary Google Gemini unavailable/exhausted; falling back to SovereignEG... (%s: %s)",
                 tool_name,

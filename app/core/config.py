@@ -95,10 +95,11 @@ def _parse_gemini_api_keys() -> list[str]:
             return unique_keys
 
     # Step 2: Check if GEMINI_API_KEY is set (from env or settings for monkeypatch compat)
-    # Priority: env var > settings object
+    # When env var is empty (e.g., test monkeypatch scenario), fall back to settings.GEMINI_API_KEY
     base_key_env = (os.getenv("GEMINI_API_KEY") or "").strip()
     base_key_settings = (getattr(settings_obj, "GEMINI_API_KEY", "") or "").strip() if settings_obj else ""
-    base_key = base_key_env if base_key_env else base_key_settings
+    # Use env var if set, otherwise settings; if both empty, base_key is empty
+    base_key = base_key_env or base_key_settings
 
     # Step 3: Fall back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, ... only if base is not set
     # (from either env or settings)
