@@ -413,17 +413,20 @@ def _normalize_utc(dt: datetime) -> datetime:
 
 def _build_password_reset_email_content(otp: str) -> tuple[str, str, str]:
     """Build (subject, text_body, html_body) for the password reset OTP email."""
-    subject = "ShefaGuide AI — رمز إعادة تعيين كلمة المرور | Password Reset OTP"
+    subject = "ShefaGuide AI — رمز التحقق لإعادة تعيين كلمة المرور"
     text_body = (
         f"مرحباً،\n\n"
         f"رمز التحقق الخاص بإعادة تعيين كلمة المرور في شفاء جايد (ShefaGuide AI) هو: {otp}\n"
         f"هذا الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط.\n\n"
         f"Hello,\n"
         f"Your ShefaGuide AI password reset verification code is: {otp}\n"
-        f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n"
+        f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n\n"
+        f"إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان. للدعم: shefaguide.ai@gmail.com\n"
+        f"If you did not request this code, you can safely ignore this email. Support: shefaguide.ai@gmail.com\n"
     )
     html_body = f"""
         <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <img src="https://shefa-guide-ai.vercel.app/email-logo.png" alt="ShefaGuide AI" width="68" height="68" style="display:block; margin:0 auto 12px auto; border-radius:14px;" />
           <h2 style="color: #0D9488; margin-top: 0;">شفاء جايد AI — إعادة تعيين كلمة المرور</h2>
           <p style="color: #334155; font-size: 15px;">استخدم رمز التحقق التالي لإعادة تعيين كلمة المرور الخاصة بحسابك:</p>
           <div style="background: #f0fdfa; border: 1px dashed #0D9488; border-radius: 10px; padding: 14px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0f172a; direction: ltr;">
@@ -432,6 +435,9 @@ def _build_password_reset_email_content(otp: str) -> tuple[str, str, str]:
           <p style="color: #64748b; font-size: 13px; margin-top: 14px;">الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.</p>
           <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
           <p dir="ltr" style="color: #475569; font-size: 13px;">Your ShefaGuide AI password reset code is <strong>{otp}</strong> (valid for {OTP_EXPIRE_MINUTES} minutes).</p>
+          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
+          <p style="color: #64748b; font-size: 12px; margin: 0;">إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان. للدعم: shefaguide.ai@gmail.com</p>
+          <p dir="ltr" style="color: #64748b; font-size: 12px; margin: 6px 0 0 0;">If you did not request this code, you can safely ignore this email. Support: shefaguide.ai@gmail.com</p>
         </div>
         """
     return subject, text_body, html_body
@@ -455,6 +461,7 @@ def _send_password_reset_email_sync(recipient_email: str, otp: str) -> None:
                 "Messages": [
                     {
                         "From": {"Email": from_email, "Name": "ShefaGuide AI"},
+                        "Reply-To": from_email,
                         "To": [{"Email": recipient_email}],
                         "Subject": subject,
                         "TextPart": text_body,

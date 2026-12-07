@@ -316,6 +316,11 @@ export default function AuthPage() {
                       {resetStatusMsg}
                     </p>
                   )}
+                  {resetStatusMsg && (
+                    <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+                      في حال عدم وصول الرسالة إلى البريد الوارد (Inbox) خلال دقيقة، يرجى مراجعة مجلد الرسائل غير المرغوب فيها (Spam) وتعليمها كرسالة آمنة.
+                    </p>
+                  )}
                   <div>
                     <label htmlFor="reset-otp" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
                       رمز التحقق (6 أرقام)
