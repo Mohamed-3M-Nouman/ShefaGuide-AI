@@ -475,6 +475,9 @@ export default function TriageCard({
     disclaimer_ar,
     escalation_triggered,
     escalation_note,
+    interim_self_care_tips_ar = [],
+    warning_signs_ar = [],
+    follow_up_guidance_ar,
   } = response;
 
   const redFlags =
@@ -815,6 +818,40 @@ export default function TriageCard({
           {rationale_ar}
         </p>
 
+        {interim_self_care_tips_ar.length > 0 || warning_signs_ar.length > 0 || follow_up_guidance_ar ? (
+          <div className="mt-4 rounded-2xl border border-teal-100 bg-teal-50/60 p-4 dark:border-teal-900/60 dark:bg-teal-950/30">
+            {interim_self_care_tips_ar.length > 0 && (
+              <>
+                <h3 className="text-xs sm:text-sm font-extrabold text-teal-950 dark:text-teal-200">
+                  🛡️ إرشادات أمان مؤقتة لحين زيارة الطبيب
+                </h3>
+                <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                  {interim_self_care_tips_ar.map((tip, index) => (
+                    <li key={`self-care-${index}`}>{tip}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {warning_signs_ar.length > 0 && (
+              <>
+                <h3 className="text-xs sm:text-sm font-extrabold text-red-950 dark:text-red-200 mt-3">
+                  🚨 علامات خطر تستدعي التوجه للطوارئ فوراً
+                </h3>
+                <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                  {warning_signs_ar.map((sign, index) => (
+                    <li key={`warning-${index}`}>{sign}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {follow_up_guidance_ar && (
+              <p className="mt-3 text-sm text-slate-700 dark:text-slate-300 italic">
+                {follow_up_guidance_ar}
+              </p>
+            )}
+          </div>
+        ) : null}
+
         <div className="mt-4 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/30">
           <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950 dark:text-indigo-200">
             🩺 أسئلة سريعة لمساعدتك في توضيح حالتك:
@@ -926,6 +963,40 @@ export default function TriageCard({
         {recommended_specialty}
       </h2>
       <p className="mt-2.5 text-sm sm:text-base leading-8">{rationale_ar}</p>
+
+      {interim_self_care_tips_ar.length > 0 || warning_signs_ar.length > 0 || follow_up_guidance_ar ? (
+        <div className="mt-4 rounded-2xl border border-teal-100 bg-teal-50/60 p-4 dark:border-teal-900/60 dark:bg-teal-950/30">
+          {interim_self_care_tips_ar.length > 0 && (
+            <>
+              <h3 className="text-xs sm:text-sm font-extrabold text-teal-950 dark:text-teal-200">
+                🛡️ إرشادات أمان مؤقتة لحين زيارة الطبيب
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                {interim_self_care_tips_ar.map((tip, index) => (
+                  <li key={`self-care-${index}`}>{tip}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {warning_signs_ar.length > 0 && (
+            <>
+              <h3 className="text-xs sm:text-sm font-extrabold text-red-950 dark:text-red-200 mt-3">
+                🚨 علامات خطر تستدعي التوجه للطوارئ فوراً
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                {warning_signs_ar.map((sign, index) => (
+                  <li key={`warning-${index}`}>{sign}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {follow_up_guidance_ar && (
+            <p className="mt-3 text-sm text-slate-700 dark:text-slate-300 italic">
+              {follow_up_guidance_ar}
+            </p>
+          )}
+        </div>
+      ) : null}
 
       {/* Level 4 Emergency Callout with clickable tel:123 */}
       {isEmergency && (

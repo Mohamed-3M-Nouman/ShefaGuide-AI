@@ -664,13 +664,21 @@ def safe_rejection_node(state: TriageState) -> TriageState:
 
 
 def greeting_fast_path_node(state: TriageState) -> TriageState:
-    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/farewells without burning clinical turns."""
+    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/farewells without burning clinical turns.
+
+    If there is active clinical context (turn_count > 0 or conversation_context), inject the
+    active clinical summary and interim care reminder instead of a generic cold-start template,
+    and keep relevant citations.
+    """
     session_id = state.get("session_id", "fallback-session")
     current_turn = state.get("current_turn_scrubbed") or state.get("scrubbed_input", "")
     turn_count = int(state.get("turn_count", 0) or 0)
+    conversation_context = str(state.get("conversation_context", "") or "")
     specialty, questions, rationale_ar = build_greeting_response_fields(current_turn)
     norm_turn = normalize_arabic(current_turn)
     is_farewell_or_thanks = bool(_FAREWELL_OR_THANKS_SEARCH_RE.search(norm_turn))
+
+    has_active_clinical_context = bool(turn_count > 0 and conversation_context.strip())
 
     if is_farewell_or_thanks:
         questions = []
@@ -678,6 +686,15 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
             rationale_ar = FAREWELL_THANKS_RATIONALE_AR
         else:
             rationale_ar = FAREWELL_CLOSING_RATIONALE_AR
+    elif has_active_clinical_context:
+        # Inject active clinical context so follow-up greetings don't lose context.
+        rationale_ar = (
+            "أهلاً بيك مرة تانية! إحنا مكملين متابعة حالتك. "
+            f"{conversation_context.strip()[:600]} "
+            "لو في أي أعراض جديدة أو تفاصيل إضافية تحب تضيفها اتفضل اكتبها، "
+            "وأذكر لو ظهرت أي علامات خطر تستدعي التوجه للطوارئ فوراً."
+        )
+        questions = []
     elif turn_count > 0:
         rationale_ar = FOLLOWUP_GREETING_RATIONALE_AR
         questions = []
@@ -696,6 +713,15 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
         citations=citations,
         disclaimer_ar=DEFAULT_DISCLAIMER_AR,
         escalation_triggered=False,
+        interim_self_care_tips_ar=[
+            "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+            "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+        ],
+        warning_signs_ar=[
+            "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+            "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+        ],
+        follow_up_guidance_ar="يرجى وصف أي أعراض جسدية تشعر بها حالياً ومتى بدأت، حتى أستطيع توجيهك للتخصص المناسب.",
     )
 
     return {
@@ -753,10 +779,32 @@ def retrieve_guidelines_node(state: TriageState) -> TriageState:
     }
 
 
-# Pluggable clinical assessment hook and optional injected LLM for structured tools
+# Pluggable clinical assessment hook and optional injected LLM for structured tools.
+# Supports both the backward-compatible 6-tuple and the enriched 9-tuple:
+#   6-tuple: (category, specialty, urgency, citations, clarifying_questions, rationale)
+#   9-tuple: (category, specialty, urgency, citations, clarifying_questions, rationale,
+#             interim_self_care_tips_ar, warning_signs_ar, follow_up_guidance_ar)
 ClinicalAssessorHook = Callable[
     [TriageState],
-    tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str | None],
+    tuple[
+        SymptomCategory,
+        str,
+        UrgencyLevel,
+        list[SourceCitation],
+        list[str],
+        str,
+    ]
+    | tuple[
+        SymptomCategory,
+        str,
+        UrgencyLevel,
+        list[SourceCitation],
+        list[str],
+        str,
+        list[str],
+        list[str],
+        str | None,
+    ],
 ]
 
 _injected_agent_llm: Any | None = None
@@ -770,7 +818,17 @@ def set_agent_llm(llm: Any | None) -> None:
 
 def _default_clinical_assessor(
     state: TriageState,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str | None]:
+) -> tuple[
+    SymptomCategory,
+    str,
+    UrgencyLevel,
+    list[SourceCitation],
+    list[str],
+    str,
+    list[str],
+    list[str],
+    str | None,
+]:
     """Default clinical assessor invoking `symptom_severity_tool` and `specialty_mapping_tool`."""
     from app.agent.tools import assess_with_agent_tools
 
@@ -1132,13 +1190,57 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
     verified_output: dict[str, Any] | None = None
 
     if _clinical_assessor_hook is not _default_clinical_assessor:
-        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-            _clinical_assessor_hook(state)
-        )
+        hook_result = _clinical_assessor_hook(state)
+        if len(hook_result) == 9:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+                interim_self_care_tips_ar,
+                warning_signs_ar,
+                follow_up_guidance_ar,
+            ) = hook_result
+        else:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = hook_result
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
     elif _injected_agent_llm is not None:
-        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-            _default_clinical_assessor(state)
-        )
+        hook_result = _default_clinical_assessor(state)
+        if len(hook_result) == 9:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+                interim_self_care_tips_ar,
+                warning_signs_ar,
+                follow_up_guidance_ar,
+            ) = hook_result
+        else:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = hook_result
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
     else:
         dual_tuple, gr_out, gr_dict = _invoke_dual_llm_pipeline(state)
         if dual_tuple is not None:
@@ -1152,19 +1254,38 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
                 gemma_assessment,
                 verified_output,
             ) = dual_tuple
+            interim_self_care_tips_ar = list(
+                (verified_output or {}).get("interim_self_care_tips_ar", []) or []
+            )
+            warning_signs_ar = list(
+                (verified_output or {}).get("warning_signs_ar", []) or []
+            )
+            follow_up_guidance_ar = (
+                (verified_output or {}).get("follow_up_guidance_ar")
+                if isinstance(verified_output, dict)
+                else None
+            )
         else:
             if gr_dict is not None:
                 gemma_assessment = gr_dict
             from app.agent.tools import assess_with_agent_tools
 
-            category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-                assess_with_agent_tools(
-                    state,
-                    llm=None,
-                    skip_gemma=True,
-                    precomputed_gemma_analysis=gr_out,
-                )
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = assess_with_agent_tools(
+                state,
+                llm=None,
+                skip_gemma=True,
+                precomputed_gemma_analysis=gr_out,
             )
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
 
     # Enforce Supremacy Rule: deterministic rule urgency can never be downgraded by LLM urgency
     final_urgency = apply_supremacy_rule(rule_urgency, llm_urgency)
@@ -1244,6 +1365,9 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         citations=final_citations,
         disclaimer_ar=DEFAULT_DISCLAIMER_AR,
         escalation_triggered=escalation_triggered,
+        interim_self_care_tips_ar=list(interim_self_care_tips_ar or [])[:4],
+        warning_signs_ar=list(warning_signs_ar or [])[:4],
+        follow_up_guidance_ar=follow_up_guidance_ar,
     )
 
     result_state: TriageState = {

@@ -101,10 +101,15 @@ SPECIALTY_SYSTEM_PROMPT: str = (
     '   - اجعل `recommended_specialty_ar` حرفياً: "مساعد الفرز الطبي المبدئي (يرجى وصف الأعراض)".\n'
     '   - اجعل `clarifying_questions` بالعامية المصرية: ["تحب تحكيلي بتحس بأي أعراض دلوقتي؟", "الأعراض دي بدأت معاك من امتى؟"].\n'
     "ب) الأعراض البسيطة أو الجولة الأولى (دورة الحوار 1 وبدون علامات خطر طارئة):\n"
-    "   - طمئن المريض أولاً وتفاعل مع شكواه بكلام مصري دافئ، ثم اطرح 1 إلى 2 سؤال توضيحي قصير بالعامية المصرية خاص بأعراض المريض فقط (ولا تكرر أي سؤال سبق طرحه).\n"
+    "   - طمئن المريض أولاً وتفاعل مع شكواه بكلام مصري دافئ، ثم اكتب `rationale_ar` بشرح إكلينيكيempathetic من 3 إلى 5 جمل واضحة بالعامية المصرية.\n"
+    "   - أضف 2 إلى 4 نصائح أمان مؤقتة غير دوائية في `interim_self_care_tips_ar` (مثل: الراحة، شرب الماء، تجنب المجهود الشاق، تجنب المحفزات — ولا تذكر أي أسماء أدوية أو جرعات).\n"
+    "   - أضف 2 إلى 4 علامات خطر في `warning_signs_ar` تستدعي التوجه للطوارئ فوراً أو الاتصال بالإسعاف (123).\n"
+    "   - أضف `follow_up_guidance_ar` يوجه المريض لما يفعله حتى يصل للطبيب.\n"
+    "   - اطرح 1 إلى 2 سؤال توضيحي قصير بالعامية المصرية خاص بأعراض المريض فقط (ولا تكرر أي سؤال سبق طرحه).\n"
     "ج) الجولة النهائية (الدورة 2 فأكثر بعد وضوح الأعراض، أو عند اكتمال وصف الأعراض السريرية):\n"
     "   - وجّه بدقة إلى التخصص الطبي الأنسب باللغة العربية بالاستناد إلى المراجع الطبية المتاحة (`selected_doc_ids`).\n"
     "   - اكتب `rationale_ar` بالعامية المصرية المطمئنة موضحاً سبب ملاءمة هذا التخصص لأعراضه وما يفضل أن يذكره للطبيب عند الكشف.\n"
+    "   - أضف `interim_self_care_tips_ar` و`warning_signs_ar` و`follow_up_guidance_ar` حتى لو كانت الجولة نهائية.\n"
     "   - اترك `clarifying_questions` قائمة فارغة `[]` لإعلام الواجهة بأن الحوار اكتمل وإظهار بطاقة الإحالة النهائية.\n"
     "- يُمنع منعاً باتاً إصدار تشخيص مرضي نهائي أو ذكر أي أسماء أدوية أو مضادات حيوية أو مسكنات أو جرعات."
 )
@@ -114,7 +119,10 @@ COMBINED_TRIAGE_SYSTEM_PROMPT: str = (
     "قواعد إضافية مهمة للحوار متعدد الجولات:\n"
     "- راجع سجل المحادثة (`سجل الجولات`) لفهم الإجابات المختصرة مثل 'أه من امبارح' أو 'لأ' بناءً على السؤال السابق.\n"
     "- لا تكرر أبداً أي سؤال موجود في قائمة `الأسئلة المطروحة سابقاً`.\n"
-    "- إذا كانت `دورة الحوار >= 2` والأعراض أصبحت واضحة أو أجاب المريض على الأسئلة السابقة، اجعل `clarifying_questions` قائمة فارغة `[]` وقدّم إحالة نهائية واضحة."
+    "- إذا كانت `دورة الحوار >= 2` والأعراض أصبحت واضحة أو أجاب المريض على الأسئلة السابقة، اجعل `clarifying_questions` قائمة فارغة `[]` وقدّم إحالة نهائية واضحة.\n"
+    "- في كل استجابة سريرية (بما في ذلك المتابعة)، يجب أن تحتوي `rationale_ar` على 3 إلى 5 جمل واضحة ومطمئنة بالعامية المصرية، ولا تكون جملة واحدة عامة مختصرة.\n"
+    "- يجب أن تحتوي كل استجابة سريرية على `interim_self_care_tips_ar` (2 إلى 4 نصائح أمان مؤقتة غير دوائية) و`warning_signs_ar` (2 إلى 4 علامات خطر تستدعي الطوارئ) و`follow_up_guidance_ar` (توجيه سياقي للجولة التالية).\n"
+    "- إذا سأل المريض عن نصائح للحفاظ على نفسه حتى يصل للطبيب (مثل: 'أعمل إيه لحد ما أوصل للدكتور؟')، أجب بـ `interim_self_care_tips_ar` و`warning_signs_ar` و`follow_up_guidance_ar` بشكل غني ومحدد لأعراضه، ولا تقتصر على ترحيب عام."
 )
 
 
@@ -162,6 +170,18 @@ class SpecialtyMappingOutput(BaseModel):
         max_length=3,
         description="Up to 3 follow-up clarifying questions in Arabic.",
     )
+    interim_self_care_tips_ar: list[str] = Field(
+        default_factory=list,
+        description="Safe, non-prescriptive interim self-care tips in Egyptian Arabic (rest, hydration, posture, avoiding triggers/exertion — strictly NO drug names or dosages).",
+    )
+    warning_signs_ar: list[str] = Field(
+        default_factory=list,
+        description="Specific escalation red flags to watch for in Egyptian Arabic, directing to 123 / nearest ER if they appear.",
+    )
+    follow_up_guidance_ar: str | None = Field(
+        default=None,
+        description="Context-aware follow-up guidance for the next turn in Egyptian Arabic.",
+    )
     selected_doc_ids: list[str] = Field(
         default_factory=list,
         description="IDs of clinical guideline documents supporting the referral.",
@@ -204,6 +224,18 @@ class CombinedTriageAssessmentOutput(BaseModel):
         default_factory=list,
         max_length=3,
         description="Up to 3 follow-up clarifying questions in Egyptian Arabic, or [] when resolved.",
+    )
+    interim_self_care_tips_ar: list[str] = Field(
+        default_factory=list,
+        description="Safe, non-prescriptive interim self-care tips in Egyptian Arabic (rest, hydration, posture, avoiding triggers/exertion — strictly NO drug names or dosages).",
+    )
+    warning_signs_ar: list[str] = Field(
+        default_factory=list,
+        description="Specific escalation red flags to watch for in Egyptian Arabic, directing to 123 / nearest ER if they appear.",
+    )
+    follow_up_guidance_ar: str | None = Field(
+        default=None,
+        description="Context-aware follow-up guidance for the next turn in Egyptian Arabic.",
     )
     selected_doc_ids: list[str] = Field(
         default_factory=list,
@@ -767,6 +799,84 @@ _CATEGORY_QUESTIONS_EG: dict[SymptomCategory, list[str]] = {
     ],
 }
 
+_CATEGORY_SELF_CARE_TIPS: dict[SymptomCategory, list[str]] = {
+    SymptomCategory.CARDIOPULMONARY: [
+        "احصل على راحة كافية وتجنب المجهود الشاق أو صعود السلالم حتى تزور الطبيب.",
+        "اجلس بوضعية مريحة وتجنب الاستلقاء المسطح إذا كان التنفس صعباً؛ استخدم وسادة إضافية تحت رأسك.",
+        "تجنب التدخين والتعرض للغبار أو الروائح القوية التي قد تزيد من ضيق التنفس.",
+        "راقب معدل تنفسك وإذا شعرت بأنك غير قادر على إكمال جملة بسبب ضيق التنفس، توجه للطوارئ فوراً.",
+    ],
+    SymptomCategory.GASTROINTESTINAL: [
+        "اشرب كميات كافية من السوائل لتجنب الجفاف، خاصة إذا كان هناك إسهال أو قيء.",
+        "تجنب الأطعمة الدسمة، الحارة، والمقليات حتى تزور الطبيب وتعرف سبب الأعراض.",
+        "تناول وجبات صغيرة وخفيفة على فترات بدلاً من وجبات كبيرة وثقيلة.",
+        "تجنب الاستلقاء فوراً بعد الأكل؛ انتظر على الأقل ساعة قبل النوم.",
+    ],
+    SymptomCategory.NEUROLOGICAL_ENT_OPHTH: [
+        "احصل على راحة في غرفة هادئة ومظلمة إذا كنت تعاني من صداع أو حساسية للضوء.",
+        "تجنب قيادة السيارة أو تشغيل machinery إذا كنت تشعر بدوخة أو زغللة في النظر.",
+        "اشرب الماء بانتظام وتجنب تخطي الوجبات لمنع انخفاض سكر الدم الذي قد يزيد الدوخة.",
+        "لا تمسح أو تفرك العينين إذا كانت حمراء أو مؤلمة؛ راجع طبيب العيون فوراً.",
+    ],
+    SymptomCategory.MUSCULOSKELETAL: [
+        "احصل على راحة وتجنب الحركة التي تزيد من الألم حتى يتم تقييمك من قبل أخصائي.",
+        "استخدم كمادات باردة على المنطقة المصابة لمدة 15–20 دقيقة لتقليل التورم والألم.",
+        "حافظ على وضعية جلوس ووقوف صحيحة وتجنب حمل أوزان ثقيلة.",
+        "قم بحركات تمدد خفيفة جداً فقط إذا لم تزيد من الألم؛ لا تجبر العضلة على الحركة.",
+    ],
+    SymptomCategory.SYSTEMIC_FEVER_DERM: [
+        "اشرب كميات كافية من الماء والسوائل الدافئة للمساعدة في خفض درجة الحرارة وترطيب الجسم.",
+        "ارتدِ ملابس خفيفة ومريحة وتجنب الأغطية السميكة إذا كنت تشعر بالحرارة.",
+        "استخدم كمادات ماء فاتر على الجبهة والرقبة للمساعدة في تخفيف الحمى الخفيفة.",
+        "تجنب خدش الطفح الجلدي أو وضع أي كريمات أو مراهم دون استشارة الطبيب.",
+    ],
+    SymptomCategory.UNKNOWN: [
+        "احصل على راحة وراقب أعراضك؛ إذا زادت أو ظهرت أعراض جديدة، راجع الطبيب فوراً.",
+        "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى يتم تقييم حالتك.",
+        "سجل متى بدأت الأعراض وما الذي يزيدها أو يخففها لتخبر الطبيب به عند الكشف.",
+        "تجنب تناول أي أدوية من تلقاء نفسك قبل استشارة الطبيب المختص.",
+    ],
+}
+
+_CATEGORY_WARNING_SIGNS: dict[SymptomCategory, list[str]] = {
+    SymptomCategory.CARDIOPULMONARY: [
+        "ألم شديد أو ضاغط في الصدر يستمر أكثر من بضع دقائق أو ينتشر للذراع أو الفك أو الظهر.",
+        "ضيق تنفس شديد يمنعك من إكمال جملة أو التحدث بشكل طبيعي.",
+        "زرقة في الشفاه أو الأطراف، أو تعرق بارد مفاجئ مع دوخة أو إغماء.",
+        "سعال دم أو بلغم مصحوب بالدم.",
+    ],
+    SymptomCategory.GASTROINTESTINAL: [
+        "قيء دم أو براز أسود أو مصحوب بالدم.",
+        "ألم بطني شديد ومفاجئ لا يتحسن أو يزداد سوءاً.",
+        "عدم القدرة على إخراج gases أو براز مع انتفاخ بطني شديد.",
+        "اصفرار في العينين أو الجلد مع ألم في الجانب الأيمن من البطن.",
+    ],
+    SymptomCategory.NEUROLOGICAL_ENT_OPHTH: [
+        "صداع مفاجئ وشديد جداً (أقوى صداع في حياتك) أو صداع مع تصلب في الرقبة وحمى.",
+        "ضعف أو تنميل مفاجئ في جانب واحد من الجسم، أو صعوبة في الكلام أو الابتسامة.",
+        "فقدان مفاجئ للبصر أو زغللة شديدة مفاجئة في إحدى العينين أو كلتيهما.",
+        "دوخة شديدة مع فقدان التوازن أو السقوط المتكرر.",
+    ],
+    SymptomCategory.MUSCULOSKELETAL: [
+        "عدم القدرة على تحريك الطرف المصاب أو تحميل أي وزن عليه.",
+        "تنميل أو ضعف في الذراعين أو الساقين مع فقدان التحكم في المثانة أو الأمعاء.",
+        "ألم شديد في الرقبة أو الظهر مع حمى أو تصلب في الرقبة.",
+        "تشوه واضح في المفصل أو العظم مع تورم سريع.",
+    ],
+    SymptomCategory.SYSTEMIC_FEVER_DERM: [
+        "حمى عالية جداً (أكثر من 39 درجة مئوية) لا تستجيب للملاطفة أو تستمر لأكثر من 3 أيام.",
+        "طفح جلدي سريع الانتشار مع صعوبة في التنفس أو تورم في الوجه أو الشفتين.",
+        "صداع شديد مع حمى وتصلب في الرقبة وحساسية للضوء.",
+        "كدمات غير مبررة أو نزيف لا يتوقف بسهولة.",
+    ],
+    SymptomCategory.UNKNOWN: [
+        "أي أعراض تزداد سوءاً بسرعة أو لا تتحسن بعد عدة أيام.",
+        "حمى عالية مستمرة مع أعراض جديدة تظهر فجأة.",
+        "ألم شديد أو مفاجئ في أي جزء من الجسم لا يطاق.",
+        "أي أعراض تجعلك تشعر بأن حالتك خطيرة وتتطلب عناية طبية فورية.",
+    ],
+}
+
 
 _STILL_AMBIGUOUS_RE = re.compile(
     normalize_arabic(
@@ -781,8 +891,22 @@ def _infer_slang_aware_route(
     retrieved_citations: list[SourceCitation] | None = None,
     clarification_count: int = 0,
     previously_asked_questions: list[str] | None = None,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str]]:
-    """Tier 3 deterministic fallback combining PR #8 slang lexicon with keyword routing."""
+) -> tuple[
+    SymptomCategory,
+    str,
+    UrgencyLevel,
+    list[SourceCitation],
+    list[str],
+    list[str],
+    list[str],
+    str | None,
+]:
+    """Tier 3 deterministic fallback combining PR #8 slang lexicon with keyword routing.
+
+    Returns:
+        (category, specialty, urgency, citations, clarifying_questions,
+         interim_self_care_tips_ar, warning_signs_ar, follow_up_guidance_ar)
+    """
     norm_input = normalize_arabic(scrubbed_input or "")
     det_category, det_specialty, det_urgency, det_citations, det_questions = (
         _infer_non_emergency_route(norm_input)
@@ -831,7 +955,38 @@ def _infer_slang_aware_route(
         if not questions and is_still_ambiguous:
             questions = [det_questions[0] if det_questions else _CATEGORY_QUESTIONS_EG[SymptomCategory.UNKNOWN][0]]
 
-    return det_category, det_specialty, det_urgency, final_citations, questions
+    # Populate rich clinical guidance fields for deterministic fallback.
+    self_care_tips = list(_CATEGORY_SELF_CARE_TIPS.get(det_category, _CATEGORY_SELF_CARE_TIPS[SymptomCategory.UNKNOWN]))
+    warning_signs = list(_CATEGORY_WARNING_SIGNS.get(det_category, _CATEGORY_WARNING_SIGNS[SymptomCategory.UNKNOWN]))
+
+    if is_still_ambiguous:
+        follow_up_guidance = (
+            "ألف سلامة عليك، الأعراض اللي وصفتها ما زالت غير واضحة تمامًا. "
+            "يرجى توضيح مكان الألم أو العرض بالتحديد ومتى بدأ، وأي أعراض مصاحبة، "
+            "حتى أستطيع توجيهك للتخصص الطبي المناسب بدقة."
+        )
+    elif clarification_count >= 1 and not is_still_ambiguous:
+        follow_up_guidance = (
+            "بناءً على الأعراض اللي وصفتها، التخصص المناسب هو "
+            f"{det_specialty}. يرجى حجز كشف لدى هذا التخصص وإخبار الطبيب بكل الأعراض "
+            "التي شعرت بها ومتى بدأت. إذا ظهرت أي علامات خطر، توجه للطوارئ فوراً."
+        )
+    else:
+        follow_up_guidance = (
+            "ألف سلامة عليك، عشان أقدر أوجهك للطبيب المناسب بدقة، "
+            f"محتاج أطمن منك على نقطة بسيطة الأول: {questions[0] if questions else 'هل الأعراض بدأت من امتى؟'}"
+        )
+
+    return (
+        det_category,
+        det_specialty,
+        det_urgency,
+        final_citations,
+        questions,
+        self_care_tips,
+        warning_signs,
+        follow_up_guidance,
+    )
 
 
 def symptom_severity_tool(
@@ -840,7 +995,16 @@ def symptom_severity_tool(
     llm: Any | None = None,
 ) -> SeverityAssessmentOutput:
     """FR-07 Conservative Severity Assessment Tool using 3-tier LLM resilience chain."""
-    det_category, det_specialty, det_urgency, _, _ = _infer_slang_aware_route(
+    (
+        det_category,
+        det_specialty,
+        det_urgency,
+        _,
+        _,
+        _,
+        _,
+        _,
+    ) = _infer_slang_aware_route(
         scrubbed_input, matched_slang_terms=matched_slang_terms
     )
 
@@ -895,7 +1059,16 @@ def specialty_mapping_tool(
     previously_asked_questions: list[str] | None = None,
 ) -> SpecialtyMappingOutput:
     """FR-09 Specialty-Recommendation Tool using 3-tier LLM resilience chain."""
-    _, det_specialty, _, det_citations, det_questions = _infer_slang_aware_route(
+    (
+        _,
+        det_specialty,
+        _,
+        det_citations,
+        det_questions,
+        _,
+        _,
+        _,
+    ) = _infer_slang_aware_route(
         scrubbed_input,
         matched_slang_terms=matched_slang_terms,
         retrieved_citations=retrieved_citations,
@@ -936,6 +1109,9 @@ def specialty_mapping_tool(
             recommended_specialty_ar=mapped.recommended_specialty_ar,
             rationale_ar=safe_rationale,
             clarifying_questions=list(mapped.clarifying_questions)[:3],
+            interim_self_care_tips_ar=list(mapped.interim_self_care_tips_ar)[:4],
+            warning_signs_ar=list(mapped.warning_signs_ar)[:4],
+            follow_up_guidance_ar=mapped.follow_up_guidance_ar,
             selected_doc_ids=selected_ids,
         )
 
@@ -945,24 +1121,54 @@ def specialty_mapping_tool(
             recommended_specialty_ar=spec_ar,
             rationale_ar=greet_rat,
             clarifying_questions=greet_qs,
+            interim_self_care_tips_ar=[
+                "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+                "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+            ],
+            warning_signs_ar=[
+                "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+                "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+            ],
+            follow_up_guidance_ar="يرجى وصف أي أعراض جسدية تشعر بها حالياً ومتى بدأت، حتى أستطيع توجيهك للتخصص المناسب.",
             selected_doc_ids=[c.doc_id for c in available_citations],
         )
+
+    self_care_tips = list(
+        _CATEGORY_SELF_CARE_TIPS.get(
+            symptom_category, _CATEGORY_SELF_CARE_TIPS[SymptomCategory.UNKNOWN]
+        )
+    )
+    warning_signs = list(
+        _CATEGORY_WARNING_SIGNS.get(
+            symptom_category, _CATEGORY_WARNING_SIGNS[SymptomCategory.UNKNOWN]
+        )
+    )
 
     if clarification_count == 0 and det_questions:
         fallback_rationale = (
             "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، محتاج أطمن منك على نقطة بسيطة الأول: "
             f"{det_questions[0]}"
         )
+        follow_up_guidance = (
+            "أرجو الإجابة على السؤال التوضيحي أعلاه حتى أكمل تقييم حالتك وأوجهك للتخصص الطبي الدقيق."
+        )
     else:
         fallback_rationale = (
             f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
             "عشان الطبيب يفحصك ويطمن عليك بدقة."
+        )
+        follow_up_guidance = (
+            "يرجى حجز كشف لدى التخصص المذكور وإخبار الطبيب بكل الأعراض التي شعرت بها ومتى بدأت. "
+            "إذا ظهرت أي علامات خطر، توجه للطوارئ فوراً أو اتصل بالإسعاف (123)."
         )
     safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
     return SpecialtyMappingOutput(
         recommended_specialty_ar=det_specialty,
         rationale_ar=safe_rationale,
         clarifying_questions=det_questions,
+        interim_self_care_tips_ar=self_care_tips,
+        warning_signs_ar=warning_signs,
+        follow_up_guidance_ar=follow_up_guidance,
         selected_doc_ids=[c.doc_id for c in det_citations]
         or [c.doc_id for c in available_citations],
     )
@@ -1074,8 +1280,25 @@ def assess_with_agent_tools(
     gemma_http_client: Any | None = None,
     skip_gemma: bool = False,
     precomputed_gemma_analysis: GemmaTriageAnalysis | None = None,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str]:
-    """Execute 3-tier clinical assessment (Dual-LLM -> Gemini-Only -> Deterministic Fallback)."""
+) -> tuple[
+    SymptomCategory,
+    str,
+    UrgencyLevel,
+    list[SourceCitation],
+    list[str],
+    str,
+]:
+    """Execute 3-tier clinical assessment (Dual-LLM -> Gemini-Only -> Deterministic Fallback).
+
+    Returns the backward-compatible 6-tuple:
+        (category, specialty, urgency, citations, clarifying_questions, rationale)
+
+    The enrichment fields `interim_self_care_tips_ar`, `warning_signs_ar`, and
+    `follow_up_guidance_ar` are attached onto `state` (under the keys
+    `_interim_self_care_tips_ar`, `_warning_signs_ar`, `_follow_up_guidance_ar`)
+    so callers that need them (e.g. `clinical_assessment_node`) can read them from
+    state without breaking the 6-tuple contract.
+    """
     state_dict = dict(state)
     scrubbed_input = state.get("scrubbed_input", "")
     current_turn = state.get("current_turn_scrubbed", "") or scrubbed_input
@@ -1115,6 +1338,9 @@ def assess_with_agent_tools(
         safe_rationale = sanitize_rationale_ar(
             mapping_out.rationale_ar, mapping_out.recommended_specialty_ar
         )
+        state["_interim_self_care_tips_ar"] = list(mapping_out.interim_self_care_tips_ar)[:4]
+        state["_warning_signs_ar"] = list(mapping_out.warning_signs_ar)[:4]
+        state["_follow_up_guidance_ar"] = mapping_out.follow_up_guidance_ar
         return (
             severity_out.symptom_category,
             mapping_out.recommended_specialty_ar,
@@ -1124,14 +1350,21 @@ def assess_with_agent_tools(
             safe_rationale,
         )
 
-    det_category, det_specialty, det_urgency, det_citations, det_questions = (
-        _infer_slang_aware_route(
-            scrubbed_input,
-            matched_slang_terms=matched_slang,
-            retrieved_citations=retrieved_citations,
-            clarification_count=clarification_count,
-            previously_asked_questions=previously_asked,
-        )
+    (
+        det_category,
+        det_specialty,
+        det_urgency,
+        det_citations,
+        det_questions,
+        det_self_care,
+        det_warning_signs,
+        det_follow_up_guidance,
+    ) = _infer_slang_aware_route(
+        scrubbed_input,
+        matched_slang_terms=matched_slang,
+        retrieved_citations=retrieved_citations,
+        clarification_count=clarification_count,
+        previously_asked_questions=previously_asked,
     )
     available_citations = retrieved_citations or det_citations or [get_default_citation("NHS-SYS-005")]
     rule_urgency = state.get("rule_urgency")
@@ -1183,6 +1416,11 @@ def assess_with_agent_tools(
                 )
             )
             if verified_output.out_of_scope and not has_emergency_signal:
+                state["_interim_self_care_tips_ar"] = list(
+                    verified_output.interim_self_care_tips_ar or []
+                )[:4]
+                state["_warning_signs_ar"] = list(verified_output.warning_signs_ar or [])[:4]
+                state["_follow_up_guidance_ar"] = verified_output.follow_up_guidance_ar
                 return (
                     SymptomCategory.UNKNOWN,
                     OUT_OF_SCOPE_SPECIALTY_AR,
@@ -1243,6 +1481,11 @@ def assess_with_agent_tools(
                     )
 
             safe_rationale = sanitize_rationale_ar(rationale_candidate, spec_candidate)
+            state["_interim_self_care_tips_ar"] = list(
+                verified_output.interim_self_care_tips_ar or []
+            )[:4]
+            state["_warning_signs_ar"] = list(verified_output.warning_signs_ar or [])[:4]
+            state["_follow_up_guidance_ar"] = verified_output.follow_up_guidance_ar
             return (
                 final_category,
                 spec_candidate,
@@ -1272,6 +1515,17 @@ def assess_with_agent_tools(
                 .lower()
             )
             oos_questions = [OUT_OF_SCOPE_QUESTION_AR] if oos_key not in asked_keys else []
+            state["_interim_self_care_tips_ar"] = [
+                "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+                "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+            ]
+            state["_warning_signs_ar"] = [
+                "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+                "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+            ]
+            state["_follow_up_guidance_ar"] = (
+                "لو حاسس بأي أعراض جسدية دلوقتي، احكيلي عنها وهساعدك تتوجه للتخصص المناسب."
+            )
             return (
                 SymptomCategory.UNKNOWN,
                 OUT_OF_SCOPE_SPECIALTY_AR,
@@ -1310,6 +1564,11 @@ def assess_with_agent_tools(
             else gemma_analysis.symptom_category
         )
         if safe_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+            state["_interim_self_care_tips_ar"] = []
+            state["_warning_signs_ar"] = []
+            state["_follow_up_guidance_ar"] = (
+                "إذا ظهرت أي أعراض جديدة أو زادت حدة الأعراض الحالية، اتصل بالإسعاف (123) أو توجه لأقرب طوارئ فوراً."
+            )
             return (
                 safe_category,
                 resolve_emergency_specialty_ar(
@@ -1335,6 +1594,9 @@ def assess_with_agent_tools(
                 "عشان الطبيب يفحصك ويطمن عليك بدقة."
             )
         safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
+        state["_interim_self_care_tips_ar"] = det_self_care
+        state["_warning_signs_ar"] = det_warning_signs
+        state["_follow_up_guidance_ar"] = det_follow_up_guidance
         return (
             safe_category,
             det_specialty,
@@ -1393,6 +1655,9 @@ def assess_with_agent_tools(
         safe_rationale = sanitize_rationale_ar(
             combined.rationale_ar, combined_specialty
         )
+        state["_interim_self_care_tips_ar"] = list(combined.interim_self_care_tips_ar or [])[:4]
+        state["_warning_signs_ar"] = list(combined.warning_signs_ar or [])[:4]
+        state["_follow_up_guidance_ar"] = combined.follow_up_guidance_ar
         resolved_citations = _resolve_output_citations(
             list(combined.selected_doc_ids), available_citations
         )
@@ -1408,6 +1673,17 @@ def assess_with_agent_tools(
     # Tier 3 deterministic slang-aware fallback
     if is_casual_greeting_or_chitchat(current_turn):
         spec_ar, greet_qs, greet_rat = build_greeting_response_fields(current_turn)
+        state["_interim_self_care_tips_ar"] = [
+            "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+            "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+        ]
+        state["_warning_signs_ar"] = [
+            "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+            "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+        ]
+        state["_follow_up_guidance_ar"] = (
+            "يرجى وصف أي أعراض جسدية تشعر بها حالياً ومتى بدأت، حتى أستطيع توجيهك للتخصص المناسب."
+        )
         return (
             SymptomCategory.UNKNOWN,
             spec_ar,
@@ -1428,6 +1704,9 @@ def assess_with_agent_tools(
             "عشان الطبيب يفحصك ويطمن عليك بدقة."
         )
     safe_rationale = sanitize_rationale_ar(fallback_rationale, det_specialty)
+    state["_interim_self_care_tips_ar"] = det_self_care
+    state["_warning_signs_ar"] = det_warning_signs
+    state["_follow_up_guidance_ar"] = det_follow_up_guidance
     return (
         det_category,
         det_specialty,

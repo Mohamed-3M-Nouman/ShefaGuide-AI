@@ -104,12 +104,19 @@ def _copy_record(record: SessionRecord) -> SessionRecord:
 
 
 def format_conversation_context(record: SessionRecord | None) -> str:
-    """Format scrubbed multi-turn Q&A history for LLM/deterministic context awareness."""
+    """Format scrubbed multi-turn Q&A history for LLM/deterministic context awareness.
+
+    Retains up to the last 10 turns, increases rationale truncation from 180 to 500 chars,
+    and preserves active clinical context (symptoms, recommended specialty, urgency level,
+    and previously asked questions) so follow-up questions never lose context.
+    """
     if record is None or not record.conversation_turns:
         return ""
     clinical_turns = [t for t in record.conversation_turns if not t.get("is_out_of_scope")]
+    if not clinical_turns:
+        return ""
     lines: list[str] = []
-    for idx, turn in enumerate(clinical_turns[-6:], start=1):
+    for idx, turn in enumerate(clinical_turns[-10:], start=1):
         u = str(turn.get("user", "")).strip()
         if u:
             lines.append(f"جولة {idx} - المريض: {u}")
@@ -119,7 +126,22 @@ def format_conversation_context(record: SessionRecord | None) -> str:
         elif turn.get("assistant_rationale"):
             rat = str(turn.get("assistant_rationale", "")).strip()
             if rat:
-                lines.append(f"جولة {idx} - رد المساعد: {rat[:180]}")
+                lines.append(f"جولة {idx} - رد المساعد: {rat[:500]}")
+        if turn.get("recommended_specialty"):
+            lines.append(f"جولة {idx} - التخصص المبدئي: {turn['recommended_specialty']}")
+        if turn.get("urgency") is not None:
+            lines.append(f"جولة {idx} - مستوى الاستعجال: {turn['urgency']}")
+    # Preserve active clinical context from the most recent clinical turn for follow-up continuity.
+    last = clinical_turns[-1]
+    active_ctx: list[str] = []
+    if last.get("recommended_specialty"):
+        active_ctx.append(f"التخصص النشط: {last['recommended_specialty']}")
+    if last.get("symptom_category"):
+        active_ctx.append(f"تصنيف الأعراض النشط: {last['symptom_category']}")
+    if last.get("urgency") is not None:
+        active_ctx.append(f"مستوى الاستعجال النشط: {last['urgency']}")
+    if active_ctx:
+        lines.append("السياق السريري النشط: " + " | ".join(active_ctx))
     return "\n".join(lines)
 
 
@@ -318,6 +340,9 @@ class EphemeralSessionStore:
             "user": safe_turn,
             "assistant_rationale": safe_rationale,
             "asked_questions": safe_questions,
+            "recommended_specialty": _guard_scrubbed(recommended_specialty) if recommended_specialty else None,
+            "symptom_category": symptom_category,
+            "urgency": int(urgency) if urgency is not None else None,
         }
         if is_out_of_scope:
             turn_entry["is_out_of_scope"] = True

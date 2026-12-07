@@ -445,7 +445,7 @@ def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_c
     assert "repeated_question_removed" in dedup_result.filtered_violations
     assert dedup_result.clarifying_questions == ["الألم بيزيد مع المجهود؟"]
 
-    # Remaining distinct questions are capped to at most 1 focused question
+    # Remaining distinct questions are capped to at most 3 focused questions
     capped_llm = _FakeVerifierLLM(
         response=_valid_raw_payload(
             clarifying_questions=[
@@ -463,7 +463,11 @@ def test_repeated_question_deduplication_with_arabic_orthographic_variants_and_c
     )
 
     assert capped_result is not None
-    assert capped_result.clarifying_questions == ["الألم بيزيد مع النفس؟"]
+    assert capped_result.clarifying_questions == [
+        "الألم بيزيد مع النفس؟",
+        "في دوخة أو زغللة؟",
+        "هل في عرق بارد؟",
+    ]
 
 
 def test_gemini_only_mode_when_gemma_reasoner_is_none() -> None:
