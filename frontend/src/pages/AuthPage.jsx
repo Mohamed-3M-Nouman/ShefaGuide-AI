@@ -8,7 +8,11 @@ import {
 import {
   requestPasswordResetOtp,
   resetPasswordWithOtp,
+  resendEmailVerification,
+  verifyEmailWithOtp,
 } from "../services/api";
+
+const EMAIL_NOT_VERIFIED_CODE = "EMAIL_NOT_VERIFIED";
 
 const inputClass =
   "w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
@@ -19,7 +23,7 @@ function splitItems(value) {
 
 export default function AuthPage() {
   const navigate = useNavigate();
-  const { authUser, authStatus, login, signup, continueAsGuest, updatePatientVault } = useApp();
+  const { authUser, authStatus, login, signup, applyAuthResponse, continueAsGuest, updatePatientVault } = useApp();
   const [activeTab, setActiveTab] = useState("login");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
@@ -37,6 +41,9 @@ export default function AuthPage() {
   const [geoErrorMsg, setGeoErrorMsg] = useState("");
   const [formNotice, setFormNotice] = useState("");
   const [resetMode, setResetMode] = useState(null); // null | "request" | "verify"
+  const [verifyMode, setVerifyMode] = useState(false); // account email verification step
+  const [verifyOtp, setVerifyOtp] = useState("");
+  const [verifyStatusMsg, setVerifyStatusMsg] = useState("");
   const [resetOtp, setResetOtp] = useState("");
   const [resetNewPassword, setResetNewPassword] = useState("");
   const [resetSuccessMsg, setResetSuccessMsg] = useState("");
@@ -190,25 +197,94 @@ export default function AuthPage() {
 
     setIsSubmitting(true);
     try {
-      const response = activeTab === "login"
-        ? await login({ email: email.trim(), password, coords })
-        : await signup({
-            name: name.trim(),
-            email: email.trim(),
-            password,
-            age: parsedAge,
-            gender: gender || null,
-            chronic_conditions: splitItems(chronicConditions),
-            allergies: splitItems(allergies),
-          });
-      if (activeTab === "signup" && governorate) {
-        updatePatientVault({ governorate });
+      if (activeTab === "login") {
+        const response = await login({ email: email.trim(), password, coords });
+        setPassword("");
+        setShowPassword(false);
+        navigate(response.role === 'admin' ? '/dashboard' : '/', { replace: true });
+      } else {
+        const response = await signup({
+          name: name.trim(),
+          email: email.trim(),
+          password,
+          age: parsedAge,
+          gender: gender || null,
+          chronic_conditions: splitItems(chronicConditions),
+          allergies: splitItems(allergies),
+        });
+        if (governorate) {
+          updatePatientVault({ governorate });
+        }
+        setPassword("");
+        setShowPassword(false);
+        if (response?.verification_required) {
+          setVerifyMode(true);
+          setVerifyOtp("");
+          setFormNotice("");
+          setVerifyStatusMsg(
+            response.message ||
+              "تم إنشاء حسابك. أدخل رمز التحقق المرسل إلى بريدك الإلكتروني لتفعيل الحساب."
+          );
+        } else if (response?.access_token) {
+          navigate(response.role === 'admin' ? '/dashboard' : '/profile', { replace: true });
+        }
       }
-      setPassword("");
-      setShowPassword(false);
-      navigate(response.role === 'admin' ? '/dashboard' : activeTab === 'signup' ? '/profile' : '/', { replace: true });
     } catch (error) {
-      setFormNotice(error?.message || "تعذر إتمام العملية بنجاح. حاول مرة أخرى.");
+      if (error?.status === 403 && error?.detail?.code === EMAIL_NOT_VERIFIED_CODE) {
+        setVerifyMode(true);
+        setVerifyOtp("");
+        setFormNotice("");
+        setVerifyStatusMsg(
+          error.detail.message ||
+            "يجب تأكيد بريدك الإلكتروني أولاً. أدخل رمز التحقق المرسل إلى بريدك."
+        );
+      } else {
+        setFormNotice(error?.message || "تعذر إتمام العملية بنجاح. حاول مرة أخرى.");
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleVerifyEmail(event) {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setFormNotice("");
+    const trimmedOtp = verifyOtp.trim();
+    if (!/^\d{6}$/.test(trimmedOtp)) {
+      setFormNotice("يرجى إدخال رمز تحقق صحيح مكون من 6 أرقام.");
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const response = await verifyEmailWithOtp({ email: email.trim(), otp: trimmedOtp });
+      setVerifyMode(false);
+      setVerifyOtp("");
+      setVerifyStatusMsg("");
+      if (response?.access_token && response?.user && response?.role) {
+        const applied = await applyAuthResponse(response);
+        navigate(applied.role === "admin" ? "/dashboard" : "/profile", { replace: true });
+      } else {
+        setActiveTab("login");
+      }
+    } catch (error) {
+      setFormNotice(error?.message || "رمز التحقق غير صحيح أو منتهي الصلاحية.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleResendVerification() {
+    if (isSubmitting) return;
+    setFormNotice("");
+    setIsSubmitting(true);
+    try {
+      const response = await resendEmailVerification({ email: email.trim() });
+      setVerifyStatusMsg(
+        response?.message || "إذا كان البريد الإلكتروني مسجلاً وغير مفعّل، فقد تم إرسال رمز تحقق جديد."
+      );
+    } catch (error) {
+      setFormNotice(error?.message || "تعذر إعادة إرسال الرمز. حاول مرة أخرى.");
     } finally {
       setIsSubmitting(false);
     }
@@ -247,7 +323,86 @@ export default function AuthPage() {
         </section>
 
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-8 lg:col-span-3">
-          {resetMode ? (
+          {verifyMode ? (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+                <div>
+                  <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                    تأكيد البريد الإلكتروني
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    أدخل رمز التحقق المكون من 6 أرقام المرسل إلى بريدك لتفعيل حسابك.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setVerifyMode(false);
+                    setVerifyOtp("");
+                    setFormNotice("");
+                    setVerifyStatusMsg("");
+                  }}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  العودة لتسجيل الدخول
+                </button>
+              </div>
+
+              <form onSubmit={handleVerifyEmail} className="space-y-4">
+                {verifyStatusMsg && (
+                  <p role="status" className="rounded-xl bg-teal-50 px-3 py-2 text-xs font-bold text-teal-900 dark:bg-teal-950/50 dark:text-teal-200">
+                    {verifyStatusMsg}
+                  </p>
+                )}
+                {verifyStatusMsg && (
+                  <p className="rounded-xl bg-slate-50 px-3 py-2 text-[11px] leading-relaxed text-slate-500 dark:bg-slate-800/60 dark:text-slate-400">
+                    في حال عدم وصول الرسالة إلى البريد الوارد (Inbox) خلال دقيقة، يرجى مراجعة مجلد الرسائل غير المرغوب فيها (Spam) وتعليمها كرسالة آمنة.
+                  </p>
+                )}
+                <div>
+                  <label htmlFor="verify-otp" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                    رمز التحقق (6 أرقام)
+                  </label>
+                  <input
+                    id="verify-otp"
+                    className={`${inputClass} font-en text-center tracking-[0.4em] text-base font-bold`}
+                    type="text"
+                    inputMode="numeric"
+                    dir="ltr"
+                    maxLength={6}
+                    placeholder="000000"
+                    value={verifyOtp}
+                    onChange={(e) => setVerifyOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                    required
+                  />
+                </div>
+
+                {formNotice && (
+                  <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                    {formNotice}
+                  </p>
+                )}
+
+                <div className="flex flex-col gap-2 sm:flex-row">
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="flex-1 rounded-2xl bg-[#0D9488] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSubmitting ? "جاري التحقق..." : "تأكيد وتفعيل الحساب"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    onClick={handleResendVerification}
+                    className="rounded-2xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                  >
+                    إعادة إرسال الرمز
+                  </button>
+                </div>
+              </form>
+            </div>
+          ) : resetMode ? (
             <div className="space-y-5">
               <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
                 <div>

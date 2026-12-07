@@ -923,6 +923,7 @@ export default function AppProvider({ children }) {
     workspaceSyncError,
     login,
     signup,
+    applyAuthResponse,
     logout,
     continueAsGuest,
     patientVault,
@@ -949,7 +950,7 @@ export default function AppProvider({ children }) {
     wipeAllMemory,
   }), [
     theme, toggleTheme, authUser, authStatus, workspaceSyncStatus, workspaceSyncError,
-    login, signup, logout, continueAsGuest,
+    login, signup, applyAuthResponse, logout, continueAsGuest,
     patientVault, patientProfilePayload, updatePatientVault, clearPatientVault,
     sessions, activeSession, currentSessionId, createNewSession, deleteSession, renameSession, selectSession,
     appendMessageToSession, updateMessageInSession, savedPasses, recordSavedPass, clearSavedPasses, loadSamplePasses, removeSavedPass,

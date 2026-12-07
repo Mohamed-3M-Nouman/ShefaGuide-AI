@@ -119,6 +119,30 @@ export function resetPasswordWithOtp(payload) {
   });
 }
 
+export function verifyEmailWithOtp(payload) {
+  return authRequest("/api/v1/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resendEmailVerification(payload) {
+  return authRequest("/api/v1/auth/resend-verification", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendTriageSummaryEmail(payload) {
+  const token = getAuthToken();
+  if (!token) return Promise.reject(new Error("No active session"));
+  return authRequest("/api/v1/consultations/send-summary-email", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchCurrentUser() {
   const token = getAuthToken();
   if (!token) return Promise.reject(new Error("No active session"));

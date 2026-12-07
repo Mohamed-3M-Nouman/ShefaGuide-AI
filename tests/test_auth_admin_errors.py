@@ -61,6 +61,12 @@ def _run(coro: Any) -> Any:
         return runner.run(coro)
 
 
+async def db_crud_get_user_by_email(session: Any, email: str) -> Any:
+    from app.db.crud import get_user_by_email
+
+    return await get_user_by_email(session, email)
+
+
 @pytest.fixture
 def engine(tmp_path: Path) -> Generator[AsyncEngine, None, None]:
     url = os.getenv("TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 'auth.db'}"
@@ -104,8 +110,40 @@ def client(app: FastAPI) -> Generator[TestClient, None, None]:
         yield test_client
 
 
+_CAPTURED_VERIFICATION_OTP: dict[str, str] = {}
+
+
+def _install_otp_capture(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Capture the plaintext verification OTP the app tries to email (no real send)."""
+    real_build = auth.email_service.build_verification_email
+
+    def _capture_build(otp: str, expire_minutes: int) -> tuple[str, str, str]:
+        _CAPTURED_VERIFICATION_OTP["otp"] = otp
+        return real_build(otp, expire_minutes)
+
+    monkeypatch.setattr(auth.email_service, "build_verification_email", _capture_build)
+    monkeypatch.setattr(auth.email_service, "send_email", lambda *a, **k: None)
+
+
 def _signup(client: TestClient, **overrides: Any) -> Any:
     return client.post("/api/v1/auth/signup", json={**PATIENT, **overrides})
+
+
+def _signup_verified(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, **overrides: Any
+) -> Any:
+    """Sign up, capture the verification OTP, verify, and return the login AuthResponse JSON."""
+    _CAPTURED_VERIFICATION_OTP.clear()
+    signup_res = _signup(client, **overrides)
+    assert signup_res.status_code == 201, signup_res.text
+    otp = _CAPTURED_VERIFICATION_OTP.get("otp")
+    assert otp is not None, "verification OTP was not generated"
+    verify_res = client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": overrides.get("email", PATIENT["email"]), "otp": otp},
+    )
+    assert verify_res.status_code == 200, verify_res.text
+    return verify_res.json()
 
 
 def _login(client: TestClient, email: str, password: str) -> Any:
@@ -123,15 +161,17 @@ def _admin_token(client: TestClient) -> str:
 
 
 def test_account_workspace_is_restored_only_for_its_authenticated_owner(
-    client: TestClient,
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    first = _signup(client, **PATIENT).json()
-    second = _signup(
+    _install_otp_capture(monkeypatch)
+    first = _signup_verified(client, monkeypatch, **PATIENT)
+    second = _signup_verified(
         client,
+        monkeypatch,
         name="Other Patient",
         email="other@example.com",
         password="s3cret-pass",
-    ).json()
+    )
     assert first["user"]["id"] != second["user"]["id"]
     second_headers = _bearer(second["access_token"])
     second_workspace_before = client.get(
@@ -186,8 +226,10 @@ def test_account_workspace_is_restored_only_for_its_authenticated_owner(
 def test_admin_analytics_and_hospital_review_require_admin_and_persist(
     client: TestClient,
     engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    patient = _signup(client, **PATIENT).json()
+    _install_otp_capture(monkeypatch)
+    patient = _signup_verified(client, monkeypatch, **PATIENT)
     patient_headers = _bearer(patient["access_token"])
     assert client.get("/api/v1/admin/analytics", headers=patient_headers).status_code == 403
 
@@ -275,16 +317,27 @@ def test_admin_analytics_and_hospital_review_require_admin_and_persist(
 
 
 def test_signup_returns_contract_and_stores_profile(
-    client: TestClient, engine: AsyncEngine
+    client: TestClient, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    _install_otp_capture(monkeypatch)
     response = _signup(client, role="admin")  # a client-sent role must be ignored
     assert response.status_code == 201, response.text
     body = response.json()
 
-    assert set(body) == {"access_token", "token_type", "role", "user"}
-    assert body["role"] == "patient"
-    assert body["token_type"] == "bearer"
-    user = body["user"]
+    assert set(body) == {"verification_required", "message", "email"}
+    assert body["verification_required"] is True
+    assert body["email"] == "Mona@example.com"
+
+    otp = _CAPTURED_VERIFICATION_OTP["otp"]
+    verified = client.post(
+        "/api/v1/auth/verify-email", json={"email": "mona@example.com", "otp": otp}
+    )
+    assert verified.status_code == 200, verified.text
+    vbody = verified.json()
+    assert set(vbody) == {"access_token", "token_type", "role", "user"}
+    assert vbody["role"] == "patient"
+    assert vbody["token_type"] == "bearer"
+    user = vbody["user"]
     assert isinstance(user["id"], int)
     assert user == {
         "id": user["id"],
@@ -295,16 +348,17 @@ def test_signup_returns_contract_and_stores_profile(
         "chronic_conditions": ["سكر", "ضغط"],
         "allergies": ["penicillin"],
     }
-    claims = jwt.decode(body["access_token"], TEST_SECRET, algorithms=["HS256"])
+    claims = jwt.decode(vbody["access_token"], TEST_SECRET, algorithms=["HS256"])
     assert claims["sub"] == str(user["id"]) and claims["role"] == "patient"
 
-    async def _row() -> tuple[str, str]:
+    async def _row() -> tuple[str, str, bool]:
         async with create_session_factory(engine)() as session:
             row = await session.scalar(select(User).where(User.id == user["id"]))
-            return row.password_hash, row.role
+            return row.password_hash, row.role, row.is_verified
 
-    password_hash, role = _run(_row())
+    password_hash, role, is_verified = _run(_row())
     assert role == "patient"
+    assert is_verified is True
     assert password_hash.startswith("$2b$") and PATIENT["password"] not in password_hash
 
 
@@ -338,13 +392,22 @@ def test_signup_validation_errors_do_not_echo_input(
     assert all("input" not in err for err in response.json()["detail"])
 
 
-def test_signup_profile_is_optional(client: TestClient) -> None:
+def test_signup_profile_is_optional(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
     response = client.post(
         "/api/v1/auth/signup",
         json={"name": "Omar", "email": "omar@example.com", "password": "another-pass"},
     )
     assert response.status_code == 201
-    assert response.json()["user"] | {"id": 0} == {
+    assert response.json()["verification_required"] is True
+    otp = _CAPTURED_VERIFICATION_OTP["otp"]
+    verified = client.post(
+        "/api/v1/auth/verify-email", json={"email": "omar@example.com", "otp": otp}
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["user"] | {"id": 0} == {
         "id": 0,
         "name": "Omar",
         "email": "omar@example.com",
@@ -358,8 +421,9 @@ def test_signup_profile_is_optional(client: TestClient) -> None:
 # --------------------------------------------------------------------------- #2 login / me
 
 
-def test_login_and_me(client: TestClient) -> None:
-    created = _signup(client).json()["user"]
+def test_login_and_me(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_otp_capture(monkeypatch)
+    created = _signup_verified(client, monkeypatch)["user"]
     response = _login(client, "  MONA@example.com ".strip(), PATIENT["password"])
     assert response.status_code == 200
     body = response.json()
@@ -370,16 +434,20 @@ def test_login_and_me(client: TestClient) -> None:
     assert me.json() == created
 
 
-def test_login_failures_are_generic(client: TestClient) -> None:
-    _signup(client)
+def test_login_failures_are_generic(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
+    _install_otp_capture(monkeypatch)
+    _signup_verified(client, monkeypatch)
     wrong_password = _login(client, PATIENT["email"], "wrong-password")
     unknown_email = _login(client, "nobody@example.com", PATIENT["password"])
     assert wrong_password.status_code == unknown_email.status_code == 401
     assert wrong_password.json() == unknown_email.json() == {"detail": "Invalid email or password"}
 
 
-def test_me_rejects_missing_bad_expired_and_forged_tokens(client: TestClient) -> None:
-    user_id = _signup(client).json()["user"]["id"]
+def test_me_rejects_missing_bad_expired_and_forged_tokens(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    user_id = _signup_verified(client, monkeypatch)["user"]["id"]
     now = datetime.now(UTC)
     expired = jwt.encode(
         {"sub": str(user_id), "role": "patient", "exp": now - timedelta(minutes=1)},
@@ -438,6 +506,7 @@ def test_admin_bootstrap_takes_over_existing_account(
     client: TestClient, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A patient who registered ADMIN_EMAIL first must NOT become admin with their own password."""
+    _install_otp_capture(monkeypatch)
     _signup(client)
     _set_user_fields(engine, PATIENT["email"], is_active=False)
     monkeypatch.setattr(settings, "ADMIN_EMAIL", PATIENT["email"])
@@ -452,8 +521,11 @@ def test_admin_bootstrap_takes_over_existing_account(
 # --------------------------------------------------------------------------- #13 error log
 
 
-def test_admin_errors_requires_admin(client: TestClient) -> None:
-    patient_token = _signup(client).json()["access_token"]
+def test_admin_errors_requires_admin(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    patient_token = _signup_verified(client, monkeypatch)["access_token"]
     assert client.get("/api/v1/admin/errors").status_code == 401
     assert (
         client.get("/api/v1/admin/errors", headers={"X-Supervisor-Key": SUPERVISOR_KEY}).status_code
@@ -534,8 +606,11 @@ def test_record_error_helper_for_model_errors(client: TestClient, engine: AsyncE
 # --------------------------------------------------------------------------- supervisor routes
 
 
-def test_supervisor_routes_accept_admin_jwt(client: TestClient) -> None:
-    patient_token = _signup(client).json()["access_token"]
+def test_supervisor_routes_accept_admin_jwt(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    patient_token = _signup_verified(client, monkeypatch)["access_token"]
     admin_token = _admin_token(client)
 
     assert client.get("/api/v1/audit-logs").status_code == 401
@@ -597,7 +672,8 @@ def test_blank_supervisor_key_requires_admin_jwt_when_jwt_configured(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "SUPERVISOR_API_KEY", "")
-    patient = _bearer(_signup(client).json()["access_token"])
+    _install_otp_capture(monkeypatch)
+    patient = _bearer(_signup_verified(client, monkeypatch)["access_token"])
     admin = _bearer(_admin_token(client))
     assert client.get("/api/v1/escalations").status_code == 401
     assert client.get("/api/v1/escalations", headers=patient).status_code == 401
@@ -787,7 +863,14 @@ def test_forgot_password_and_reset_flow(
     monkeypatch.setattr(settings, "SMTP_USER", "")
     monkeypatch.setattr(settings, "SMTP_PASS", "")
 
+    _install_otp_capture(monkeypatch)
     assert _signup(client).status_code == 201
+    # Activate the account so it can log in after the password reset.
+    verify_res = client.post(
+        "/api/v1/auth/verify-email",
+        json={"email": PATIENT["email"], "otp": _CAPTURED_VERIFICATION_OTP["otp"]},
+    )
+    assert verify_res.status_code == 200, verify_res.text
 
     # Unknown email still returns generic 200 OK without leaking account existence.
     unknown_res = client.post(
@@ -943,3 +1026,205 @@ def test_send_password_reset_email_mailjet_uses_smtp_from_override(
     _run(auth.send_password_reset_email("patient@example.com", "112233"))
 
     assert captured_from == [{"Email": "noreply@shefaguide.ai", "Name": "ShefaGuide AI"}]
+
+
+# --------------------------------------------------------------------------- email verification flow
+
+
+def test_signup_sends_verification_otp_and_blocks_login_until_verified(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    signup_res = _signup(client)
+    assert signup_res.status_code == 201
+    body = signup_res.json()
+    assert body["verification_required"] is True
+    otp = _CAPTURED_VERIFICATION_OTP.get("otp")
+    assert otp is not None and len(otp) == 6 and otp.isdigit()
+
+    # No token is issued before verification.
+    assert "access_token" not in body
+
+    # Login is blocked with a machine-readable code the frontend can act on.
+    blocked = _login(client, PATIENT["email"], PATIENT["password"])
+    assert blocked.status_code == 403
+    detail = blocked.json()["detail"]
+    assert detail["code"] == auth.EMAIL_NOT_VERIFIED_CODE
+
+    # Wrong OTP is rejected.
+    bad_otp = "000000" if otp != "000000" else "111111"
+    bad = client.post(
+        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": bad_otp}
+    )
+    assert bad.status_code == 400
+
+    # Correct OTP activates the account and returns a session.
+    verified = client.post(
+        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": otp}
+    )
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["role"] == "patient"
+    assert verified.json()["access_token"]
+
+    # Login now succeeds.
+    assert _login(client, PATIENT["email"], PATIENT["password"]).status_code == 200
+
+
+def test_verify_email_sends_welcome_email(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    _signup(client)
+    otp = _CAPTURED_VERIFICATION_OTP["otp"]
+
+    welcome: list[tuple[str, str, str]] = []
+    real_build = auth.email_service.build_welcome_email
+
+    def _capture_welcome() -> tuple[str, str, str]:
+        content = real_build()
+        welcome.append(content)
+        return content
+
+    monkeypatch.setattr(auth.email_service, "build_welcome_email", _capture_welcome)
+
+    res = client.post(
+        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": otp}
+    )
+    assert res.status_code == 200
+    assert len(welcome) == 1
+    subject, text_body, html_body = welcome[0]
+    assert "مرحباً" in subject
+    assert "email-logo.png" in html_body
+
+
+def test_resend_verification_issues_new_otp(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    _signup(client)
+    first_otp = _CAPTURED_VERIFICATION_OTP.get("otp")
+    assert first_otp is not None
+
+    res = client.post(
+        "/api/v1/auth/resend-verification", json={"email": PATIENT["email"]}
+    )
+    assert res.status_code == 200
+    assert res.json()["verification_required"] is True
+    second_otp = _CAPTURED_VERIFICATION_OTP.get("otp")
+    assert second_otp is not None and len(second_otp) == 6
+
+    # The newest OTP verifies successfully.
+    verified = client.post(
+        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": second_otp}
+    )
+    assert verified.status_code == 200
+
+
+def test_resend_verification_is_generic_for_unknown_email(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    _CAPTURED_VERIFICATION_OTP.clear()
+    res = client.post(
+        "/api/v1/auth/resend-verification", json={"email": "nobody@example.com"}
+    )
+    assert res.status_code == 200
+    assert res.json()["verification_required"] is True
+    assert "otp" not in _CAPTURED_VERIFICATION_OTP
+
+
+# --------------------------------------------------------------------------- triage summary email
+
+
+def _verified_patient_headers(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> dict[str, str]:
+    _install_otp_capture(monkeypatch)
+    return _bearer(_signup_verified(client, monkeypatch)["access_token"])
+
+
+def _sample_triage_payload() -> dict[str, Any]:
+    return {
+        "session_id": "summary-session-1",
+        "urgency_level": 2,
+        "recommended_specialty": "طبيب عام",
+        "symptom_category": "systemic_fever_derm",
+        "rationale_ar": "الأعراض بسيطة وغير مقلقة، يُنصح بمراجعة طبيب عام للمتابعة.",
+        "clarifying_questions": [],
+        "negated_red_flags": [],
+        "citations": [
+            {
+                "doc_id": "doc-1",
+                "source": "NHS",
+                "title": "Fever in adults",
+                "url": "https://www.nhs.uk/conditions/fever-in-adults/",
+                "snippet": "Rest and fluids.",
+            }
+        ],
+        "escalation_triggered": False,
+        "nearest_hospitals": [],
+    }
+
+
+def test_send_triage_summary_email_requires_auth(client: TestClient) -> None:
+    res = client.post(
+        "/api/v1/consultations/send-summary-email",
+        json={"triage": _sample_triage_payload()},
+    )
+    assert res.status_code == 401
+
+
+def test_send_triage_summary_email_sends_to_registered_address(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    headers = _verified_patient_headers(client, monkeypatch)
+
+    sent: list[tuple[str, str, str, str]] = []
+    real_build = auth.email_service.build_triage_summary_email
+
+    def _capture(triage: dict[str, object], follow_up: dict[str, object] | None = None) -> Any:
+        content = real_build(triage, follow_up)
+        sent.append((content[0], content[1], content[2], str(follow_up)))
+        return content
+
+    monkeypatch.setattr(auth.email_service, "build_triage_summary_email", _capture)
+    monkeypatch.setattr(auth.email_service, "send_email", lambda *a, **k: None)
+
+    res = client.post(
+        "/api/v1/consultations/send-summary-email",
+        json={
+            "triage": _sample_triage_payload(),
+            "follow_up_note": "أعد المتابعة بعد يومين",
+            "follow_up_remind_at": "2026-12-09",
+        },
+        headers=headers,
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["success"] is True
+    assert len(sent) == 1
+    _subject, _text, html_body, follow_up_repr = sent[0]
+    assert "email-logo.png" in html_body
+    assert "أعد المتابعة بعد يومين" in html_body
+    assert "2026-12-09" in follow_up_repr
+
+
+def test_send_triage_summary_email_rejects_unverified_user(
+    client: TestClient, engine: AsyncEngine, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _install_otp_capture(monkeypatch)
+    _signup(client)
+    # Forge a valid token for the still-unverified user.
+    async def _user_id() -> int:
+        async with create_session_factory(engine)() as session:
+            user = await db_crud_get_user_by_email(session, PATIENT["email"])
+            assert user is not None
+            return user.id
+
+    user_id = _run(_user_id())
+    token = auth.create_access_token(user_id, "patient")
+    res = client.post(
+        "/api/v1/consultations/send-summary-email",
+        json={"triage": _sample_triage_payload()},
+        headers=_bearer(token),
+    )
+    assert res.status_code == 403

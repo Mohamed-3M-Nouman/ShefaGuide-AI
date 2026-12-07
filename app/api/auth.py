@@ -61,13 +61,18 @@ from app.core.config import settings
 from app.core.regions import EGYPT_GOVERNORATES
 from app.db import crud as db_crud
 from app.db.crud import (
+    create_email_verification_otp,
     create_session_factory,
     create_user,
+    consume_email_verification_otp,
     ensure_admin_user,
+    get_latest_active_email_verification_otp,
     get_user_by_email,
     get_user_by_id,
+    mark_user_verified,
 )
 from app.db.models import PatientProfile, User, UserRole
+from app.services import email_service
 
 logger = logging.getLogger("shefaguide.auth")
 
@@ -79,6 +84,10 @@ MIN_PASSWORD_LENGTH: int = 8
 OTP_EXPIRE_MINUTES: int = 10
 
 INVALID_CREDENTIALS_MESSAGE: str = "Invalid email or password"
+EMAIL_NOT_VERIFIED_CODE: str = "EMAIL_NOT_VERIFIED"
+EMAIL_NOT_VERIFIED_MESSAGE: str = (
+    "يجب تأكيد بريدك الإلكتروني أولاً. أدخل رمز التحقق المكون من 6 أرقام لتفعيل حسابك."
+)
 
 
 # --------------------------------------------------------------------------- settings
@@ -356,6 +365,28 @@ class ResetPasswordResponse(BaseModel):
     message: str
 
 
+class VerifyEmailRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+
+    @field_validator("otp", mode="before")
+    @classmethod
+    def _strip_otp(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+
+class ResendVerificationRequest(BaseModel):
+    email: EmailStr
+
+
+class VerificationNoticeResponse(BaseModel):
+    """Response for register/resend: verification required, no token issued yet."""
+
+    verification_required: bool = True
+    message: str
+    email: EmailStr
+
+
 class UserOut(BaseModel):
     id: int
     name: str
@@ -629,12 +660,16 @@ router = APIRouter(prefix="/auth", tags=["Authentication"])
 
 @router.post(
     "/signup",
-    response_model=AuthResponse,
+    response_model=VerificationNoticeResponse,
     status_code=status.HTTP_201_CREATED,
-    summary="Create a patient account with its medical profile",
+    summary="Create a patient account and send an email verification OTP",
 )
-async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engine)) -> AuthResponse:
+async def signup(
+    body: SignupRequest, engine: AsyncEngine = Depends(get_db_engine)
+) -> VerificationNoticeResponse:
     password_hash = await hash_password_async(body.password)
+    otp_to_send: str | None = None
+    recipient_email: str | None = None
     try:
         async with create_session_factory(engine)() as session, session.begin():
             if await get_user_by_email(session, body.email) is not None:
@@ -653,6 +688,15 @@ async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engin
                 allergies=body.allergies,
                 medications=body.medications,
                 governorate=body.governorate,
+                is_verified=False,
+            )
+            otp_to_send = f"{secrets.randbelow(1_000_000):06d}"
+            recipient_email = user.email
+            await create_email_verification_otp(
+                session,
+                user_id=user.id,
+                otp_hash=_hash_reset_otp(user.id, otp_to_send),
+                expires_at=datetime.now(UTC) + timedelta(minutes=OTP_EXPIRE_MINUTES),
             )
     except IntegrityError as exc:  # concurrent sign-up with the same email
         raise HTTPException(
@@ -660,7 +704,17 @@ async def signup(body: SignupRequest, engine: AsyncEngine = Depends(get_db_engin
         ) from exc
     except (SQLAlchemyError, OSError) as exc:
         raise _db_unavailable(exc) from exc
-    return _auth_response(user)
+
+    if otp_to_send and recipient_email:
+        subject, text_body, html_body = email_service.build_verification_email(
+            otp_to_send, OTP_EXPIRE_MINUTES
+        )
+        email_service.send_email(recipient_email, subject, text_body, html_body)
+
+    return VerificationNoticeResponse(
+        message="تم إنشاء حسابك. أدخل رمز التحقق المرسل إلى بريدك الإلكتروني لتفعيل الحساب.",
+        email=body.email,
+    )
 
 
 @router.post("/login", response_model=AuthResponse, summary="Log in with email and password")
@@ -675,7 +729,116 @@ async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)
         raise _unauthorized(INVALID_CREDENTIALS_MESSAGE)
     if not await verify_password_async(body.password, user.password_hash) or not user.is_active:
         raise _unauthorized(INVALID_CREDENTIALS_MESSAGE)
+    if not user.is_verified:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"code": EMAIL_NOT_VERIFIED_CODE, "message": EMAIL_NOT_VERIFIED_MESSAGE},
+        )
     return _auth_response(user)
+
+
+async def _issue_verification_otp(
+    engine: AsyncEngine, user: User
+) -> tuple[str, str] | None:
+    """Create and send a fresh verification OTP for `user`; returns (otp, email) or None."""
+    otp_to_send = f"{secrets.randbelow(1_000_000):06d}"
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            db_user = await get_user_by_id(session, user.id)
+            if db_user is None or not db_user.is_active:
+                return None
+            await create_email_verification_otp(
+                session,
+                user_id=db_user.id,
+                otp_hash=_hash_reset_otp(db_user.id, otp_to_send),
+                expires_at=datetime.now(UTC) + timedelta(minutes=OTP_EXPIRE_MINUTES),
+            )
+            recipient_email = db_user.email
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+
+    subject, text_body, html_body = email_service.build_verification_email(
+        otp_to_send, OTP_EXPIRE_MINUTES
+    )
+    email_service.send_email(recipient_email, subject, text_body, html_body)
+    return otp_to_send, recipient_email
+
+
+@router.post(
+    "/verify-email",
+    response_model=AuthResponse,
+    summary="Verify the 6-digit email OTP, activate the account and issue a session",
+)
+async def verify_email(
+    body: VerifyEmailRequest, engine: AsyncEngine = Depends(get_db_engine)
+) -> AuthResponse:
+    invalid_otp_exc = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="رمز التحقق غير صحيح أو منتهي الصلاحية.",
+    )
+    verified_user: User | None = None
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await get_user_by_email(session, str(body.email))
+            if user is None or not user.is_active:
+                raise invalid_otp_exc
+            otp_row = await get_latest_active_email_verification_otp(session, user_id=user.id)
+            if otp_row is None:
+                raise invalid_otp_exc
+            if _normalize_utc(otp_row.expires_at) < datetime.now(UTC):
+                raise invalid_otp_exc
+            expected_hash = _hash_reset_otp(user.id, body.otp)
+            if not hmac.compare_digest(otp_row.otp_hash, expected_hash):
+                raise invalid_otp_exc
+            await consume_email_verification_otp(session, otp_row)
+            await mark_user_verified(session, user=user)
+            verified_user = user
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+
+    assert verified_user is not None
+    subject, text_body, html_body = email_service.build_welcome_email()
+    email_service.send_email(verified_user.email, subject, text_body, html_body)
+    return _auth_response(verified_user)
+
+
+@router.post(
+    "/resend-verification",
+    response_model=VerificationNoticeResponse,
+    summary="Resend the account verification OTP",
+)
+async def resend_verification(
+    body: ResendVerificationRequest, engine: AsyncEngine = Depends(get_db_engine)
+) -> VerificationNoticeResponse:
+    otp_to_send: str | None = None
+    recipient_email: str | None = None
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await get_user_by_email(session, str(body.email))
+            if user is not None and user.is_active and not user.is_verified:
+                otp_to_send = f"{secrets.randbelow(1_000_000):06d}"
+                recipient_email = user.email
+                await create_email_verification_otp(
+                    session,
+                    user_id=user.id,
+                    otp_hash=_hash_reset_otp(user.id, otp_to_send),
+                    expires_at=datetime.now(UTC) + timedelta(minutes=OTP_EXPIRE_MINUTES),
+                )
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+
+    if otp_to_send and recipient_email:
+        subject, text_body, html_body = email_service.build_verification_email(
+            otp_to_send, OTP_EXPIRE_MINUTES
+        )
+        email_service.send_email(recipient_email, subject, text_body, html_body)
+
+    return VerificationNoticeResponse(
+        message="إذا كان البريد الإلكتروني مسجلاً وغير مفعّل، فقد تم إرسال رمز تحقق جديد.",
+        email=body.email,
+    )
 
 
 @router.post(

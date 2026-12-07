@@ -36,6 +36,7 @@ from app.db.models import (
     AccountWorkspace,
     AuditLog,
     Base,
+    EmailVerificationOTP,
     ErrorLog,
     EscalationQueue,
     EscalationStatus,
@@ -129,9 +130,30 @@ def create_session_factory(engine: AsyncEngine) -> async_sessionmaker[AsyncSessi
 
 
 async def init_db(engine: AsyncEngine) -> None:
-    """Create all tables (audit, escalation, users, patient profiles, error log) if missing."""
+    """Create all tables if missing and apply safe in-place column migrations.
+
+    ``create_all`` covers brand-new databases. Existing deployments (e.g. Railway
+    PostgreSQL) that predate a column need an idempotent ``ADD COLUMN IF NOT EXISTS``
+    so startup never fails and never drops data.
+    """
     async with engine.begin() as connection:
         await connection.run_sync(Base.metadata.create_all)
+        await connection.run_sync(_apply_column_migrations)
+
+
+def _apply_column_migrations(connection: Any) -> None:
+    """Idempotently add columns introduced after the initial schema (safe on SQLite/PG)."""
+    from sqlalchemy import inspect, text
+
+    inspector = inspect(connection)
+    if "users" not in inspector.get_table_names():
+        return
+    user_columns = {column["name"] for column in inspector.get_columns("users")}
+    if "is_verified" not in user_columns:
+        connection.execute(
+            text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN DEFAULT TRUE")
+        )
+        connection.execute(text("UPDATE users SET is_verified = TRUE WHERE is_verified IS NULL"))
 
 
 # --------------------------------------------------------------------------- input schemas
@@ -438,6 +460,7 @@ async def create_user(
     allergies: Sequence[str] = (),
     medications: Sequence[str] = (),
     governorate: str | None = None,
+    is_verified: bool = True,
 ) -> User:
     """Create an account plus its patient profile. The caller hashes the password.
 
@@ -448,6 +471,7 @@ async def create_user(
         email=normalize_email(email),
         password_hash=password_hash,
         role=UserRole(role).value,
+        is_verified=is_verified,
         profile=PatientProfile(
             age=age,
             gender=gender,
@@ -482,6 +506,7 @@ async def ensure_admin_user(
     if existing is not None:
         existing.role = UserRole.ADMIN.value
         existing.is_active = True
+        existing.is_verified = True
         existing.password_hash = password_hash
         await session.flush()
         return existing, False
@@ -539,6 +564,57 @@ async def update_user_password_hash(
 ) -> None:
     """Update a user's stored password hash."""
     user.password_hash = password_hash
+    await session.flush()
+
+
+async def create_email_verification_otp(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    otp_hash: str,
+    expires_at: datetime,
+) -> EmailVerificationOTP:
+    """Invalidate any prior unused verification OTPs for `user_id` and store a fresh one."""
+    now = datetime.now(UTC)
+    await session.execute(
+        update(EmailVerificationOTP)
+        .where(EmailVerificationOTP.user_id == user_id, EmailVerificationOTP.used_at.is_(None))
+        .values(used_at=now)
+    )
+    row = EmailVerificationOTP(
+        user_id=user_id,
+        otp_hash=otp_hash,
+        expires_at=expires_at,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def get_latest_active_email_verification_otp(
+    session: AsyncSession, *, user_id: int
+) -> EmailVerificationOTP | None:
+    """Return the most recent unused account verification OTP for `user_id`, if any."""
+    statement = (
+        select(EmailVerificationOTP)
+        .where(EmailVerificationOTP.user_id == user_id, EmailVerificationOTP.used_at.is_(None))
+        .order_by(EmailVerificationOTP.created_at.desc(), EmailVerificationOTP.id.desc())
+        .limit(1)
+    )
+    return await session.scalar(statement)
+
+
+async def consume_email_verification_otp(
+    session: AsyncSession, otp_row: EmailVerificationOTP
+) -> None:
+    """Mark an account verification OTP as used."""
+    otp_row.used_at = datetime.now(UTC)
+    await session.flush()
+
+
+async def mark_user_verified(session: AsyncSession, *, user: User) -> None:
+    """Set a user's account as verified."""
+    user.is_verified = True
     await session.flush()
 
 

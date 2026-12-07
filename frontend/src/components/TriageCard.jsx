@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { synthesizeVoice, fetchNearestHospitals } from "../services/api";
+import { synthesizeVoice, fetchNearestHospitals, sendTriageSummaryEmail } from "../services/api";
 import { useApp } from "../context/appContext";
 import { requestBrowserLocation } from "../utils/geolocation";
 
@@ -183,6 +183,11 @@ export default function TriageCard({
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState(null);
   const [summaryFeedback, setSummaryFeedback] = useState("");
+  const [emailSummaryState, setEmailSummaryState] = useState("idle"); // idle | sending | sent | error
+  const [emailSummaryMsg, setEmailSummaryMsg] = useState("");
+  const [showFollowUp, setShowFollowUp] = useState(false);
+  const [followUpNote, setFollowUpNote] = useState("");
+  const [followUpRemindAt, setFollowUpRemindAt] = useState("");
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
   const storageKey = getLiveHospitalsStorageKey(
     sessionId || response?.session_id,
@@ -646,6 +651,32 @@ export default function TriageCard({
     )}`;
     window.open(whatsappUrl, "_blank", "noopener,noreferrer");
     setSummaryFeedback("سيُفتح واتساب برسالة جاهزة؛ لن تُرسل إلا بعد تأكيدك هناك.");
+  }
+
+  async function handleSendSummaryEmail() {
+    if (emailSummaryState === "sending") return;
+    if (authStatus !== "authenticated") {
+      setEmailSummaryState("error");
+      setEmailSummaryMsg("سجّل الدخول أولاً لإرسال التقرير إلى بريدك الإلكتروني.");
+      return;
+    }
+    setEmailSummaryState("sending");
+    setEmailSummaryMsg("");
+    try {
+      const result = await sendTriageSummaryEmail({
+        triage: response,
+        follow_up_note: followUpNote.trim() || null,
+        follow_up_remind_at: followUpRemindAt.trim() || null,
+      });
+      setEmailSummaryState("sent");
+      setEmailSummaryMsg(result?.message || "تم إرسال نسخة من التقرير إلى بريدك الإلكتروني.");
+      setShowFollowUp(false);
+      setFollowUpNote("");
+      setFollowUpRemindAt("");
+    } catch (error) {
+      setEmailSummaryState("error");
+      setEmailSummaryMsg(error?.message || "تعذر إرسال التقرير. حاول مرة أخرى.");
+    }
   }
 
   async function handleAudioPlayback() {
@@ -1143,6 +1174,68 @@ export default function TriageCard({
         >
           <span>💬 مشاركة عبر واتساب</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowFollowUp((prev) => !prev);
+            setEmailSummaryMsg("");
+          }}
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <span>📧 إرسال نسخة من التقرير وتذكير المتابعة إلى بريدي الإلكتروني</span>
+        </button>
+
+        {showFollowUp && (
+          <div className="w-full space-y-3 rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-700 dark:bg-slate-900/80">
+            <div>
+              <label htmlFor="follow-up-note" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                ملاحظة المتابعة (اختياري)
+              </label>
+              <input
+                id="follow-up-note"
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                value={followUpNote}
+                onChange={(e) => setFollowUpNote(e.target.value)}
+                maxLength={500}
+                placeholder="مثال: أعد المتابعة بعد يومين إن استمرت الأعراض"
+              />
+            </div>
+            <div>
+              <label htmlFor="follow-up-date" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                موعد تذكير المتابعة (اختياري)
+              </label>
+              <input
+                id="follow-up-date"
+                type="date"
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white font-en"
+                value={followUpRemindAt}
+                onChange={(e) => setFollowUpRemindAt(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSendSummaryEmail}
+              disabled={emailSummaryState === "sending"}
+              className="w-full rounded-2xl bg-[#0D9488] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            >
+              {emailSummaryState === "sending" ? "جاري الإرسال..." : "تأكيد الإرسال إلى بريدي"}
+            </button>
+            {emailSummaryMsg && (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`text-xs font-medium ${
+                  emailSummaryState === "error"
+                    ? "text-rose-600 dark:text-rose-300"
+                    : "text-teal-700 dark:text-teal-300"
+                }`}
+              >
+                {emailSummaryMsg}
+              </p>
+            )}
+          </div>
+        )}
 
         {showFullDetailsEarly && !isEmergency && clarifying_questions.length > 0 && (
           <button

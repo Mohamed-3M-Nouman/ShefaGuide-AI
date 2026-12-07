@@ -22,7 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, Query,
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -31,6 +31,7 @@ from app.agent.summary import _safe_empty_summary, summary_router
 from app.api.auth import (
     bearer_token_from_header,
     ensure_db_engine,
+    get_current_user,
     is_active_admin_token,
     jwt_auth_configured,
     require_admin,
@@ -68,7 +69,9 @@ from app.schemas.triage import (
     VoiceTriageRequest,
     VoiceTriageResponse,
 )
+from app.db.models import User
 from app.services import triage_service
+from app.services import email_service
 from app.services.triage_service import create_fallback_triage_response
 from app.voice import decode_audio_base64, ensure_spoken_disclaimer, voice_adapter
 
@@ -1931,6 +1934,54 @@ def create_app() -> FastAPI:
 
     # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
     api_v1_router.include_router(auth_router, dependencies=[Depends(_enforce_rate_limit)])
+
+    class SendTriageSummaryEmailRequest(BaseModel):
+        """Authenticated request to email a triage/guidance report to the user."""
+
+        model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+        triage: TriageResponse
+        follow_up_note: str | None = Field(default=None, max_length=500)
+        follow_up_remind_at: str | None = Field(default=None, max_length=64)
+
+    class SendTriageSummaryEmailResponse(BaseModel):
+        success: bool
+        message: str
+
+    @api_v1_router.post(
+        "/consultations/send-summary-email",
+        response_model=SendTriageSummaryEmailResponse,
+        summary="Email a copy of the preliminary triage report and optional follow-up reminder",
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def send_triage_summary_email_endpoint(
+        request: Request,
+        user: User = Depends(get_current_user),
+    ) -> SendTriageSummaryEmailResponse:
+        try:
+            raw = await request.json()
+        except Exception:  # noqa: BLE001
+            raw = {}
+        body = SendTriageSummaryEmailRequest.model_validate(raw)
+        if not user.is_verified:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="يجب تأكيد بريدك الإلكتروني أولاً.",
+            )
+        follow_up: dict[str, object] | None = None
+        if body.follow_up_note or body.follow_up_remind_at:
+            follow_up = {
+                "note": body.follow_up_note,
+                "remind_at": body.follow_up_remind_at,
+            }
+        subject, text_body, html_body = email_service.build_triage_summary_email(
+            body.triage.model_dump(mode="json"), follow_up
+        )
+        email_service.send_email(user.email, subject, text_body, html_body)
+        return SendTriageSummaryEmailResponse(
+            success=True,
+            message="تم إرسال نسخة من التقرير إلى بريدك الإلكتروني.",
+        )
 
     # Mount API v1 router and AI Doctor Summary router
     app.include_router(api_v1_router)
