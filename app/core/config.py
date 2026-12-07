@@ -250,6 +250,28 @@ class Settings(BaseSettings):
     ADMIN_PASSWORD: str = Field(default="", description="Bootstrap admin password (8-72 bytes).")
     ADMIN_NAME: str = Field(default="Admin", description="Bootstrap admin display name.")
 
+    # SMTP Settings (Password Reset Email OTP)
+    SMTP_HOST: str = Field(
+        default="smtp.gmail.com",
+        description="SMTP server hostname for transactional emails (e.g. smtp.gmail.com).",
+    )
+    SMTP_PORT: int = Field(
+        default=587,
+        description="SMTP server port (587 for STARTTLS, 465 for SSL).",
+    )
+    SMTP_USER: str = Field(
+        default="",
+        description="SMTP username / email address.",
+    )
+    SMTP_PASS: str = Field(
+        default="",
+        description="SMTP password or Gmail App Password.",
+    )
+    SMTP_FROM: str = Field(
+        default="",
+        description="Optional From email address; falls back to SMTP_USER.",
+    )
+
     # Audit Database (PostgreSQL) Settings
     DATABASE_URL: str = Field(
         default="postgresql+asyncpg://shefaguide:shefaguide_secret@localhost:5432/shefaguide_audit",

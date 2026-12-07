@@ -23,7 +23,7 @@ from typing import Any
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
-from sqlalchemy import case, func, select
+from sqlalchemy import case, func, select, update
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -41,6 +41,7 @@ from app.db.models import (
     EscalationStatus,
     GovernorateDailyActivity,
     HospitalReviewOverride,
+    PasswordResetOTP,
     PatientProfile,
     User,
     UserRole,
@@ -488,6 +489,57 @@ async def ensure_admin_user(
         session, name=name, email=email, password_hash=password_hash, role=UserRole.ADMIN
     )
     return user, True
+
+
+async def create_password_reset_otp(
+    session: AsyncSession,
+    *,
+    user_id: int,
+    otp_hash: str,
+    expires_at: datetime,
+) -> PasswordResetOTP:
+    """Invalidate any prior unused OTPs for `user_id` and store a fresh hashed OTP."""
+    now = datetime.now(UTC)
+    await session.execute(
+        update(PasswordResetOTP)
+        .where(PasswordResetOTP.user_id == user_id, PasswordResetOTP.used_at.is_(None))
+        .values(used_at=now)
+    )
+    row = PasswordResetOTP(
+        user_id=user_id,
+        otp_hash=otp_hash,
+        expires_at=expires_at,
+    )
+    session.add(row)
+    await session.flush()
+    return row
+
+
+async def get_latest_active_password_reset_otp(
+    session: AsyncSession, *, user_id: int
+) -> PasswordResetOTP | None:
+    """Return the most recent unused password reset OTP for `user_id`, if any."""
+    statement = (
+        select(PasswordResetOTP)
+        .where(PasswordResetOTP.user_id == user_id, PasswordResetOTP.used_at.is_(None))
+        .order_by(PasswordResetOTP.created_at.desc(), PasswordResetOTP.id.desc())
+        .limit(1)
+    )
+    return await session.scalar(statement)
+
+
+async def consume_password_reset_otp(session: AsyncSession, otp_row: PasswordResetOTP) -> None:
+    """Mark a password reset OTP as used."""
+    otp_row.used_at = datetime.now(UTC)
+    await session.flush()
+
+
+async def update_user_password_hash(
+    session: AsyncSession, *, user: User, password_hash: str
+) -> None:
+    """Update a user's stored password hash."""
+    user.password_hash = password_hash
+    await session.flush()
 
 
 # --------------------------------------------------------------------------- error log (#13)

@@ -774,3 +774,101 @@ def test_auth_lazily_recovers_after_startup_db_failure(
         assert create_calls == 2
         # Admin bootstrap also ran during lazy recovery.
         assert _login(test_client, ADMIN_EMAIL, ADMIN_PASSWORD).status_code == 200
+
+
+def test_forgot_password_and_reset_flow(
+    client: TestClient,
+    engine: AsyncEngine,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(settings, "SMTP_USER", "")
+    monkeypatch.setattr(settings, "SMTP_PASS", "")
+
+    assert _signup(client).status_code == 201
+
+    # Unknown email still returns generic 200 OK without leaking account existence.
+    unknown_res = client.post(
+        "/api/v1/auth/forgot-password", json={"email": "nobody@example.com"}
+    )
+    assert unknown_res.status_code == 200
+
+    # Known email generates a 6-digit OTP and logs it when SMTP is unconfigured locally.
+    captured: list[str] = []
+    orig_send = auth.send_password_reset_email
+
+    async def _capture_email(recipient: str, otp: str) -> None:
+        captured.append(otp)
+        await orig_send(recipient, otp)
+
+    with caplog.at_level("INFO", logger="shefaguide.auth"):
+        monkeypatch.setattr(auth, "send_password_reset_email", _capture_email)
+        known_res = client.post(
+            "/api/v1/auth/forgot-password", json={"email": "mona@example.com"}
+        )
+    assert known_res.status_code == 200
+    assert known_res.json()["message"] == unknown_res.json()["message"]
+    assert len(captured) == 1
+    otp = captured[0]
+    assert len(otp) == 6 and otp.isdigit()
+    assert otp in caplog.text
+
+    # Wrong OTP fails with 400.
+    bad_otp = "000000" if otp != "000000" else "111111"
+    bad_res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"email": "mona@example.com", "otp": bad_otp, "new_password": "new-s3cret-pass"},
+    )
+    assert bad_res.status_code == 400
+
+    # Reusing the current password fails with 400 and does not consume the OTP.
+    same_res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"email": "mona@example.com", "otp": otp, "new_password": PATIENT["password"]},
+    )
+    assert same_res.status_code == 400
+    assert same_res.json()["detail"] == "كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية."
+
+    # Valid OTP updates password and logs in with new password.
+    ok_res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"email": "mona@example.com", "otp": otp, "new_password": "new-s3cret-pass"},
+    )
+    assert ok_res.status_code == 200
+
+    assert _login(client, PATIENT["email"], PATIENT["password"]).status_code == 401
+    assert _login(client, PATIENT["email"], "new-s3cret-pass").status_code == 200
+
+    # Reusing the consumed OTP fails with 400.
+    reuse_res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"email": "mona@example.com", "otp": otp, "new_password": "another-password"},
+    )
+    assert reuse_res.status_code == 400
+
+
+def test_reset_password_rejects_expired_otp(
+    client: TestClient,
+    engine: AsyncEngine,
+) -> None:
+    from app.db import crud as db_crud
+
+    assert _signup(client).status_code == 201
+
+    async def _seed_expired_otp() -> None:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await db_crud.get_user_by_email(session, PATIENT["email"])
+            assert user is not None
+            await db_crud.create_password_reset_otp(
+                session,
+                user_id=user.id,
+                otp_hash=auth._hash_reset_otp(user.id, "123456"),
+                expires_at=datetime.now(UTC) - timedelta(minutes=1),
+            )
+
+    _run(_seed_expired_otp())
+    res = client.post(
+        "/api/v1/auth/reset-password",
+        json={"email": PATIENT["email"], "otp": "123456", "new_password": "new-s3cret-pass"},
+    )
+    assert res.status_code == 400

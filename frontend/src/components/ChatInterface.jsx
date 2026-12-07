@@ -1,7 +1,6 @@
 import { useState, useRef, useEffect, useCallback } from "react";
 import { Link, useSearchParams } from "react-router";
 import TriageCard from "./TriageCard";
-import { mockResponses } from "../data/mockResponses";
 import { useApp } from "../context/appContext";
 import {
   sendTriageRequest,
@@ -117,9 +116,8 @@ export default function ChatInterface() {
   const [interimTranscript, setInterimTranscript] = useState("");
   const [hasVoiceDraft, setHasVoiceDraft] = useState(false);
 
-  // Optional dev mock preview toggle
-  const [isDemoMode, setIsDemoMode] = useState(false);
-  const [selectedCase, setSelectedCase] = useState("0");
+  // Collapsible privacy & voice notice (collapsed by default on mobile to save vertical space)
+  const [isPrivacyNoticeOpen, setIsPrivacyNoticeOpen] = useState(false);
 
   const mediaRecorderRef = useRef(null);
   const mediaStreamRef = useRef(null);
@@ -1252,8 +1250,8 @@ export default function ChatInterface() {
       {/* Main Gemini-Style Chat Workspace */}
       <main className="flex min-h-0 min-w-0 flex-1 flex-col">
         {/* Workspace Toolbar */}
-        <div className="shrink-0 flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-200 bg-white/80 px-3 py-1.5 md:gap-2 md:px-4 md:py-2.5 dark:border-slate-800 dark:bg-slate-900/80 print:hidden">
-          <div className="flex min-w-0 items-center gap-1.5 md:gap-2">
+        <div className="shrink-0 flex items-center justify-between gap-2 border-b border-slate-200 bg-white/80 px-3 py-1.5 md:px-4 md:py-2.5 dark:border-slate-800 dark:bg-slate-900/80 print:hidden">
+          <div className="flex min-w-0 flex-1 items-center justify-between gap-2 md:justify-start">
             <button
               type="button"
               onClick={() => setIsSidebarOpen((v) => !v)}
@@ -1265,61 +1263,22 @@ export default function ChatInterface() {
               type="button"
               onClick={() => setIsMobileSidebarOpen((v) => !v)}
               aria-expanded={isMobileSidebarOpen}
-              className="md:hidden inline-flex items-center gap-1 rounded-xl border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
+              className="md:hidden inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-bold text-slate-700 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200 cursor-pointer"
             >
               <span>السجل ({sessions.length})</span>
             </button>
             <button
               type="button"
               onClick={handleNewSession}
-              className="md:hidden inline-flex items-center gap-1 rounded-xl bg-[#0D9488] px-2.5 py-1 text-[11px] font-bold text-white cursor-pointer"
+              className="md:hidden inline-flex items-center gap-1.5 rounded-xl bg-[#0D9488] px-3 py-1.5 text-xs font-bold text-white cursor-pointer"
             >
               <span>+ محادثة جديدة</span>
             </button>
-            <span className="font-en truncate max-w-[105px] sm:max-w-none rounded-lg bg-slate-100 px-2 py-0.5 text-[10px] text-slate-600 dark:bg-slate-800 dark:text-slate-300 md:px-2.5 md:py-1 md:text-[11px]">
+            <span className="hidden sm:inline font-en truncate rounded-lg bg-slate-100 px-2.5 py-1 text-[11px] text-slate-600 dark:bg-slate-800 dark:text-slate-300">
               {activeSessionId}
             </span>
           </div>
-
-          <div className="flex items-center gap-1.5 md:gap-2">
-            <button
-              type="button"
-              onClick={() => setIsDemoMode((v) => !v)}
-              className={`rounded-xl px-2.5 py-1 text-[11px] font-semibold transition-colors cursor-pointer md:px-3 md:py-1.5 md:text-xs ${
-                isDemoMode
-                  ? "border border-amber-300 bg-amber-100 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200"
-                  : "bg-slate-100 text-slate-600 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-300"
-              }`}
-            >
-              {isDemoMode ? "إخفاء المعاينة التجريبية" : "معاينة بطاقة Mock"}
-            </button>
-          </div>
         </div>
-
-        {/* Collapsible Mock Card Preview Selector */}
-        {isDemoMode && (
-          <div className="shrink-0 border-b border-amber-200 bg-amber-50/70 px-4 py-2.5 dark:border-amber-800 dark:bg-amber-950/30 print:hidden">
-            <div className="mx-auto flex max-w-4xl flex-wrap items-center gap-3">
-              <label
-                htmlFor="demo-case"
-                className="text-xs font-bold text-amber-950 dark:text-amber-200"
-              >
-                معاينة سريعة لمستويات الفرز:
-              </label>
-              <select
-                id="demo-case"
-                value={selectedCase}
-                onChange={(e) => setSelectedCase(e.target.value)}
-                className="flex-1 min-w-[240px] rounded-xl border border-amber-300 bg-white px-3 py-1.5 text-xs font-medium text-slate-800 dark:border-amber-700 dark:bg-slate-900 dark:text-slate-100"
-              >
-                <option value="0">المستوى 4 — طوارئ قصوى (Emergency Escalation)</option>
-                <option value="1">المستوى 2 — إحالة عاجلة (Urgent Specialist)</option>
-                <option value="2">المستوى 3 — حالة غير واضحة (Ambiguous)</option>
-                <option value="3">المستوى 1 — إحالة روتينية (Routine Specialist)</option>
-              </select>
-            </div>
-          </div>
-        )}
 
         {/* Network & Audio Alerts */}
         {networkError && (
@@ -1379,23 +1338,8 @@ export default function ChatInterface() {
           className="min-h-0 flex-1 overflow-y-auto px-3 py-3 md:px-6 md:py-6"
         >
           <div className="mx-auto max-w-4xl space-y-3 md:space-y-6">
-            {isDemoMode && (
-              <div className="rounded-3xl border-2 border-dashed border-amber-300 bg-amber-50/40 p-4 dark:border-amber-700 dark:bg-amber-950/20">
-                <span className="mb-2 inline-block rounded-md bg-amber-200 px-2.5 py-0.5 text-[10px] font-bold text-amber-950">
-                  معاينة بطاقة تجريبية
-                </span>
-                <TriageCard
-                  response={mockResponses[Number(selectedCase)]}
-                  patientComplaint="حالة تجريبية منتقاة للمعاينة"
-                  sessionId={activeSessionId}
-                  hospitalCacheId={`demo-${selectedCase}`}
-                  isDemo
-                />
-              </div>
-            )}
-
             {/* Gemini-Style Empty State with Quick-Start Egyptian Arabic Chips */}
-            {messages.length === 0 && !isDemoMode && (
+            {messages.length === 0 && (
               <div className="py-4 text-center space-y-3.5 md:py-10 md:space-y-6">
                 <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-[#0D9488] to-[#4F46E5] text-2xl text-white shadow-lg shadow-teal-600/20 md:h-16 md:w-16 md:rounded-3xl md:text-3xl">
                   🩺
@@ -1661,19 +1605,47 @@ export default function ChatInterface() {
                 </button>
               </div>
 
-              <div className="mt-1.5 md:mt-2 flex items-center justify-between gap-2 text-[10px] leading-4 md:text-[11px] text-slate-500 dark:text-slate-400">
-                <span>
-                  {authStatus === "authenticated"
-                    ? "🔒 تُحفظ محادثات حسابك على هذا المتصفح فقط؛ تجنب كتابة اسمك أو رقم هاتفك ويمكنك حذف الجلسة من القائمة."
-                    : "🔒 لا تكتب اسمك أو رقم هاتفك — المحادثة مؤقتة وتختفي عند إغلاق التبويب."}
-                </span>
+              {isPrivacyNoticeOpen && (
+                <aside
+                  role="status"
+                  className="mt-2 flex items-start justify-between gap-2 rounded-xl border border-slate-200 bg-slate-50 px-3 py-2 text-xs leading-5 text-slate-700 dark:border-slate-700 dark:bg-slate-800/80 dark:text-slate-200"
+                >
+                  <div className="space-y-1">
+                    <p>
+                      {authStatus === "authenticated"
+                        ? "🔒 تُحفظ محادثات حسابك على هذا المتصفح فقط؛ تجنب كتابة اسمك أو رقم هاتفك ويمكنك حذف الجلسة من القائمة."
+                        : "🔒 لا تكتب اسمك أو رقم هاتفك — المحادثة مؤقتة وتختفي عند إغلاق التبويب."}
+                    </p>
+                    <p className="text-slate-500 dark:text-slate-400">
+                      عند إرسال التسجيل، يُرسل الصوت إلى مزود تحويل الكلام إلى نص المُعدّ على الخادم؛ راجع النص الظاهر قبل الإرسال.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setIsPrivacyNoticeOpen(false)}
+                    aria-label="إغلاق تنبيه الخصوصية"
+                    className="shrink-0 rounded-lg px-1.5 py-0.5 font-bold text-slate-500 hover:bg-slate-200 hover:text-slate-800 dark:text-slate-400 dark:hover:bg-slate-700 dark:hover:text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </aside>
+              )}
+
+              <div className="mt-1.5 flex items-center justify-between gap-2 text-xs text-slate-500 dark:text-slate-400">
+                <button
+                  type="button"
+                  onClick={() => setIsPrivacyNoticeOpen((v) => !v)}
+                  aria-expanded={isPrivacyNoticeOpen}
+                  className="inline-flex items-center gap-1 rounded-lg px-1.5 py-0.5 font-semibold text-slate-600 hover:bg-slate-100 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  <span>🔒</span>
+                  <span>الخصوصية وتسجيل الصوت</span>
+                  <span aria-hidden="true">{isPrivacyNoticeOpen ? "▴" : "▾"}</span>
+                </button>
                 <span className="font-en shrink-0" dir="ltr">
                   {input.length}/1500
                 </span>
               </div>
-              <p className="mt-0.5 md:mt-1 text-[10px] leading-4 md:leading-5 text-slate-400">
-                عند إرسال التسجيل، يُرسل الصوت إلى مزود تحويل الكلام إلى نص المُعدّ على الخادم؛ راجع النص الظاهر قبل الإرسال.
-              </p>
             </form>
           </div>
         </footer>

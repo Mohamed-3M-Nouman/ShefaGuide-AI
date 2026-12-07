@@ -35,12 +35,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import hmac
 import json
 import logging
 import os
 import secrets
+import smtplib
 import tempfile
 from datetime import UTC, datetime, timedelta
+from email.message import EmailMessage
 from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal
@@ -72,6 +75,7 @@ DEFAULT_TOKEN_EXPIRE_MINUTES: int = 7 * 24 * 60
 BCRYPT_ROUNDS: int = 12
 BCRYPT_MAX_PASSWORD_BYTES: int = 72
 MIN_PASSWORD_LENGTH: int = 8
+OTP_EXPIRE_MINUTES: int = 10
 
 INVALID_CREDENTIALS_MESSAGE: str = "Invalid email or password"
 
@@ -321,6 +325,36 @@ class LoginRequest(BaseModel):
     password: str = Field(..., min_length=1, max_length=256)
 
 
+class ForgotPasswordRequest(BaseModel):
+    email: EmailStr
+
+
+class ForgotPasswordResponse(BaseModel):
+    message: str
+
+
+class ResetPasswordRequest(BaseModel):
+    email: EmailStr
+    otp: str = Field(..., min_length=6, max_length=6, pattern=r"^\d{6}$")
+    new_password: str = Field(..., min_length=MIN_PASSWORD_LENGTH)
+
+    @field_validator("otp", mode="before")
+    @classmethod
+    def _strip_otp(cls, value: Any) -> Any:
+        return value.strip() if isinstance(value, str) else value
+
+    @field_validator("new_password")
+    @classmethod
+    def _new_password_fits_bcrypt(cls, password: str) -> str:
+        if len(password.encode("utf-8")) > BCRYPT_MAX_PASSWORD_BYTES:
+            raise ValueError(f"password must be at most {BCRYPT_MAX_PASSWORD_BYTES} bytes")
+        return password
+
+
+class ResetPasswordResponse(BaseModel):
+    message: str
+
+
 class UserOut(BaseModel):
     id: int
     name: str
@@ -357,6 +391,86 @@ def _auth_response(user: User) -> AuthResponse:
         role=user.role,  # type: ignore[arg-type]
         user=UserOut.from_user(user),
     )
+
+
+# --------------------------------------------------------------------------- password reset OTP
+
+
+def _hash_reset_otp(user_id: int, otp: str) -> str:
+    """Compute a deterministic HMAC-SHA256 digest bound to the user ID and server secret."""
+    return hmac.new(
+        get_jwt_secret().encode("utf-8"),
+        f"{user_id}:{otp}".encode("utf-8"),
+        hashlib.sha256,
+    ).hexdigest()
+
+
+def _normalize_utc(dt: datetime) -> datetime:
+    """Ensure datetimes loaded from SQLite (naive) or PostgreSQL (aware) are UTC-aware."""
+    return dt.replace(tzinfo=UTC) if dt.tzinfo is None else dt.astimezone(UTC)
+
+
+def _send_password_reset_email_sync(recipient_email: str, otp: str) -> None:
+    """Send the 6-digit OTP via SMTP, or log it clearly when SMTP is unconfigured locally."""
+    smtp_host = (settings.SMTP_HOST or "").strip()
+    smtp_user = (settings.SMTP_USER or "").strip()
+    smtp_pass = (settings.SMTP_PASS or "").strip()
+    smtp_from = (settings.SMTP_FROM or "").strip() or smtp_user
+    smtp_port = int(settings.SMTP_PORT or 587)
+
+    if not smtp_host or not smtp_user or not smtp_pass:
+        logger.info(
+            "SMTP credentials not configured; local password reset OTP for %s: %s (valid %d min)",
+            recipient_email,
+            otp,
+            OTP_EXPIRE_MINUTES,
+        )
+        return
+
+    msg = EmailMessage()
+    msg["Subject"] = "ShefaGuide AI — رمز إعادة تعيين كلمة المرور | Password Reset OTP"
+    msg["From"] = smtp_from
+    msg["To"] = recipient_email
+    msg.set_content(
+        f"مرحباً،\n\n"
+        f"رمز التحقق الخاص بإعادة تعيين كلمة المرور في شفاء جايد (ShefaGuide AI) هو: {otp}\n"
+        f"هذا الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط.\n\n"
+        f"Hello,\n"
+        f"Your ShefaGuide AI password reset verification code is: {otp}\n"
+        f"This code expires in {OTP_EXPIRE_MINUTES} minutes.\n"
+    )
+    msg.add_alternative(
+        f"""
+        <div dir="rtl" style="font-family: Arial, sans-serif; max-width: 520px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px;">
+          <h2 style="color: #0D9488; margin-top: 0;">شفاء جايد AI — إعادة تعيين كلمة المرور</h2>
+          <p style="color: #334155; font-size: 15px;">استخدم رمز التحقق التالي لإعادة تعيين كلمة المرور الخاصة بحسابك:</p>
+          <div style="background: #f0fdfa; border: 1px dashed #0D9488; border-radius: 10px; padding: 14px; text-align: center; font-size: 28px; font-weight: bold; letter-spacing: 6px; color: #0f172a; direction: ltr;">
+            {otp}
+          </div>
+          <p style="color: #64748b; font-size: 13px; margin-top: 14px;">الرمز صالح لمدة {OTP_EXPIRE_MINUTES} دقائق فقط. إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة.</p>
+          <hr style="border: none; border-top: 1px solid #e2e8f0; margin: 16px 0;" />
+          <p dir="ltr" style="color: #475569; font-size: 13px;">Your ShefaGuide AI password reset code is <strong>{otp}</strong> (valid for {OTP_EXPIRE_MINUTES} minutes).</p>
+        </div>
+        """,
+        subtype="html",
+    )
+
+    if smtp_port == 465:
+        with smtplib.SMTP_SSL(smtp_host, smtp_port, timeout=15) as server:
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+    else:
+        with smtplib.SMTP(smtp_host, smtp_port, timeout=15) as server:
+            server.starttls()
+            server.login(smtp_user, smtp_pass)
+            server.send_message(msg)
+
+
+async def send_password_reset_email(recipient_email: str, otp: str) -> None:
+    try:
+        await asyncio.to_thread(_send_password_reset_email_sync, recipient_email, otp)
+    except Exception as exc:  # noqa: BLE001 - never leak SMTP internals or account existence
+        logger.warning("Failed to send password reset email: %s", type(exc).__name__)
 
 
 # --------------------------------------------------------------------------- dependencies
@@ -520,6 +634,82 @@ async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)
     if not await verify_password_async(body.password, user.password_hash) or not user.is_active:
         raise _unauthorized(INVALID_CREDENTIALS_MESSAGE)
     return _auth_response(user)
+
+
+@router.post(
+    "/forgot-password",
+    response_model=ForgotPasswordResponse,
+    summary="Request a 6-digit email OTP for password reset",
+)
+async def forgot_password(
+    body: ForgotPasswordRequest, engine: AsyncEngine = Depends(get_db_engine)
+) -> ForgotPasswordResponse:
+    otp_to_send: str | None = None
+    recipient_email: str | None = None
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await get_user_by_email(session, str(body.email))
+            if user is not None and user.is_active:
+                otp_to_send = f"{secrets.randbelow(1_000_000):06d}"
+                recipient_email = user.email
+                await db_crud.create_password_reset_otp(
+                    session,
+                    user_id=user.id,
+                    otp_hash=_hash_reset_otp(user.id, otp_to_send),
+                    expires_at=datetime.now(UTC) + timedelta(minutes=OTP_EXPIRE_MINUTES),
+                )
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+
+    if otp_to_send and recipient_email:
+        await send_password_reset_email(recipient_email, otp_to_send)
+
+    return ForgotPasswordResponse(
+        message="إذا كان البريد الإلكتروني مسجلاً لدينا، فقد تم إرسال رمز التحقق المكون من 6 أرقام."
+    )
+
+
+@router.post(
+    "/reset-password",
+    response_model=ResetPasswordResponse,
+    summary="Verify 6-digit OTP and reset the account password",
+)
+async def reset_password(
+    body: ResetPasswordRequest, engine: AsyncEngine = Depends(get_db_engine)
+) -> ResetPasswordResponse:
+    invalid_otp_exc = HTTPException(
+        status_code=status.HTTP_400_BAD_REQUEST,
+        detail="رمز التحقق غير صحيح أو منتهي الصلاحية.",
+    )
+    new_hash = await hash_password_async(body.new_password)
+    try:
+        async with create_session_factory(engine)() as session, session.begin():
+            user = await get_user_by_email(session, str(body.email))
+            if user is None or not user.is_active:
+                raise invalid_otp_exc
+            otp_row = await db_crud.get_latest_active_password_reset_otp(session, user_id=user.id)
+            if otp_row is None:
+                raise invalid_otp_exc
+            if _normalize_utc(otp_row.expires_at) < datetime.now(UTC):
+                raise invalid_otp_exc
+            expected_hash = _hash_reset_otp(user.id, body.otp)
+            if not hmac.compare_digest(otp_row.otp_hash, expected_hash):
+                raise invalid_otp_exc
+            if await verify_password_async(body.new_password, user.password_hash):
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="كلمة المرور الجديدة يجب أن تختلف عن كلمة المرور الحالية.",
+                )
+            await db_crud.update_user_password_hash(session, user=user, password_hash=new_hash)
+            await db_crud.consume_password_reset_otp(session, otp_row)
+    except HTTPException:
+        raise
+    except (SQLAlchemyError, OSError) as exc:
+        raise _db_unavailable(exc) from exc
+
+    return ResetPasswordResponse(
+        message="تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن."
+    )
 
 
 @router.get("/me", response_model=UserOut, summary="The logged-in account and medical profile")

@@ -105,6 +105,20 @@ export function loginUser(payload) {
   });
 }
 
+export function requestPasswordResetOtp(payload) {
+  return authRequest("/api/v1/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resetPasswordWithOtp(payload) {
+  return authRequest("/api/v1/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
 export function fetchCurrentUser() {
   const token = getAuthToken();
   if (!token) return Promise.reject(new Error("No active session"));

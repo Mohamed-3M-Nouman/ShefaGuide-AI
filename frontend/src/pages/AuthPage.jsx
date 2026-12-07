@@ -5,6 +5,10 @@ import {
   EGYPT_GOVERNORATE_COORDS,
   requestBrowserLocation,
 } from "../utils/geolocation";
+import {
+  requestPasswordResetOtp,
+  resetPasswordWithOtp,
+} from "../services/api";
 
 const inputClass =
   "w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white";
@@ -32,6 +36,11 @@ export default function AuthPage() {
   ); // idle | locating | granted | denied | timeout | unavailable | unsupported
   const [geoErrorMsg, setGeoErrorMsg] = useState("");
   const [formNotice, setFormNotice] = useState("");
+  const [resetMode, setResetMode] = useState(null); // null | "request" | "verify"
+  const [resetOtp, setResetOtp] = useState("");
+  const [resetNewPassword, setResetNewPassword] = useState("");
+  const [resetSuccessMsg, setResetSuccessMsg] = useState("");
+  const [resetStatusMsg, setResetStatusMsg] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
 
   const applyGeoPosition = useCallback(
@@ -94,6 +103,70 @@ export default function AuthPage() {
       updatePatientVault(coords);
     }
     navigate("/triage");
+  }
+
+  async function handleRequestResetOtp(event) {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setFormNotice("");
+    setResetStatusMsg("");
+    const trimmedEmail = email.trim();
+    if (!trimmedEmail) {
+      setFormNotice("يرجى إدخال البريد الإلكتروني أولاً.");
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const res = await requestPasswordResetOtp({ email: trimmedEmail });
+      setResetStatusMsg(
+        res?.message || "إذا كان البريد الإلكتروني مسجلاً لدينا، فقد تم إرسال رمز التحقق المكون من 6 أرقام."
+      );
+      setResetOtp("");
+      setResetNewPassword("");
+      setResetMode("verify");
+    } catch (error) {
+      setFormNotice(error?.message || "تعذر إرسال رمز التحقق. حاول مرة أخرى.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  }
+
+  async function handleConfirmResetPassword(event) {
+    event.preventDefault();
+    if (isSubmitting) return;
+    setFormNotice("");
+    const trimmedEmail = email.trim();
+    const trimmedOtp = resetOtp.trim();
+    if (!/^\d{6}$/.test(trimmedOtp)) {
+      setFormNotice("يرجى إدخال رمز تحقق صحيح مكون من 6 أرقام.");
+      return;
+    }
+    if (resetNewPassword.length < 8) {
+      setFormNotice("يجب أن تتكون كلمة المرور الجديدة من 8 أحرف على الأقل.");
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const res = await resetPasswordWithOtp({
+        email: trimmedEmail,
+        otp: trimmedOtp,
+        new_password: resetNewPassword,
+      });
+      setResetMode(null);
+      setActiveTab("login");
+      setPassword("");
+      setResetOtp("");
+      setResetNewPassword("");
+      setShowPassword(false);
+      setResetStatusMsg("");
+      setResetSuccessMsg(
+        res?.message || "تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن."
+      );
+    } catch (error) {
+      setFormNotice(error?.message || "رمز التحقق غير صحيح أو منتهي الصلاحية.");
+    } finally {
+      setIsSubmitting(false);
+    }
   }
 
   async function handleSubmit(event) {
@@ -174,6 +247,164 @@ export default function AuthPage() {
         </section>
 
         <section className="rounded-3xl border border-slate-200 bg-white p-6 shadow-xs dark:border-slate-800 dark:bg-slate-900 sm:p-8 lg:col-span-3">
+          {resetMode ? (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-4 dark:border-slate-800">
+                <div>
+                  <h2 className="text-lg font-black text-slate-900 dark:text-white">
+                    {resetMode === "request"
+                      ? "استعادة كلمة المرور"
+                      : "تعيين كلمة مرور جديدة"}
+                  </h2>
+                  <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+                    {resetMode === "request"
+                      ? "الخطوة 1 من 2: أدخل بريدك الإلكتروني لإرسال رمز تحقق مكون من 6 أرقام."
+                      : "الخطوة 2 من 2: أدخل الرمز المرسل لبريدك وكلمة المرور الجديدة."}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setResetMode(null);
+                    setFormNotice("");
+                    setResetStatusMsg("");
+                    setShowPassword(false);
+                  }}
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                >
+                  العودة لتسجيل الدخول
+                </button>
+              </div>
+
+              {resetMode === "request" ? (
+                <form onSubmit={handleRequestResetOtp} className="space-y-4">
+                  <div>
+                    <label htmlFor="reset-email" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      البريد الإلكتروني
+                    </label>
+                    <input
+                      id="reset-email"
+                      className={`${inputClass} font-en`}
+                      type="email"
+                      dir="ltr"
+                      value={email}
+                      onChange={(e) => setEmail(e.target.value)}
+                      autoComplete="email"
+                      required
+                      maxLength={254}
+                    />
+                  </div>
+
+                  {formNotice && (
+                    <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                      {formNotice}
+                    </p>
+                  )}
+
+                  <button
+                    type="submit"
+                    disabled={isSubmitting}
+                    className="w-full rounded-2xl bg-[#4F46E5] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-indigo-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                  >
+                    {isSubmitting ? "جاري إرسال الرمز..." : "إرسال رمز التحقق"}
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={handleConfirmResetPassword} className="space-y-4">
+                  {resetStatusMsg && (
+                    <p role="status" className="rounded-xl bg-teal-50 px-3 py-2 text-xs font-bold text-teal-900 dark:bg-teal-950/50 dark:text-teal-200">
+                      {resetStatusMsg}
+                    </p>
+                  )}
+                  <div>
+                    <label htmlFor="reset-otp" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      رمز التحقق (6 أرقام)
+                    </label>
+                    <input
+                      id="reset-otp"
+                      className={`${inputClass} font-en text-center tracking-[0.4em] text-base font-bold`}
+                      type="text"
+                      inputMode="numeric"
+                      dir="ltr"
+                      maxLength={6}
+                      placeholder="000000"
+                      value={resetOtp}
+                      onChange={(e) => setResetOtp(e.target.value.replace(/\D/g, "").slice(0, 6))}
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="reset-new-password" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                      كلمة المرور الجديدة (8 أحرف على الأقل)
+                    </label>
+                    <div className="relative">
+                      <input
+                        id="reset-new-password"
+                        className={`${inputClass} pr-12 font-en`}
+                        type={showPassword ? "text" : "password"}
+                        dir="ltr"
+                        value={resetNewPassword}
+                        onChange={(e) => setResetNewPassword(e.target.value)}
+                        autoComplete="new-password"
+                        required
+                        minLength={8}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowPassword((visible) => !visible)}
+                        aria-label={showPassword ? "إخفاء كلمة المرور" : "إظهار كلمة المرور"}
+                        className="absolute inset-y-0 right-3 flex items-center text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white cursor-pointer"
+                      >
+                        <svg xmlns="http://www.w3.org/2000/svg" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                          {showPassword ? (
+                            <>
+                              <path d="M3 3l18 18" />
+                              <path d="M10.6 10.6a2 2 0 0 0 2.8 2.8" />
+                              <path d="M9.9 5.2A10.7 10.7 0 0 1 12 5c5 0 8.3 4.5 9 7-.3 1.1-1 2.2-2 3.2" />
+                              <path d="M6.2 6.2C4.4 7.4 3.3 9.3 3 12c.5 2.1 3.7 7 9 7 1.3 0 2.5-.3 3.5-.8" />
+                            </>
+                          ) : (
+                            <>
+                              <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+                              <circle cx="12" cy="12" r="3" />
+                            </>
+                          )}
+                        </svg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {formNotice && (
+                    <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
+                      {formNotice}
+                    </p>
+                  )}
+
+                  <div className="flex flex-col gap-2 sm:flex-row">
+                    <button
+                      type="submit"
+                      disabled={isSubmitting}
+                      className="flex-1 rounded-2xl bg-[#0D9488] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+                    >
+                      {isSubmitting ? "جاري التحديث..." : "تأكيد وتحديث كلمة المرور"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isSubmitting}
+                      onClick={() => {
+                        setFormNotice("");
+                        setResetMode("request");
+                      }}
+                      className="rounded-2xl border border-slate-200 px-4 py-3 text-xs font-bold text-slate-700 hover:bg-slate-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800 cursor-pointer"
+                    >
+                      إعادة إرسال الرمز
+                    </button>
+                  </div>
+                </form>
+              )}
+            </div>
+          ) : (
+          <>
           <div className="flex items-center gap-2 rounded-2xl bg-slate-100 p-1.5 dark:bg-slate-800">
             {[
               { id: "login", label: "تسجيل الدخول" },
@@ -185,6 +416,7 @@ export default function AuthPage() {
                 onClick={() => {
                   setActiveTab(tab.id);
                   setFormNotice("");
+                  setResetSuccessMsg("");
                   setShowPassword(false);
                 }}
                 className={`flex-1 rounded-xl py-2.5 text-sm font-bold transition-all cursor-pointer ${
@@ -253,7 +485,24 @@ export default function AuthPage() {
               <input id="auth-email" className={`${inputClass} font-en`} type="email" dir="ltr" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" required maxLength={254} />
             </div>
             <div>
-              <label htmlFor="auth-password" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">كلمة المرور</label>
+              <div className="mb-1.5 flex items-center justify-between gap-2">
+                <label htmlFor="auth-password" className="block text-xs font-bold text-slate-700 dark:text-slate-300">كلمة المرور</label>
+                {activeTab === "login" && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setResetMode("request");
+                      setFormNotice("");
+                      setResetSuccessMsg("");
+                      setResetStatusMsg("");
+                      setShowPassword(false);
+                    }}
+                    className="text-xs font-bold text-[#0D9488] hover:underline dark:text-teal-400 cursor-pointer"
+                  >
+                    نسيت كلمة المرور؟
+                  </button>
+                )}
+              </div>
               <div className="relative">
                 <input id="auth-password" className={`${inputClass} pr-12 font-en`} type={showPassword ? "text" : "password"} dir="ltr" value={password} onChange={(e) => setPassword(e.target.value)} autoComplete={activeTab === "login" ? "current-password" : "new-password"} required minLength={activeTab === "signup" ? 8 : 1} />
                 <button
@@ -330,6 +579,12 @@ export default function AuthPage() {
             </div>
             )}
 
+            {resetSuccessMsg && (
+              <p role="status" className="rounded-xl bg-emerald-50 px-3 py-2 text-xs font-bold text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-200">
+                {resetSuccessMsg}
+              </p>
+            )}
+
             {formNotice && (
               <p role="alert" className="rounded-xl bg-rose-50 px-3 py-2 text-xs font-bold text-rose-800 dark:bg-rose-950/60 dark:text-rose-200">
                 {formNotice}
@@ -344,6 +599,8 @@ export default function AuthPage() {
               {isSubmitting ? "جاري تنفيذ الطلب..." : activeTab === "login" ? "تسجيل الدخول" : "إنشاء الحساب"}
             </button>
           </form>
+          </>
+          )}
         </section>
       </div>
     </main>
