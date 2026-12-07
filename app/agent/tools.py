@@ -299,6 +299,11 @@ _CACHED_LLM: Any | None = None
 _CACHED_SOVEREIGNEG_SIG: tuple[str, str, str] | None = None
 _CACHED_SOVEREIGNEG_LLM: Any | None = None
 
+# Gemini key rotation state (initialized on first use)
+_gemini_key_pool: list = []  # populated at runtime via _reset_gemini_keys()
+_gemini_key_current_idx: int | None = None  # populated at runtime via _reset_gemini_keys()
+_gemini_key_exhausted: set = set()  # populated at runtime via _reset_gemini_keys()
+
 _StructuredModelT = TypeVar("_StructuredModelT", bound=BaseModel)
 
 
@@ -374,6 +379,80 @@ def _has_live_gemini_key() -> bool:
     return bool(key and not key.startswith("your_"))
 
 
+def _get_active_gemini_key_index() -> int | None:
+    """Return the index of the currently active Gemini key, or None if no keys configured.
+
+    Uses the global _gemini_key_pool and _gemini_key_current_idx for rotation.
+    """
+    global _gemini_key_pool, _gemini_key_current_idx
+    if not _gemini_key_pool:
+        return None
+    if _gemini_key_current_idx is None:
+        _gemini_key_current_idx = 0
+    return _gemini_key_current_idx
+
+
+def _rotate_to_next_gemini_key() -> int | None:
+    """Rotate to the next available Gemini key in the pool.
+
+    Returns the new index, or None if all keys are exhausted/on cooldown.
+    Updates _gemini_key_current_idx and _gemini_key_exhausted set.
+    """
+    global _gemini_key_pool, _gemini_key_current_idx, _gemini_key_exhausted
+    if not _gemini_key_pool:
+        return None
+
+    # If current index is set, try to move to next
+    if _gemini_key_current_idx is None:
+        _gemini_key_current_idx = 0
+
+    # Find next non-exhausted key
+    start = _gemini_key_current_idx
+    for offset in range(len(_gemini_key_pool)):
+        idx = (_gemini_key_current_idx + offset) % len(_gemini_key_pool)
+        if idx not in _gemini_key_exhausted:
+            _gemini_key_current_idx = idx
+            return idx
+
+    # All keys are exhausted
+    _gemini_key_current_idx = None
+    return None
+
+
+def _mark_gemini_key_exhausted(index: int) -> None:
+    """Mark a Gemini key at the given index as exhausted/on cooldown."""
+    global _gemini_key_exhausted
+    _gemini_key_exhausted.add(index)
+
+
+def _reset_gemini_keys() -> None:
+    """Reset all Gemini key state (e.g., at startup or after cooldown expires)."""
+    global _gemini_key_pool, _gemini_key_current_idx, _gemini_key_exhausted
+    # Directly parse from settings.GEMINI_API_KEYS or settings.GEMINI_API_KEY
+    # to support monkeypatch/test scenarios
+    # Priority: GEMINI_API_KEYS > GEMINI_API_KEY (from settings)
+    keys_str = (getattr(settings, "GEMINI_API_KEYS", "") or "").strip()
+    if keys_str:
+        _gemini_key_pool = [k.strip() for k in keys_str.split(",") if k.strip()]
+        # Remove duplicates while preserving order
+        seen = set()
+        unique_pool = []
+        for k in _gemini_key_pool:
+            if k not in seen:
+                seen.add(k)
+                unique_pool.append(k)
+        _gemini_key_pool = unique_pool
+    else:
+        # Fall back to GEMINI_API_KEY (single key) from settings
+        base_key = (getattr(settings, "GEMINI_API_KEY", "") or "").strip()
+        if base_key:
+            _gemini_key_pool = [base_key]
+        else:
+            _gemini_key_pool = []
+    _gemini_key_current_idx = 0
+    _gemini_key_exhausted.clear()
+
+
 def _has_live_sovereigneg_key() -> bool:
     """Return True if a real, non-placeholder SOVEREIGNEG_API_KEY is configured."""
     key = (settings.SOVEREIGNEG_API_KEY or "").strip()
@@ -410,34 +489,90 @@ def log_gemini_startup_status() -> bool:
 
 
 def _build_default_gemini_llm() -> Any | None:
-    """Instantiate Tier 1 `ChatGoogleGenerativeAI` when a live API key is configured."""
-    global _CACHED_LLM_SIG, _CACHED_LLM
-    if not _has_live_gemini_key():
+    """Instantiate Tier 1 `ChatGoogleGenerativeAI` when a live API key is configured.
+
+    Uses key rotation: if the current key fails (rate limit/quota), it is temporarily
+    marked as exhausted and the next key in the pool is tried. If all keys are exhausted,
+    falls back to SovereignEG or deterministic safe fallback.
+    Only rotates if there are multiple keys in the pool; single key fails fast.
+    """
+    global _gemini_key_pool, _gemini_key_current_idx, _gemini_key_exhausted
+    _reset_gemini_keys()
+
+    if not _gemini_key_pool:
         _log_gemini_runtime_mode(False, "missing or placeholder GEMINI_API_KEY")
         return None
+
+    # Single key mode - no rotation, fail fast
+    if len(_gemini_key_pool) == 1:
+        active_key = _gemini_key_pool[0]
+        if not active_key or active_key.startswith("your_"):
+            _log_gemini_runtime_mode(False, "placeholder or empty Gemini API key")
+            return None
+        gemini_timeout = max(10.0, get_verifier_timeout())
+
+        try:
+            from langchain_google_genai import ChatGoogleGenerativeAI
+
+            llm = ChatGoogleGenerativeAI(
+                model=settings.GEMINI_MODEL,
+                google_api_key=active_key,
+                temperature=0.2,
+                timeout=gemini_timeout,
+                max_retries=0,
+            )
+            _log_gemini_runtime_mode(True, "key #1 (single key)")
+            return llm
+        except Exception as exc:
+            logger.warning(
+                "Failed to initialize ChatGoogleGenerativeAI with key #1: %s", exc
+            )
+            _mark_gemini_key_exhausted(0)
+            _log_gemini_runtime_mode(False, "single Gemini key failed")
+            return None
+
+    # Multiple keys mode - with rotation
+    # Ensure we have a valid current index
+    if _gemini_key_current_idx is None or _gemini_key_current_idx >= len(_gemini_key_pool):
+        _gemini_key_current_idx = 0
+
+    active_index = _gemini_key_current_idx
+    active_key = _gemini_key_pool[active_index]
+
+    if not active_key or active_key.startswith("your_"):
+        _log_gemini_runtime_mode(False, "placeholder or empty Gemini API key")
+        # Rotate to next if available
+        next_idx = _rotate_to_next_gemini_key()
+        if next_idx is not None:
+            return _build_default_gemini_llm()
+        return None
+
     gemini_timeout = max(10.0, get_verifier_timeout())
-    sig = ((settings.GEMINI_API_KEY or "").strip(), settings.GEMINI_MODEL, gemini_timeout)
-    with _LLM_CACHE_LOCK:
-        if _CACHED_LLM is not None and _CACHED_LLM_SIG == sig:
-            return _CACHED_LLM
+
     try:
         from langchain_google_genai import ChatGoogleGenerativeAI
 
         llm = ChatGoogleGenerativeAI(
             model=settings.GEMINI_MODEL,
-            google_api_key=sig[0],
+            google_api_key=active_key,
             temperature=0.2,
             timeout=gemini_timeout,
             max_retries=0,
         )
-        with _LLM_CACHE_LOCK:
-            _CACHED_LLM_SIG = sig
-            _CACHED_LLM = llm
-        _log_gemini_runtime_mode(True)
+        _log_gemini_runtime_mode(True, f"key #{active_index + 1}")
         return llm
     except Exception as exc:
-        logger.warning("Failed to initialize ChatGoogleGenerativeAI: %s", exc)
-        _log_gemini_runtime_mode(False, f"init error: {exc}")
+        logger.warning(
+            "Failed to initialize ChatGoogleGenerativeAI with key #%d: %s", active_index + 1, exc
+        )
+        # Mark this key as exhausted due to failure
+        _mark_gemini_key_exhausted(active_index)
+        # Try rotating to the next key
+        next_idx = _rotate_to_next_gemini_key()
+        if next_idx is not None:
+            logger.info("Rotating to next Gemini key #%d", next_idx + 1)
+            return _build_default_gemini_llm()  # recursive retry with next key
+        _log_gemini_runtime_mode(False, "all Gemini keys exhausted/failed")
         return None
 
 
@@ -506,7 +641,7 @@ def _invoke_with_sovereigneg_fallback_and_provider(
     primary_llm: Any | None = None,
     fallback_llm: Any | None = None,
 ) -> tuple[_StructuredModelT, str] | None:
-    """Execute Tier 1 (Google Gemini) -> Tier 2 (SovereignEG) and return `(output, provider)`."""
+    """Execute Tier 1 (Google Gemini with key rotation) -> Tier 2 (SovereignEG) and return `(output, provider)`."""
     tier1_llm = primary_llm
     if tier1_llm is None and not _GEMINI_CB.is_open():
         tier1_llm = _build_default_gemini_llm()
@@ -524,8 +659,9 @@ def _invoke_with_sovereigneg_fallback_and_provider(
             provider = "injected" if primary_llm is not None else "gemini"
             return out, provider
         except Exception as exc:
+            # If primary_llm was auto-built, mark the current key as exhausted
             if primary_llm is None:
-                _GEMINI_CB.record_failure(exc)
+                _mark_gemini_key_exhausted(_get_active_gemini_key_index() or 0)
             logger.warning(
                 "Primary Google Gemini unavailable/exhausted; falling back to SovereignEG... (%s: %s)",
                 tool_name,

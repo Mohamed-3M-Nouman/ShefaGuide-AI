@@ -67,6 +67,138 @@ def _parse_str_list(value: Any) -> list[str]:
     return value
 
 
+def _parse_gemini_api_keys() -> list[str]:
+    """Parse Gemini API keys from GEMINI_API_KEYS, GEMINI_API_KEY, and GEMINI_API_KEY_* variables.
+
+    Rules:
+    - If GEMINI_API_KEYS is set (comma-separated), use those keys preserving order, no duplicates.
+    - If GEMINI_API_KEYS is not set, fall back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, etc.
+      (only if the base GEMINI_API_KEY is not set, to avoid duplication).
+    - If only GEMINI_API_KEY is set (no _N suffix), return [GEMINI_API_KEY].
+    - Empty result if no keys are configured.
+    - Also handles monkeypatch/test scenarios where GEMINI_API_KEY is set directly on settings.
+    """
+    settings_obj = globals().get("settings")  # type: ignore[assignment]
+
+    # Step 1: Try GEMINI_API_KEYS (comma-separated) from environment
+    keys_str = (os.getenv("GEMINI_API_KEYS") or "").strip()
+    if keys_str:
+        keys = [k.strip() for k in keys_str.split(",") if k.strip()]
+        # Remove duplicates while preserving order
+        seen = set()
+        unique_keys = []
+        for k in keys:
+            if k not in seen:
+                seen.add(k)
+                unique_keys.append(k)
+        if unique_keys:
+            return unique_keys
+
+    # Step 2: Check if GEMINI_API_KEY is set (from env or settings for monkeypatch compat)
+    # Priority: env var > settings object
+    base_key_env = (os.getenv("GEMINI_API_KEY") or "").strip()
+    base_key_settings = (getattr(settings_obj, "GEMINI_API_KEY", "") or "").strip() if settings_obj else ""
+    base_key = base_key_env if base_key_env else base_key_settings
+
+    # Step 3: Fall back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, ... only if base is not set
+    # (from either env or settings)
+    if not base_key:
+        # No base key set; try numbered fallbacks from environment
+        keys: list[str] = []
+        i = 1
+        while True:
+            env_key = f"GEMINI_API_KEY_{i}"
+            k = (os.getenv(env_key) or "").strip()
+            if not k:
+                break
+            keys.append(k)
+            i += 1
+        if keys:
+            # Remove duplicates while preserving order
+            seen = set()
+            unique_keys = []
+            for k in keys:
+                if k not in seen:
+                    seen.add(k)
+                    unique_keys.append(k)
+            return unique_keys
+
+    # Step 4: Only GEMINI_API_KEY is set (no _N suffixes)
+    # Return the base key if no numbered variants override it
+    if base_key:
+        # Check if any GEMINI_API_KEY_N matches the base key (from env or settings)
+        has_numbered = False
+        for i in range(1, 20):
+            k_env = (os.getenv(f"GEMINI_API_KEY_{i}") or "").strip()
+            k_settings = (getattr(settings_obj, f"GEMINI_API_KEY_{i}", "") or "").strip() if settings_obj else ""
+            if k_env == base_key or k_settings == base_key:
+                has_numbered = True
+                break
+        if not has_numbered:
+            return [base_key]
+
+    return []
+
+
+def _parse_gemini_api_keys() -> list[str]:
+    """Parse Gemini API keys from GEMINI_API_KEYS, GEMINI_API_KEY, and GEMINI_API_KEY_* variables.
+
+    Rules:
+    - If GEMINI_API_KEYS is set (comma-separated), use those keys preserving order, no duplicates.
+    - If GEMINI_API_KEYS is not set, fall back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, etc.
+      (only if the base GEMINI_API_KEY is not set, to avoid duplication).
+    - If only GEMINI_API_KEY is set (no _N suffixes), return [GEMINI_API_KEY].
+    - Empty result if no keys are configured.
+    """
+    # Step 1: Try GEMINI_API_KEYS (comma-separated)
+    keys_str = (os.getenv("GEMINI_API_KEYS") or "").strip()
+    if keys_str:
+        keys = [k.strip() for k in keys_str.split(",") if k.strip()]
+        # Remove duplicates while preserving order
+        seen = set()
+        unique_keys = []
+        for k in keys:
+            if k not in seen:
+                seen.add(k)
+                unique_keys.append(k)
+        if unique_keys:
+            return unique_keys
+
+    # Step 2: Fall back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, ...
+    # Only use these if GEMINI_API_KEY (base) is NOT set, to avoid duplication.
+    base_key = (os.getenv("GEMINI_API_KEY") or "").strip()
+    if not base_key:
+        # No base key set; try numbered fallbacks
+        keys: list[str] = []
+        i = 1
+        while True:
+            env_key = f"GEMINI_API_KEY_{i}"
+            k = (os.getenv(env_key) or "").strip()
+            if not k:
+                break
+            # Skip if this is just the base key without a number (already handled)
+            keys.append(k)
+            i += 1
+        if keys:
+            # Remove duplicates while preserving order
+            seen = set()
+            unique_keys = []
+            for k in keys:
+                if k not in seen:
+                    seen.add(k)
+                    unique_keys.append(k)
+            return unique_keys
+
+    # Step 3: Only GEMINI_API_KEY is set (no _N suffixes)
+    if base_key and not any(
+        f"GEMINI_API_KEY_{i}" == base_key or (os.getenv(f"GEMINI_API_KEY_{i}") or "").strip() == base_key
+        for i in range(1, 20)
+    ):
+        return [base_key]
+
+    return []
+
+
 class Settings(BaseSettings):
     """Centralized application settings for ShefaGuide AI."""
 
@@ -128,9 +260,13 @@ class Settings(BaseSettings):
     )
 
     # LLM & Agent Settings (Primary: Google Gemini, Secondary Fallback: SovereignEG)
-    GEMINI_API_KEY: str = Field(
+    # Primary key can be set as a single variable or comma-separated list via GEMINI_API_KEYS,
+    # OR as fallback variables GEMINI_API_KEY_1, GEMINI_API_KEY_2, etc. (preserving order, no duplicates).
+    GEMINI_API_KEYS: str = Field(
         default="",
-        description="Google Gemini API key for non-emergency triage agent.",
+        description="Comma-separated Google Gemini API keys (e.g. 'key1,key2,key3') or fallback "
+        "variables GEMINI_API_KEY_1,GEMINI_API_KEY_2,GEMINI_API_KEY_3 (etc. if set). "
+        "Order is preserved; duplicates are removed.",
     )
     GEMINI_MODEL: str = Field(
         default="gemini-3.8-flash",
@@ -144,6 +280,17 @@ class Settings(BaseSettings):
         default="gemini-3.8-flash-lite-tts",
         description="Default Gemini low-latency TTS model identifier.",
     )
+    GEMINI_API_KEY: str = Field(
+        default="",
+        description="Google Gemini API key (single key, deprecated in favor of GEMINI_API_KEYS). "
+        "Falls back to GEMINI_API_KEY_1, GEMINI_API_KEY_2, etc. if GEMINI_API_KEYS not set.",
+    )
+
+    @property
+    def gemini_api_keys(self) -> list[str]:
+        """Return the parsed list of Gemini API keys from environment variables."""
+        return _parse_gemini_api_keys()
+
     SOVEREIGNEG_API_KEY: str = Field(
         default="",
         description="SovereignEG OpenAI-compatible API key for secondary LLM fallback.",
