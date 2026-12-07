@@ -408,7 +408,6 @@ def _rotate_to_next_gemini_key() -> int | None:
         _gemini_key_current_idx = 0
 
     # Find next non-exhausted key
-    start = _gemini_key_current_idx
     for offset in range(len(_gemini_key_pool)):
         idx = (_gemini_key_current_idx + offset) % len(_gemini_key_pool)
         if idx not in _gemini_key_exhausted:
