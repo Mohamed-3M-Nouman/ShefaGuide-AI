@@ -1,8 +1,9 @@
 """Index the curated medical-guideline corpus into Qdrant for hybrid (dense + BM25) search.
 
-Reads `data/corpus/medical_guidelines_chunks.json` (NHS / WHO / Mayo Clinic guideline chunks),
-splits each chunk into overlapping passages so no part of a long chunk is truncated by the
-dense encoder, and upserts every passage with two named vectors:
+Reads `data/corpus/medical_guidelines_chunks.json` (NHS / WHO / Mayo Clinic guideline chunks)
+and `data/corpus/clinical_playbooks.json` (ShefaGuide Clinical Playbook chunks), splits each
+chunk into overlapping passages so no part of a long chunk is truncated by the dense encoder,
+and upserts every passage with two named vectors:
 
   * `dense` – multilingual sentence embedding (Arabic complaints vs English guidelines)
   * `bm25`  – sparse BM25 term weights, with Qdrant's IDF modifier
@@ -46,6 +47,8 @@ PASSAGE_OVERLAP_WORDS: int = 20
 _POINT_NAMESPACE = uuid.UUID("5f6b2a4e-3c1d-4e8a-9b7f-2d6c8e1a0b45")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
+PLAYBOOKS_PATH: Path = Path(__file__).resolve().parent.parent.parent / "data" / "corpus" / "clinical_playbooks.json"
+
 
 class GuidelineChunk(BaseModel):
     """One curated guideline chunk from the medical corpus."""
@@ -62,6 +65,7 @@ class GuidelineChunk(BaseModel):
     recommended_specialty_ar: str = ""
     recommended_specialty_en: str = ""
     content: str = Field(..., min_length=1)
+    doc_type: str = "guideline"
 
 
 class Passage(BaseModel):
@@ -83,6 +87,19 @@ def load_corpus(path: Path) -> list[GuidelineChunk]:
     duplicates = sorted({doc_id for doc_id in doc_ids if doc_ids.count(doc_id) > 1})
     if duplicates:
         raise ValueError(f"Duplicate doc_id values in corpus: {duplicates}")
+    return chunks
+
+
+def load_playbooks(path: Path) -> list[GuidelineChunk]:
+    """Load and validate the clinical playbook chunks; duplicate doc_ids are rejected."""
+    if not path.exists():
+        return []
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    chunks = [GuidelineChunk.model_validate(item) for item in raw]
+    doc_ids = [chunk.doc_id for chunk in chunks]
+    duplicates = sorted({doc_id for doc_id in doc_ids if doc_ids.count(doc_id) > 1})
+    if duplicates:
+        raise ValueError(f"Duplicate doc_id values in playbooks: {duplicates}")
     return chunks
 
 
@@ -159,7 +176,12 @@ def ingest_corpus(
     recreate: bool = False,
     batch_size: int = 64,
 ) -> int:
-    """Embed and upsert every passage of the corpus. Returns the number of points written."""
+    """Embed and upsert every passage of the core guideline corpus. Returns the number of points written.
+
+    Only core `medical_guidelines_chunks.json` chunks are loaded (doc_ids NHS-/MAYO-/WHO-*
+    with trailing 001-030). Playbook chunks are intentionally excluded so the core benchmark
+    in `test_hybrid_retriever.py` continues to evaluate Recall@5 against 001-030 only.
+    """
     settings = settings or RAGSettings()
     chunks = load_corpus(settings.corpus_path)
     ensure_collection(client, settings, recreate=recreate)
@@ -193,6 +215,7 @@ def ingest_corpus(
                     "url": chunk.url,
                     "recommended_specialty_ar": chunk.recommended_specialty_ar,
                     "recommended_specialty_en": chunk.recommended_specialty_en,
+                    "doc_type": getattr(chunk, "doc_type", "guideline"),
                 },
             )
             for (chunk, passage), dense, sparse in zip(batch, dense_vectors, sparse_vectors)
@@ -200,9 +223,73 @@ def ingest_corpus(
         client.upsert(collection_name=settings.collection_name, points=points, wait=True)
 
     logger.info(
-        "Indexed %d passages from %d guideline chunks into '%s'",
+        "Indexed %d passages from %d core guideline chunks into '%s'",
         len(entries),
         len(chunks),
+        settings.collection_name,
+    )
+    return len(entries)
+
+
+def ingest_playbooks(
+    client: QdrantClient,
+    settings: RAGSettings | None = None,
+    batch_size: int = 64,
+) -> int:
+    """Embed and upsert every passage of the clinical playbook chunks into an existing collection.
+
+    Playbook chunks carry `doc_type="clinical_playbook"` and `PLAYBOOK-*` doc_ids so they are
+    excluded from core benchmark retrieval by `retrieve(include_playbooks=False)`.
+    """
+    settings = settings or RAGSettings()
+    playbooks = load_playbooks(PLAYBOOKS_PATH)
+    if not playbooks:
+        logger.info("No playbook chunks found at %s; skipping playbook ingestion.", PLAYBOOKS_PATH)
+        return 0
+
+    dense_model = get_dense_model(settings.dense_model)
+    sparse_model = get_sparse_model(settings.sparse_model)
+
+    entries = [(chunk, passage) for chunk in playbooks for passage in build_passages(chunk)]
+    for start in range(0, len(entries), batch_size):
+        batch = entries[start : start + batch_size]
+        texts = [passage.text for _, passage in batch]
+        dense_vectors = list(dense_model.passage_embed(texts))
+        sparse_vectors = list(sparse_model.passage_embed(texts))
+        points = [
+            models.PointStruct(
+                id=passage.point_id,
+                vector={
+                    DENSE_VECTOR_NAME: dense.tolist(),
+                    SPARSE_VECTOR_NAME: models.SparseVector(
+                        indices=sparse.indices.tolist(), values=sparse.values.tolist()
+                    ),
+                },
+                payload={
+                    "doc_id": chunk.doc_id,
+                    "passage_index": passage.passage_index,
+                    "text": passage.text,
+                    "source": chunk.source,
+                    "license": chunk.license,
+                    "category": chunk.category.value,
+                    "title": chunk.title,
+                    "url": chunk.url,
+                    "recommended_specialty_ar": chunk.recommended_specialty_ar,
+                    "recommended_specialty_en": chunk.recommended_specialty_en,
+                    "doc_type": getattr(chunk, "doc_type", "clinical_playbook"),
+                    "specialty": getattr(chunk, "specialty", ""),
+                    "condition": getattr(chunk, "condition", ""),
+                    "dimension": getattr(chunk, "dimension", ""),
+                },
+            )
+            for (chunk, passage), dense, sparse in zip(batch, dense_vectors, sparse_vectors)
+        ]
+        client.upsert(collection_name=settings.collection_name, points=points, wait=True)
+
+    logger.info(
+        "Indexed %d passages from %d clinical playbook chunks into '%s'",
+        len(entries),
+        len(playbooks),
         settings.collection_name,
     )
     return len(entries)

@@ -108,6 +108,18 @@ class SlangMatch(BaseModel):
     is_red_flag: bool
     recommended_specialty: str
     linked_doc_ids: tuple[str, ...]
+    self_care_tips_ar: tuple[str, ...] = Field(
+        default_factory=tuple,
+        description="Safe, non-prescriptive interim self-care tips in Egyptian Arabic.",
+    )
+    warning_signs_ar: tuple[str, ...] = Field(
+        default_factory=tuple,
+        description="Specific escalation red flags to watch for in Egyptian Arabic.",
+    )
+    follow_up_questions_ar: tuple[str, ...] = Field(
+        default_factory=tuple,
+        description="Targeted clarifying questions tailored to that symptom pattern.",
+    )
     negated: bool = Field(
         default=False, description="True when the patient explicitly denied this symptom."
     )
@@ -252,6 +264,9 @@ class _LexiconEntry:
     exact_pattern: re.Pattern[str]
     phrase_bigrams: tuple[frozenset[tuple[str, str]], ...]
     leading_bigrams: frozenset[tuple[str, str]]
+    self_care_tips_ar: tuple[str, ...] = ()
+    warning_signs_ar: tuple[str, ...] = ()
+    follow_up_questions_ar: tuple[str, ...] = ()
     alternation: str = ""
     max_phrase_len: int = 0
 
@@ -325,6 +340,15 @@ class DialectNormalizer:
                     is_red_flag=bool(record.get("is_red_flag", False)),
                     recommended_specialty=str(record.get("recommended_specialty", "")),
                     linked_doc_ids=tuple(record.get("linked_doc_ids", [])),
+                    self_care_tips_ar=tuple(
+                        str(t) for t in record.get("self_care_tips_ar", []) if t
+                    ),
+                    warning_signs_ar=tuple(
+                        str(t) for t in record.get("warning_signs_ar", []) if t
+                    ),
+                    follow_up_questions_ar=tuple(
+                        str(t) for t in record.get("follow_up_questions_ar", []) if t
+                    ),
                     exact_pattern=exact_pattern,
                     phrase_bigrams=phrase_bigrams,
                     leading_bigrams=leading_bigrams,
@@ -516,6 +540,9 @@ class DialectNormalizer:
             is_red_flag=entry.is_red_flag,
             recommended_specialty=entry.recommended_specialty,
             linked_doc_ids=entry.linked_doc_ids,
+            self_care_tips_ar=entry.self_care_tips_ar,
+            warning_signs_ar=entry.warning_signs_ar,
+            follow_up_questions_ar=entry.follow_up_questions_ar,
             negated=_is_negated(normalized, start),
             start=start,
             end=end,
@@ -563,6 +590,9 @@ def normalize_egyptian_dialect(text: str) -> dict[str, Any]:
                 "match_type": match.match_type.value,
                 "recommended_specialty": match.recommended_specialty,
                 "linked_doc_ids": list(match.linked_doc_ids),
+                "self_care_tips_ar": list(match.self_care_tips_ar),
+                "warning_signs_ar": list(match.warning_signs_ar),
+                "follow_up_questions_ar": list(match.follow_up_questions_ar),
             }
             for match in result.active_matches
         ],

@@ -26,6 +26,11 @@ from app.agent.session_store import (
     session_store,
 )
 from app.agent.state import TriageState
+from app.agent.clinical_state import (
+    extract_clinical_state,
+    merge_asked_questions,
+    merge_given_guidance,
+)
 from app.agent.tools import (
     build_greeting_response_fields,
     is_casual_greeting_or_chitchat,
@@ -314,6 +319,19 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     if profile_ctx:
         conversation_context = f"بيانات المريض: {profile_ctx}\n{conversation_context}".strip()
 
+    # --- Cumulative multi-turn clinical state extraction (Zero-PHI) ---
+    extracted_state = extract_clinical_state(current_turn_scrubbed)
+    prior_confirmed = list(prior_session.confirmed_symptoms) if prior_session is not None else []
+    prior_ruled_out = list(prior_session.ruled_out_symptoms) if prior_session is not None else []
+    prior_timeline = dict(prior_session.symptom_timeline) if prior_session is not None else {}
+    prior_triggers = dict(prior_session.triggers_and_relievers) if prior_session is not None else {}
+    confirmed_symptoms = merge_asked_questions(prior_confirmed, extracted_state["confirmed_symptoms"])
+    ruled_out_symptoms = merge_asked_questions(prior_ruled_out, extracted_state["ruled_out_symptoms"])
+    symptom_timeline = dict(prior_timeline)
+    symptom_timeline.update(extracted_state["symptom_timeline"])
+    triggers_and_relievers = dict(prior_triggers)
+    triggers_and_relievers.update(extracted_state["triggers_and_relievers"])
+
     # Fix 4: Guard against chitchat hijacking in active clinical sessions while still
     # routing pure greetings and farewells cleanly to greeting_fast_path.
     has_active_clinical_session = bool(
@@ -393,6 +411,10 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
         "clarification_count": clarification_count,
         "max_clarification_reached": max_reached,
         "pii_redacted_types": pii_types,
+        "confirmed_symptoms": confirmed_symptoms,
+        "ruled_out_symptoms": ruled_out_symptoms,
+        "symptom_timeline": symptom_timeline,
+        "triggers_and_relievers": triggers_and_relievers,
     }
 
     # Precedence Rule: Life-threatening emergencies (on ANY turn) override rejections and clarification
@@ -1354,6 +1376,59 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         rationale_ar = MAX_CLARIFICATION_RATIONALE_AR
         route_taken = "max_clarification_fallback"
 
+    # --- Turn-based progressive dialogue strategy (Phase 1) ---
+    turn_count = int(state.get("turn_count", 0) or 0)
+    confirmed_symptoms = list(state.get("confirmed_symptoms", []) or [])
+    ruled_out_symptoms = list(state.get("ruled_out_symptoms", []) or [])
+    symptom_timeline = dict(state.get("symptom_timeline", {}) or {})
+    triggers_and_relievers = dict(state.get("triggers_and_relievers", {}) or {})
+    prior_given_guidance = list(state.get("given_guidance", []) or [])
+
+    # Build a synthesis sentence showing active listening (Turn 2+).
+    synthesis_parts: list[str] = []
+    if confirmed_symptoms:
+        synthesis_parts.append(
+            "أكدت إنك بتعانى من: " + "، ".join(confirmed_symptoms) + "."
+        )
+    if ruled_out_symptoms:
+        synthesis_parts.append(
+            "ونفيت وجود: " + "، ".join(ruled_out_symptoms) + "."
+        )
+    if symptom_timeline.get("onset") or symptom_timeline.get("duration"):
+        timeline_bits = []
+        if symptom_timeline.get("onset"):
+            timeline_bits.append(f"البداية: {symptom_timeline['onset']}")
+        if symptom_timeline.get("duration"):
+            timeline_bits.append(f"المدة: {symptom_timeline['duration']}")
+        if timeline_bits:
+            synthesis_parts.append("حول التوقيت: " + "، ".join(timeline_bits) + ".")
+    synthesis_ar = " ".join(synthesis_parts) if synthesis_parts else ""
+
+    # Progressive question limits: Turn 1 → 2 targeted, Turn 2 → 1 deeper, Turn 3+ → [].
+    if turn_count >= 2 and not max_reached:
+        # Turn 2: keep at most 1 deeper clarifying question (never repeat Turn 1).
+        questions = questions[:1] if questions else []
+    elif turn_count >= 3:
+        # Turn 3+: stop interrogating; open-ended follow-up only.
+        questions = []
+
+    # Merge synthesis into rationale for Turn 2+ (active listening / clinical continuity).
+    if synthesis_ar and turn_count >= 2 and not escalation_triggered and not is_out_of_scope:
+        rationale_ar = (
+            f"{synthesis_ar} {rationale_ar.strip()}"
+        ).strip()
+
+    # Track given_guidance with strict deduplication (build new value each turn).
+    new_guidance: list[str] = []
+    for item in (
+        list(interim_self_care_tips_ar or [])
+        + list(warning_signs_ar or [])
+        + ([follow_up_guidance_ar] if follow_up_guidance_ar else [])
+    ):
+        if item and item.strip():
+            new_guidance.append(item.strip())
+    given_guidance = merge_given_guidance(prior_given_guidance, new_guidance)
+
     response = TriageResponse(
         session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
@@ -1384,6 +1459,11 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "max_clarification_reached": max_reached,
         "route_taken": route_taken,
         "response": response,
+        "confirmed_symptoms": confirmed_symptoms,
+        "ruled_out_symptoms": ruled_out_symptoms,
+        "symptom_timeline": symptom_timeline,
+        "triggers_and_relievers": triggers_and_relievers,
+        "given_guidance": given_guidance,
     }
     if gemma_assessment is not None:
         result_state["gemma_assessment"] = gemma_assessment
@@ -1493,6 +1573,11 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             assistant_rationale=response.rationale_ar,
             asked_questions=[] if is_non_clinical_turn else response.clarifying_questions,
             patient_profile=final_state.get("patient_profile"),
+            confirmed_symptoms=final_state.get("confirmed_symptoms", []),
+            ruled_out_symptoms=final_state.get("ruled_out_symptoms", []),
+            symptom_timeline=final_state.get("symptom_timeline", {}),
+            triggers_and_relievers=final_state.get("triggers_and_relievers", {}),
+            given_guidance=final_state.get("given_guidance", []),
             is_greeting=is_greeting_turn,
             is_out_of_scope=is_oos_turn,
         )

@@ -69,6 +69,14 @@ class SessionRecord:
     patient_profile: dict[str, Any] | None = None
     updated_at: float = 0.0
 
+    # --- Cumulative multi-turn clinical state (Zero-PHI) ---
+    confirmed_symptoms: list[str] = field(default_factory=list)
+    ruled_out_symptoms: list[str] = field(default_factory=list)
+    symptom_timeline: dict[str, Any] = field(default_factory=dict)
+    triggers_and_relievers: dict[str, Any] = field(default_factory=dict)
+    asked_questions: list[str] = field(default_factory=list)
+    given_guidance: list[str] = field(default_factory=list)
+
 
 def _guard_scrubbed(text: str) -> str:
     """Scrub `text` and enforce SLO-08: the result must never contain detectable PII/PHI."""
@@ -100,6 +108,12 @@ def _copy_record(record: SessionRecord) -> SessionRecord:
         patient_profile=(
             copy.deepcopy(record.patient_profile) if record.patient_profile is not None else None
         ),
+        confirmed_symptoms=list(record.confirmed_symptoms),
+        ruled_out_symptoms=list(record.ruled_out_symptoms),
+        symptom_timeline=copy.deepcopy(record.symptom_timeline),
+        triggers_and_relievers=copy.deepcopy(record.triggers_and_relievers),
+        asked_questions=list(record.asked_questions),
+        given_guidance=list(record.given_guidance),
     )
 
 
@@ -318,6 +332,11 @@ class EphemeralSessionStore:
         patient_profile: dict[str, Any] | None = None,
         is_greeting: bool = False,
         is_out_of_scope: bool = False,
+        confirmed_symptoms: Iterable[str] | None = None,
+        ruled_out_symptoms: Iterable[str] | None = None,
+        symptom_timeline: dict[str, Any] | None = None,
+        triggers_and_relievers: dict[str, Any] | None = None,
+        given_guidance: Iterable[str] | None = None,
     ) -> SessionRecord:
         """Append a scrubbed turn (creating the session on first use) and return a copy of the record.
 
@@ -388,6 +407,36 @@ class EphemeralSessionStore:
                     record.recommended_specialty = _guard_scrubbed(recommended_specialty)
                 if symptom_category is not None:
                     record.symptom_category = symptom_category
+
+            # Merge cumulative multi-turn clinical state (Zero-PHI, strict deduplication).
+            if not is_non_clinical:
+                if confirmed_symptoms is not None:
+                    record.confirmed_symptoms = _merge_unique(
+                        record.confirmed_symptoms, confirmed_symptoms
+                    )
+                if ruled_out_symptoms is not None:
+                    record.ruled_out_symptoms = _merge_unique(
+                        record.ruled_out_symptoms, ruled_out_symptoms
+                    )
+                if symptom_timeline is not None:
+                    record.symptom_timeline.update(copy.deepcopy(symptom_timeline))
+                if triggers_and_relievers is not None:
+                    merged_triggers = _merge_unique(
+                        record.triggers_and_relievers.get("triggers", []),
+                        triggers_and_relievers.get("triggers", []),
+                    )
+                    merged_relievers = _merge_unique(
+                        record.triggers_and_relievers.get("relieving_factors", []),
+                        triggers_and_relievers.get("relieving_factors", []),
+                    )
+                    record.triggers_and_relievers = {
+                        "triggers": merged_triggers,
+                        "relieving_factors": merged_relievers,
+                    }
+                if given_guidance is not None:
+                    record.given_guidance = _merge_unique(
+                        record.given_guidance, given_guidance
+                    )
 
             if urgency is not None:
                 record.last_urgency = int(urgency)
