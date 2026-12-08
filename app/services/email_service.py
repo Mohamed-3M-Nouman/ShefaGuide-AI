@@ -31,12 +31,10 @@ DEFAULT_SENDER_NAME: str = "ShefaGuide AI"
 DEFAULT_SENDER_EMAIL: str = "shefaguide.ai@gmail.com"
 
 _SUPPORT_FOOTER_AR: str = (
-    "إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان. "
-    f"للدعم: {SUPPORT_EMAIL}"
+    f"إذا لم تطلب هذا الرمز، يمكنك تجاهل هذه الرسالة بأمان. للدعم: {SUPPORT_EMAIL}"
 )
 _SUPPORT_FOOTER_EN: str = (
-    "If you did not request this code, you can safely ignore this email. "
-    f"Support: {SUPPORT_EMAIL}"
+    f"If you did not request this code, you can safely ignore this email. Support: {SUPPORT_EMAIL}"
 )
 _GENERIC_FOOTER_EN: str = (
     "You are receiving this email because you have a ShefaGuide AI account. "
@@ -45,10 +43,7 @@ _GENERIC_FOOTER_EN: str = (
 
 
 def _resolve_sender() -> str:
-    return (
-        (settings.SMTP_FROM or os.getenv("SMTP_FROM", "")).strip()
-        or DEFAULT_SENDER_EMAIL
-    )
+    return (settings.SMTP_FROM or os.getenv("SMTP_FROM", "")).strip() or DEFAULT_SENDER_EMAIL
 
 
 def _wrap_body(heading: str, inner_html: str, *, footer_html: str) -> str:
@@ -160,8 +155,7 @@ def build_triage_summary_email(
         )
     if rationale:
         inner_rows += (
-            '<p style="color: #334155; font-size: 14px; line-height: 1.9;">'
-            f"{rationale}</p>"
+            f'<p style="color: #334155; font-size: 14px; line-height: 1.9;">{rationale}</p>'
         )
     if follow_up_line:
         inner_rows += (
@@ -172,8 +166,7 @@ def build_triage_summary_email(
         )
     if disclaimer:
         inner_rows += (
-            '<p style="color: #b45309; font-size: 12px; margin-top: 14px;">'
-            f"{disclaimer}</p>"
+            f'<p style="color: #b45309; font-size: 12px; margin-top: 14px;">{disclaimer}</p>'
         )
     inner_html = f"""
           <p style="color: #334155; font-size: 15px;">إليك نسخة من تقرير الفرز الأولي والإرشاد الصحي الخاص بك:</p>

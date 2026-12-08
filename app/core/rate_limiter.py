@@ -242,11 +242,7 @@ class SlidingWindowRateLimiter:
             timestamps.popleft()
 
     def _prune_stale_clients(self, cutoff: float) -> None:
-        stale_keys = [
-            key
-            for key, ts in self._history.items()
-            if not ts or ts[-1] <= cutoff
-        ]
+        stale_keys = [key for key, ts in self._history.items() if not ts or ts[-1] <= cutoff]
         for key in stale_keys:
             self._history.pop(key, None)
 

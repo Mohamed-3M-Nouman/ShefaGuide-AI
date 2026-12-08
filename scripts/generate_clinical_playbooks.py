@@ -205,6 +205,7 @@ def _render_content(
 # Differential questions sub-chunks
 # ---------------------------------------------------------------------------
 
+
 def _differential_questions(
     specialty: str, condition: str, display: str, subchunk: str, category: str
 ) -> str:
@@ -252,11 +253,12 @@ def _differential_questions(
 # Precautions / Do's & Don'ts sub-chunks
 # ---------------------------------------------------------------------------
 
+
 def _precautions_dos_donts(
     specialty: str, condition: str, display: str, subchunk: str, category: str
 ) -> str:
     lines = [
-        f"إجراءات وقائية فورية ونصائح \"أفعل\" و\"تجنب\" لشكوى {display} — {_subchunk_display(subchunk)}:",
+        f'إجراءات وقائية فورية ونصائح "أفعل" و"تجنب" لشكوى {display} — {_subchunk_display(subchunk)}:',
         "أفعل:",
         "- احصل على راحة كافية وتجنب المجهود الشاق حتى يتم تقييم حالتك من قبل طبيب.",
         "- اشرب كميات كافية من الماء والسوائل ما لم يمنعك الطبيب من ذلك.",
@@ -295,6 +297,7 @@ def _precautions_dos_donts(
 # ---------------------------------------------------------------------------
 # Home monitoring sub-chunks
 # ---------------------------------------------------------------------------
+
 
 def _home_monitoring(
     specialty: str, condition: str, display: str, subchunk: str, category: str
@@ -345,6 +348,7 @@ def _home_monitoring(
 # ---------------------------------------------------------------------------
 # Red flag thresholds sub-chunks
 # ---------------------------------------------------------------------------
+
 
 def _red_flag_thresholds(
     specialty: str, condition: str, display: str, subchunk: str, category: str

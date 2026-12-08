@@ -481,9 +481,8 @@ def _send_password_reset_email_sync(recipient_email: str, otp: str) -> None:
 
     if mailjet_api_key and mailjet_secret_key:
         from_email = (
-            (settings.SMTP_FROM or os.getenv("SMTP_FROM", "")).strip()
-            or "shefaguide.ai@gmail.com"
-        )
+            settings.SMTP_FROM or os.getenv("SMTP_FROM", "")
+        ).strip() or "shefaguide.ai@gmail.com"
         subject, text_body, html_body = _build_password_reset_email_content(otp)
         response = httpx.post(
             "https://api.mailjet.com/v3.1/send",
@@ -737,9 +736,7 @@ async def login(body: LoginRequest, engine: AsyncEngine = Depends(get_db_engine)
     return _auth_response(user)
 
 
-async def _issue_verification_otp(
-    engine: AsyncEngine, user: User
-) -> tuple[str, str] | None:
+async def _issue_verification_otp(engine: AsyncEngine, user: User) -> tuple[str, str] | None:
     """Create and send a fresh verification OTP for `user`; returns (otp, email) or None."""
     otp_to_send = f"{secrets.randbelow(1_000_000):06d}"
     try:
@@ -912,9 +909,7 @@ async def reset_password(
     except (SQLAlchemyError, OSError) as exc:
         raise _db_unavailable(exc) from exc
 
-    return ResetPasswordResponse(
-        message="تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن."
-    )
+    return ResetPasswordResponse(message="تم تحديث كلمة المرور بنجاح. يمكنك تسجيل الدخول الآن.")
 
 
 @router.get("/me", response_model=UserOut, summary="The logged-in account and medical profile")

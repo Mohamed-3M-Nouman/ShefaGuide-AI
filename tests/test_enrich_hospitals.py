@@ -72,25 +72,25 @@ def test_queries_fetch_hospitals_and_real_governorate_geometry() -> None:
 
 
 def test_hospital_mapper_filters_non_hospitals_and_allows_explicit_clinic_hospitals() -> None:
-    assert map_osm_hospital(
-        _hospital(1, "El Salam Hospital", tags={"amenity": "pharmacy"})
-    ) is None
-    assert map_osm_hospital(
-        _hospital(2, "Veterinary Hospital", tags={"healthcare": "veterinary"})
-    ) is None
-    assert map_osm_hospital(
-        _hospital(
-            3,
-            "Small Clinic",
-            tags={"amenity": "clinic", "healthcare": "clinic"},
+    assert map_osm_hospital(_hospital(1, "El Salam Hospital", tags={"amenity": "pharmacy"})) is None
+    assert (
+        map_osm_hospital(_hospital(2, "Veterinary Hospital", tags={"healthcare": "veterinary"}))
+        is None
+    )
+    assert (
+        map_osm_hospital(
+            _hospital(
+                3,
+                "Small Clinic",
+                tags={"amenity": "clinic", "healthcare": "clinic"},
+            )
         )
-    ) is None
+        is None
+    )
     assert map_osm_hospital(_hospital(7, "Nabq Dental Clinic")) is None
     assert map_osm_hospital(_hospital(4, "Unnamed", lat=32.0)) is None
     assert map_osm_hospital(_hospital(5, "Hospital")) is None
-    assert map_osm_hospital(
-        _hospital(8, "General Hospital", tags={"name:en": "Basic"})
-    ) is None
+    assert map_osm_hospital(_hospital(8, "General Hospital", tags={"name:en": "Basic"})) is None
 
     explicit_clinic_hospital = map_osm_hospital(
         _hospital(
@@ -112,38 +112,48 @@ def test_hospital_mapper_filters_non_hospitals_and_allows_explicit_clinic_hospit
     assert explicit_centre_hospital is not None
     assert explicit_centre_hospital["name_ar"] == "مستشفي النور"
 
-    assert map_osm_hospital(
-        _hospital(
-            11,
-            "El Noor Medical Centre",
-            tags={"amenity": "", "healthcare": "centre"},
+    assert (
+        map_osm_hospital(
+            _hospital(
+                11,
+                "El Noor Medical Centre",
+                tags={"amenity": "", "healthcare": "centre"},
+            )
         )
-    ) is None
-    assert map_osm_hospital(
-        _hospital(
-            12,
-            "Cairo Hospital",
-            tags={"amenity": "doctors"},
-        )
-    ) is None
-    assert map_osm_hospital(
-        _hospital(
-            13,
-            "Medical Diagnostic Laboratory",
-            tags={"amenity": "clinic", "healthcare": "clinic"},
-        )
-    ) is None
-    assert map_osm_hospital(
-        _hospital(
-            14,
-            "Hospital Radiology Centre",
-            tags={"amenity": "clinic", "healthcare": "clinic"},
-        )
-    ) is not None
-
-    named_hospital = map_osm_hospital(
-        _hospital(9, "El Noor Hospital and Clinic")
+        is None
     )
+    assert (
+        map_osm_hospital(
+            _hospital(
+                12,
+                "Cairo Hospital",
+                tags={"amenity": "doctors"},
+            )
+        )
+        is None
+    )
+    assert (
+        map_osm_hospital(
+            _hospital(
+                13,
+                "Medical Diagnostic Laboratory",
+                tags={"amenity": "clinic", "healthcare": "clinic"},
+            )
+        )
+        is None
+    )
+    assert (
+        map_osm_hospital(
+            _hospital(
+                14,
+                "Hospital Radiology Centre",
+                tags={"amenity": "clinic", "healthcare": "clinic"},
+            )
+        )
+        is not None
+    )
+
+    named_hospital = map_osm_hospital(_hospital(9, "El Noor Hospital and Clinic"))
     assert named_hospital is not None
     assert named_hospital["name_en"] == "El Noor Hospital and Clinic"
 
@@ -164,20 +174,20 @@ def test_governorate_assignment_uses_osm_polygon_when_address_is_missing() -> No
             ]
         }
     )
-    ring = [
-        (point["lat"], point["lon"])
-        for point in relation["members"][0]["geometry"]
-    ]
+    ring = [(point["lat"], point["lon"]) for point in relation["members"][0]["geometry"]]
     assert _point_in_ring(29.5, 30.5, ring)
     assert assign_governorate({"lat": 29.5, "lng": 30.5}, regions) == "القاهرة"
-    assert assign_governorate(
-        {
-            "lat": 28.0,
-            "lng": 30.0,
-            "source_tags": {"addr:province:en": "Cairo"},
-        },
-        regions,
-    ) == "القاهرة"
+    assert (
+        assign_governorate(
+            {
+                "lat": 28.0,
+                "lng": 30.0,
+                "source_tags": {"addr:province:en": "Cairo"},
+            },
+            regions,
+        )
+        == "القاهرة"
+    )
     assert payload["elements"][0]["id"] == relation["id"]
 
 
@@ -211,9 +221,7 @@ def test_duplicate_merge_enriches_base_without_merging_nearby_distinct_hospitals
         "name_en": "Heart Hospital",
         "source_records": [{"type": "node", "id": 22, "tags": {"name": "Heart Hospital"}}],
     }
-    merged, added, duplicate_count = merge_hospitals(
-        [base], [same_hospital, nearby_distinct]
-    )
+    merged, added, duplicate_count = merge_hospitals([base], [same_hospital, nearby_distinct])
     assert duplicate_count == 1
     assert len(added) == 1
     assert len(merged) == 2
@@ -225,9 +233,7 @@ def test_duplicate_merge_enriches_base_without_merging_nearby_distinct_hospitals
 
 def test_same_named_branches_far_apart_are_not_collapsed() -> None:
     cairo = map_osm_hospital(_hospital(31, "El Salam Hospital", lat=30.0, lon=31.0))
-    alexandria = map_osm_hospital(
-        _hospital(32, "El Salam Hospital", lat=31.2, lon=29.9)
-    )
+    alexandria = map_osm_hospital(_hospital(32, "El Salam Hospital", lat=31.2, lon=29.9))
     assert cairo is not None and alexandria is not None
     assert not _is_duplicate(cairo, alexandria)
 

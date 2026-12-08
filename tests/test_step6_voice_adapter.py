@@ -181,11 +181,7 @@ def test_gemini_stt_request_sends_audio_in_memory_and_returns_transcript(
     expected_text = "عندي ألم في صدري"
     response = MagicMock()
     response.raise_for_status = MagicMock()
-    response.json.return_value = {
-        "candidates": [
-            {"content": {"parts": [{"text": expected_text}]}}
-        ]
-    }
+    response.json.return_value = {"candidates": [{"content": {"parts": [{"text": expected_text}]}}]}
     mock_post = AsyncMock(return_value=response)
 
     with patch("httpx.AsyncClient.post", new=mock_post):

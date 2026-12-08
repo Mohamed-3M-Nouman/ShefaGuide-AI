@@ -278,12 +278,19 @@ def test_e2e_supervisor_auth_matrix(isolated_e2e_app: Any) -> None:
         # Authenticated requests -> 200
         assert client.get("/api/v1/escalations", headers=auth_headers).status_code == 200
         assert client.get("/api/v1/audit-logs", headers=auth_headers).status_code == 200
-        assert client.get("/api/v1/traceability/auth_trace_01", headers=auth_headers).status_code == 200
+        assert (
+            client.get("/api/v1/traceability/auth_trace_01", headers=auth_headers).status_code
+            == 200
+        )
         assert client.get("/traceability/auth_trace_01", headers=auth_headers).status_code == 200
         assert (
             client.get(
                 "/api/v1/escalations/stream",
-                params={"once": "true", "replay_recent": "false", "supervisor_key": "e2e-supervisor-secret"},
+                params={
+                    "once": "true",
+                    "replay_recent": "false",
+                    "supervisor_key": "e2e-supervisor-secret",
+                },
             ).status_code
             == 200
         )
@@ -315,7 +322,11 @@ def test_e2e_emergency_db_sse_real_id_and_patch_lifecycle(isolated_e2e_app: Any)
         # 2. Check SSE stream replay carries real DB EscalationQueue UUID and `id:` line
         r_sse = client.get(
             "/api/v1/escalations/stream",
-            params={"once": "true", "replay_recent": "true", "supervisor_key": "e2e-supervisor-secret"},
+            params={
+                "once": "true",
+                "replay_recent": "true",
+                "supervisor_key": "e2e-supervisor-secret",
+            },
         )
         assert r_sse.status_code == 200
         frames = _parse_sse_frames(r_sse.text)
@@ -360,7 +371,11 @@ def test_e2e_emergency_db_sse_real_id_and_patch_lifecycle(isolated_e2e_app: Any)
         # 8. Verify SSE replay buffer synced status to "resolved" (no stale "pending")
         r_sse2 = client.get(
             "/api/v1/escalations/stream",
-            params={"once": "true", "replay_recent": "true", "supervisor_key": "e2e-supervisor-secret"},
+            params={
+                "once": "true",
+                "replay_recent": "true",
+                "supervisor_key": "e2e-supervisor-secret",
+            },
         )
         esc_frames_after = [f for f in _parse_sse_frames(r_sse2.text) if f[1] == "escalation"]
         assert esc_frames_after[0][2]["status"] == "resolved"
@@ -403,9 +418,12 @@ def test_e2e_zero_phi_arabic_indic_digits_across_entire_stack(isolated_e2e_app: 
         async def _inspect_db() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
             sf = create_session_factory(engine)
             async with sf() as s:
-                aud = [dict(r) for r in (await s.execute(text("SELECT * FROM audit_logs"))).mappings()]
+                aud = [
+                    dict(r) for r in (await s.execute(text("SELECT * FROM audit_logs"))).mappings()
+                ]
                 esc = [
-                    dict(r) for r in (await s.execute(text("SELECT * FROM escalation_queue"))).mappings()
+                    dict(r)
+                    for r in (await s.execute(text("SELECT * FROM escalation_queue"))).mappings()
                 ]
                 return aud, esc
 
@@ -420,7 +438,11 @@ def test_e2e_zero_phi_arabic_indic_digits_across_entire_stack(isolated_e2e_app: 
         # SSE frame
         r_sse = client.get(
             "/api/v1/escalations/stream",
-            params={"once": "true", "replay_recent": "true", "supervisor_key": "e2e-supervisor-secret"},
+            params={
+                "once": "true",
+                "replay_recent": "true",
+                "supervisor_key": "e2e-supervisor-secret",
+            },
         )
         assert pii_phone not in r_sse.text
         assert pii_name not in r_sse.text

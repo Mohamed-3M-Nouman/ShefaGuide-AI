@@ -129,9 +129,7 @@ def _signup(client: TestClient, **overrides: Any) -> Any:
     return client.post("/api/v1/auth/signup", json={**PATIENT, **overrides})
 
 
-def _signup_verified(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, **overrides: Any
-) -> Any:
+def _signup_verified(client: TestClient, monkeypatch: pytest.MonkeyPatch, **overrides: Any) -> Any:
     """Sign up, capture the verification OTP, verify, and return the login AuthResponse JSON."""
     _CAPTURED_VERIFICATION_OTP.clear()
     signup_res = _signup(client, **overrides)
@@ -279,14 +277,17 @@ def test_admin_analytics_and_hospital_review_require_admin_and_persist(
     assert critical_alerts.status_code == 200, critical_alerts.text
     assert critical_alerts.json()["count"] == 1
     assert critical_alerts.json()["items"][0]["urgency_level"] == 4
-    assert client.get(
-        "/api/v1/escalations",
-        params={
-            "start_date": (today + timedelta(days=1)).isoformat(),
-            "end_date": today.isoformat(),
-        },
-        headers=admin_headers,
-    ).status_code == 422
+    assert (
+        client.get(
+            "/api/v1/escalations",
+            params={
+                "start_date": (today + timedelta(days=1)).isoformat(),
+                "end_date": today.isoformat(),
+            },
+            headers=admin_headers,
+        ).status_code
+        == 422
+    )
 
     hospitals = client.get("/api/v1/admin/hospitals", headers=admin_headers)
     assert hospitals.status_code == 200, hospitals.text
@@ -307,10 +308,7 @@ def test_admin_analytics_and_hospital_review_require_admin_and_persist(
     )
     assert inactive.status_code == 200
     assert [item["id"] for item in inactive.json()["items"]] == [hospital_id]
-    assert (
-        client.get("/api/v1/admin/hospitals", headers=patient_headers).status_code
-        == 403
-    )
+    assert client.get("/api/v1/admin/hospitals", headers=patient_headers).status_code == 403
 
 
 # --------------------------------------------------------------------------- #1 + #2 sign up
@@ -392,9 +390,7 @@ def test_signup_validation_errors_do_not_echo_input(
     assert all("input" not in err for err in response.json()["detail"])
 
 
-def test_signup_profile_is_optional(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_signup_profile_is_optional(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _install_otp_capture(monkeypatch)
     response = client.post(
         "/api/v1/auth/signup",
@@ -469,9 +465,7 @@ def test_me_rejects_missing_bad_expired_and_forged_tokens(
         assert client.get("/api/v1/auth/me", headers=_bearer(token)).status_code == 401
 
 
-def test_auth_returns_503_without_database(
-    app: FastAPI, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_auth_returns_503_without_database(app: FastAPI, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         settings, "DATABASE_URL", "postgresql+asyncpg://invalid:invalid@127.0.0.1:1/unreachable"
     )
@@ -521,9 +515,7 @@ def test_admin_bootstrap_takes_over_existing_account(
 # --------------------------------------------------------------------------- #13 error log
 
 
-def test_admin_errors_requires_admin(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_admin_errors_requires_admin(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:
     _install_otp_capture(monkeypatch)
     patient_token = _signup_verified(client, monkeypatch)["access_token"]
     assert client.get("/api/v1/admin/errors").status_code == 401
@@ -873,9 +865,7 @@ def test_forgot_password_and_reset_flow(
     assert verify_res.status_code == 200, verify_res.text
 
     # Unknown email still returns generic 200 OK without leaking account existence.
-    unknown_res = client.post(
-        "/api/v1/auth/forgot-password", json={"email": "nobody@example.com"}
-    )
+    unknown_res = client.post("/api/v1/auth/forgot-password", json={"email": "nobody@example.com"})
     assert unknown_res.status_code == 200
 
     # Known email generates a 6-digit OTP and logs it when SMTP is unconfigured locally.
@@ -888,9 +878,7 @@ def test_forgot_password_and_reset_flow(
 
     with caplog.at_level("INFO", logger="shefaguide.auth"):
         monkeypatch.setattr(auth, "send_password_reset_email", _capture_email)
-        known_res = client.post(
-            "/api/v1/auth/forgot-password", json={"email": "mona@example.com"}
-        )
+        known_res = client.post("/api/v1/auth/forgot-password", json={"email": "mona@example.com"})
     assert known_res.status_code == 200
     assert known_res.json()["message"] == unknown_res.json()["message"]
     assert len(captured) == 1
@@ -1053,9 +1041,7 @@ def test_signup_sends_verification_otp_and_blocks_login_until_verified(
 
     # Wrong OTP is rejected.
     bad_otp = "000000" if otp != "000000" else "111111"
-    bad = client.post(
-        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": bad_otp}
-    )
+    bad = client.post("/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": bad_otp})
     assert bad.status_code == 400
 
     # Correct OTP activates the account and returns a session.
@@ -1087,9 +1073,7 @@ def test_verify_email_sends_welcome_email(
 
     monkeypatch.setattr(auth.email_service, "build_welcome_email", _capture_welcome)
 
-    res = client.post(
-        "/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": otp}
-    )
+    res = client.post("/api/v1/auth/verify-email", json={"email": PATIENT["email"], "otp": otp})
     assert res.status_code == 200
     assert len(welcome) == 1
     subject, text_body, html_body = welcome[0]
@@ -1105,9 +1089,7 @@ def test_resend_verification_issues_new_otp(
     first_otp = _CAPTURED_VERIFICATION_OTP.get("otp")
     assert first_otp is not None
 
-    res = client.post(
-        "/api/v1/auth/resend-verification", json={"email": PATIENT["email"]}
-    )
+    res = client.post("/api/v1/auth/resend-verification", json={"email": PATIENT["email"]})
     assert res.status_code == 200
     assert res.json()["verification_required"] is True
     second_otp = _CAPTURED_VERIFICATION_OTP.get("otp")
@@ -1125,9 +1107,7 @@ def test_resend_verification_is_generic_for_unknown_email(
 ) -> None:
     _install_otp_capture(monkeypatch)
     _CAPTURED_VERIFICATION_OTP.clear()
-    res = client.post(
-        "/api/v1/auth/resend-verification", json={"email": "nobody@example.com"}
-    )
+    res = client.post("/api/v1/auth/resend-verification", json={"email": "nobody@example.com"})
     assert res.status_code == 200
     assert res.json()["verification_required"] is True
     assert "otp" not in _CAPTURED_VERIFICATION_OTP
@@ -1213,6 +1193,7 @@ def test_send_triage_summary_email_rejects_unverified_user(
 ) -> None:
     _install_otp_capture(monkeypatch)
     _signup(client)
+
     # Forge a valid token for the still-unverified user.
     async def _user_id() -> int:
         async with create_session_factory(engine)() as session:

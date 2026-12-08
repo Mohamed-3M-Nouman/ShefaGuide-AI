@@ -97,7 +97,9 @@ def _parse_gemini_api_keys() -> list[str]:
     # Step 2: Check if GEMINI_API_KEY is set (from env or settings for monkeypatch compat)
     # When env var is empty (e.g., test monkeypatch scenario), fall back to settings.GEMINI_API_KEY
     base_key_env = (os.getenv("GEMINI_API_KEY") or "").strip()
-    base_key_settings = (getattr(settings_obj, "GEMINI_API_KEY", "") or "").strip() if settings_obj else ""
+    base_key_settings = (
+        (getattr(settings_obj, "GEMINI_API_KEY", "") or "").strip() if settings_obj else ""
+    )
     # Use env var if set, otherwise settings; if both empty, base_key is empty
     base_key = base_key_env or base_key_settings
 
@@ -131,7 +133,11 @@ def _parse_gemini_api_keys() -> list[str]:
         has_numbered = False
         for i in range(1, 20):
             k_env = (os.getenv(f"GEMINI_API_KEY_{i}") or "").strip()
-            k_settings = (getattr(settings_obj, f"GEMINI_API_KEY_{i}", "") or "").strip() if settings_obj else ""
+            k_settings = (
+                (getattr(settings_obj, f"GEMINI_API_KEY_{i}", "") or "").strip()
+                if settings_obj
+                else ""
+            )
             if k_env == base_key or k_settings == base_key:
                 has_numbered = True
                 break
@@ -192,7 +198,8 @@ def _parse_gemini_api_keys() -> list[str]:
 
     # Step 3: Only GEMINI_API_KEY is set (no _N suffixes)
     if base_key and not any(
-        f"GEMINI_API_KEY_{i}" == base_key or (os.getenv(f"GEMINI_API_KEY_{i}") or "").strip() == base_key
+        f"GEMINI_API_KEY_{i}" == base_key
+        or (os.getenv(f"GEMINI_API_KEY_{i}") or "").strip() == base_key
         for i in range(1, 20)
     ):
         return [base_key]
@@ -393,7 +400,9 @@ class Settings(BaseSettings):
         description="HS256 signing secret for access tokens. Required in production; when blank a "
         "random per-process secret is used and supervisor routes stay on legacy key auth.",
     )
-    JWT_EXPIRE_MINUTES: int = Field(default=10080, description="Access token lifetime (minutes, default 7 days).")
+    JWT_EXPIRE_MINUTES: int = Field(
+        default=10080, description="Access token lifetime (minutes, default 7 days)."
+    )
     ADMIN_EMAIL: str = Field(default="", description="Bootstrap admin email (created on startup).")
     ADMIN_PASSWORD: str = Field(default="", description="Bootstrap admin password (8-72 bytes).")
     ADMIN_NAME: str = Field(default="Admin", description="Bootstrap admin display name.")
@@ -528,7 +537,9 @@ class Settings(BaseSettings):
             return 512
         return max(128, min(1024, int(parsed_float)))
 
-    @field_validator("CORS_ORIGINS", "RATE_LIMIT_EXEMPT_PATHS", "VOICE_ALLOWED_FORMATS", mode="before")
+    @field_validator(
+        "CORS_ORIGINS", "RATE_LIMIT_EXEMPT_PATHS", "VOICE_ALLOWED_FORMATS", mode="before"
+    )
     @classmethod
     def assemble_string_lists(cls, value: Any) -> list[str]:
         """Support comma-separated strings or JSON arrays in environment variables."""
@@ -547,7 +558,13 @@ class Settings(BaseSettings):
 
         for origin in self.CORS_ORIGINS:
             parsed = urlsplit(origin)
-            if not parsed.scheme or not parsed.netloc or parsed.path or parsed.query or parsed.fragment:
+            if (
+                not parsed.scheme
+                or not parsed.netloc
+                or parsed.path
+                or parsed.query
+                or parsed.fragment
+            ):
                 raise ValueError(f"Invalid CORS origin: {origin!r}")
             is_local = parsed.hostname in {"localhost", "127.0.0.1", "::1"}
             if not is_local and parsed.scheme != "https":

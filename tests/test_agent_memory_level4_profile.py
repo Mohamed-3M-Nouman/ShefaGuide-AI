@@ -287,7 +287,9 @@ def test_cross_clause_negation_still_triggers_level4() -> None:
     assert rf_eval.escalation_triggered is True
     assert len(rf_eval.negated_red_flags) >= 1
 
-    resp = run_triage_agent_sync(TriageRequest(session_id="sess-reg-cross-clause", user_input=phrase))
+    resp = run_triage_agent_sync(
+        TriageRequest(session_id="sess-reg-cross-clause", user_input=phrase)
+    )
     assert resp.urgency_level == UrgencyLevel.EMERGENCY_4
     assert resp.escalation_triggered is True
     assert resp.clarifying_questions == []
@@ -387,9 +389,7 @@ def test_sanitize_patient_profile_hardening() -> None:
     # Max 15 items and max 80 chars per item enforced
     many_items = [f"حالة مزمنة رقم {i}" for i in range(MAX_PROFILE_LIST_ITEMS + 5)]
     long_item = "حساسية " + ("أ" * 120)
-    bounded = sanitize_patient_profile(
-        {"chronic_conditions": many_items, "allergies": [long_item]}
-    )
+    bounded = sanitize_patient_profile({"chronic_conditions": many_items, "allergies": [long_item]})
     assert bounded is not None
     assert len(bounded["chronic_conditions"]) == MAX_PROFILE_LIST_ITEMS
     assert len(bounded["allergies"]) == 1

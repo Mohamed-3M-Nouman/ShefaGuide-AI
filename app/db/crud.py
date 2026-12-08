@@ -73,9 +73,7 @@ def get_database_url() -> str:
     return os.getenv("DATABASE_URL", DEFAULT_DATABASE_URL)
 
 
-def _prepare_async_engine_args(
-    raw_url: str, kwargs: dict[str, Any]
-) -> tuple[str, dict[str, Any]]:
+def _prepare_async_engine_args(raw_url: str, kwargs: dict[str, Any]) -> tuple[str, dict[str, Any]]:
     """Normalize PostgreSQL URLs and libpq query params for SQLAlchemy + asyncpg."""
     engine_kwargs = dict(kwargs)
     engine_kwargs.setdefault("pool_pre_ping", True)
@@ -150,9 +148,7 @@ def _apply_column_migrations(connection: Any) -> None:
         return
     user_columns = {column["name"] for column in inspector.get_columns("users")}
     if "is_verified" not in user_columns:
-        connection.execute(
-            text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN DEFAULT TRUE")
-        )
+        connection.execute(text("ALTER TABLE users ADD COLUMN is_verified BOOLEAN DEFAULT TRUE"))
         connection.execute(text("UPDATE users SET is_verified = TRUE WHERE is_verified IS NULL"))
 
 
@@ -716,9 +712,7 @@ async def list_error_logs(
 # --------------------------------------------------------------------------- account workspace
 
 
-async def get_account_workspace(
-    session: AsyncSession, user_id: int
-) -> AccountWorkspace | None:
+async def get_account_workspace(session: AsyncSession, user_id: int) -> AccountWorkspace | None:
     return await session.get(AccountWorkspace, user_id)
 
 
@@ -870,9 +864,7 @@ async def get_triage_dashboard_metrics(
     if end_at is not None:
         filters.append(AuditLog.created_at <= end_at)
     total_stmt = select(func.count(AuditLog.id)).where(*filters)
-    critical_stmt = select(func.count(AuditLog.id)).where(
-        *filters, AuditLog.urgency_level >= 4
-    )
+    critical_stmt = select(func.count(AuditLog.id)).where(*filters, AuditLog.urgency_level >= 4)
     total_count = int((await session.scalar(total_stmt)) or 0)
     critical_count = int((await session.scalar(critical_stmt)) or 0)
     specialty_stmt = (
@@ -890,8 +882,6 @@ async def get_triage_dashboard_metrics(
     return {
         "total_assessments": total_count,
         "critical_assessments": critical_count,
-        "critical_percentage": round(critical_count * 100 / total_count, 2)
-        if total_count
-        else 0.0,
+        "critical_percentage": round(critical_count * 100 / total_count, 2) if total_count else 0.0,
         "top_specialties": specialties,
     }

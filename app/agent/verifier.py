@@ -123,12 +123,15 @@ def _sanitize_hospital_candidates(
         safe_items.append(
             {
                 "name_ar": name_ar,
-                "governorate_ar": scrub_pii(str(raw_dict.get("governorate_ar") or "").strip()).strip(),
+                "governorate_ar": scrub_pii(
+                    str(raw_dict.get("governorate_ar") or "").strip()
+                ).strip(),
                 "type_ar": scrub_pii(str(raw_dict.get("type_ar") or "").strip()).strip(),
                 "distance_km": dist_km,
             }
         )
     return safe_items
+
 
 _MIN_TIMEOUT_SECONDS: float = 0.5
 _MAX_TIMEOUT_SECONDS: float = 30.0
@@ -186,9 +189,7 @@ _EXTRA_MEDICATION_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b\d+\s*(?:ملجم|مجم|جم|جرام|مل|قرص|اقراص|كبسوله|كبسولات|حبايه|حبايات|mg|ml|mcg|g)\b",
         re.IGNORECASE,
     ),
-    re.compile(
-        r"(?:قرص|كبسوله|معلقه|حبايه|برشامه)\s+كل\s+\d*\s*(?:ساعات|ساعه|يوم|ايام)"
-    ),
+    re.compile(r"(?:قرص|كبسوله|معلقه|حبايه|برشامه)\s+كل\s+\d*\s*(?:ساعات|ساعه|يوم|ايام)"),
     re.compile(
         r"(?:^|\s)(?:خد|خدي|اخد|تاخد|تاخدي|تناول|استخدم|اشرب|استعمل)\s+"
         r"(?:دواء|علاج|مضاد\s+حيوي|مسكن|برشام|اقراص|كبسولات|حقن|حقنه|شراب)"
@@ -252,7 +253,14 @@ class _VerifierGeminiCircuitBreaker:
         status_code = getattr(exc, "status_code", None)
         is_quota = status_code == 429 or any(
             token in msg
-            for token in ("429", "resource_exhausted", "resourceexhausted", "quota", "rate_limit", "rate limit")
+            for token in (
+                "429",
+                "resource_exhausted",
+                "resourceexhausted",
+                "quota",
+                "rate_limit",
+                "rate limit",
+            )
         )
         immediate_auth = status_code in (401, 403, 404) or any(
             token in msg for token in ("401", "403", "404")
@@ -596,9 +604,7 @@ def build_verifier_prompt(
     if matched_slang_terms:
         compact_slang = [
             {
-                "slang": scrub_pii(
-                    str(item.get("slang") or item.get("slang_id") or "").strip()
-                ),
+                "slang": scrub_pii(str(item.get("slang") or item.get("slang_id") or "").strip()),
                 "meaning_ar": scrub_pii(
                     str(item.get("meaning_ar") or item.get("clinical_term_ar") or "").strip()
                 ),
@@ -609,9 +615,7 @@ def build_verifier_prompt(
             if isinstance(item, dict)
         ]
         if compact_slang:
-            lines.append(
-                f"Matched Egyptian Slang: {json.dumps(compact_slang, ensure_ascii=False)}"
-            )
+            lines.append(f"Matched Egyptian Slang: {json.dumps(compact_slang, ensure_ascii=False)}")
 
     if conversation_context and conversation_context.strip():
         lines.append(f"Conversation Context:\n{scrub_pii(conversation_context.strip())}")
@@ -749,12 +753,7 @@ def audit_and_sanitize_verified_output(
             verification_passed = False
 
         # Ensure out-of-scope response invites describing medical symptoms and never leaks unsafe claims
-        if (
-            has_diag
-            or has_med
-            or len(rationale_candidate) < 10
-            or not raw.out_of_scope
-        ):
+        if has_diag or has_med or len(rationale_candidate) < 10 or not raw.out_of_scope:
             safe_oos_rationale = OUT_OF_SCOPE_RATIONALE_AR
         else:
             safe_oos_rationale = rationale_candidate
@@ -780,7 +779,8 @@ def audit_and_sanitize_verified_output(
             rag_grounded=False,
             include_nearest_hospitals=False,
             verification_notes_internal=scrub_pii(
-                raw.verification_notes_internal or "Out-of-scope non-medical input boundary enforced."
+                raw.verification_notes_internal
+                or "Out-of-scope non-medical input boundary enforced."
             ).strip(),
             verification_passed=verification_passed,
             filtered_violations=filtered_violations,
@@ -976,7 +976,9 @@ def audit_and_sanitize_verified_output(
         out_of_scope=False,
         verified_urgency=verified_urgency,
         symptom_category=symptom_category,
-        red_flag_suspected=bool(any_red_flag or verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION),
+        red_flag_suspected=bool(
+            any_red_flag or verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+        ),
         recommended_specialty_ar=recommended_specialty_ar,
         rationale_ar=rationale_ar,
         clarifying_questions=clarifying_questions,
@@ -1147,14 +1149,18 @@ def run_gemini_verification(
 
         has_active_clinical_context = bool(
             conversation_context.strip()
-            or (previously_asked_questions and any(str(q).strip() for q in previously_asked_questions))
+            or (
+                previously_asked_questions
+                and any(str(q).strip() for q in previously_asked_questions)
+            )
         )
         if (
             gemma_analysis is not None
             and gemma_analysis.out_of_scope
             and not effective_hospital_lookup
             and not gemma_analysis.red_flag_suspected
-            and evaluate_red_flags(scrubbed_input).urgency_level != UrgencyLevel.EMERGENCY_ESCALATION
+            and evaluate_red_flags(scrubbed_input).urgency_level
+            != UrgencyLevel.EMERGENCY_ESCALATION
             and not has_active_clinical_context
         ):
             oos_result = build_out_of_scope_verified_output(

@@ -771,11 +771,7 @@ def resolve_emergency_specialty_ar(
         return clean_fallback or EMERGENCY_SPECIALTY_LOCK_AR
 
     is_critical_icu = any(_EMERGENCY_DEPARTMENTS[k][1] for k in dept_keys)
-    prefix = (
-        EMERGENCY_SPECIALTY_LOCK_AR
-        if is_critical_icu
-        else "طوارئ المستشفى فوراً"
-    )
+    prefix = EMERGENCY_SPECIALTY_LOCK_AR if is_critical_icu else "طوارئ المستشفى فوراً"
 
     labels: list[str] = []
     for key in dept_keys:

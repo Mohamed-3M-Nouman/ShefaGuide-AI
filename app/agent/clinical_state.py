@@ -15,8 +15,20 @@ from app.safety.red_flags import normalize_arabic
 
 # Negation prefixes in Egyptian Arabic that mark a symptom as ruled out.
 _NEGATION_PREFIXES = (
-    "مفيش", "مافيش", "ما فيش", "مش", "معنديش", "ماعنديش", "بدون", "من غير",
-    "لا يوجد", "لا أعاني", "لا أشعر", "مفيهاش", "لأ", "لا",
+    "مفيش",
+    "مافيش",
+    "ما فيش",
+    "مش",
+    "معنديش",
+    "ماعنديش",
+    "بدون",
+    "من غير",
+    "لا يوجد",
+    "لا أعاني",
+    "لا أشعر",
+    "مفيهاش",
+    "لأ",
+    "لا",
 )
 
 _NEGATION_RE = re.compile(
@@ -27,27 +39,96 @@ _NEGATION_RE = re.compile(
 
 # Common Egyptian Arabic symptom/body-part terms to recognize as clinical findings.
 _SYMPTOM_TERMS = (
-    "صداع", "وجع", "ألم", "حرقان", "حرقة", "غثيان", "قيء", "إسهال", "إمساك",
-    "دوخة", "دوار", "سخونة", "حرارة", "حمى", "كحة", "سعال", "ضيق نفس", "كرشة نفس",
-    "تعب", "إرهاق", "تورم", "احمرار", "طفح", "حكة", "تنميل", "ضعف", "دغدغة",
-    "بلغم", "عرق", "تعرق", "غشي", "إغماء", "تشنج", "رعشة", "برودة", "برودة الأطراف",
+    "صداع",
+    "وجع",
+    "ألم",
+    "حرقان",
+    "حرقة",
+    "غثيان",
+    "قيء",
+    "إسهال",
+    "إمساك",
+    "دوخة",
+    "دوار",
+    "سخونة",
+    "حرارة",
+    "حمى",
+    "كحة",
+    "سعال",
+    "ضيق نفس",
+    "كرشة نفس",
+    "تعب",
+    "إرهاق",
+    "تورم",
+    "احمرار",
+    "طفح",
+    "حكة",
+    "تنميل",
+    "ضعف",
+    "دغدغة",
+    "بلغم",
+    "عرق",
+    "تعرق",
+    "غشي",
+    "إغماء",
+    "تشنج",
+    "رعشة",
+    "برودة",
+    "برودة الأطراف",
 )
 
 # Timeline cue terms.
 _TIMELINE_CUES = (
-    "من امتى", "منذ", "بقال", "بدأت", "بدأت من", "فجأة", "مفاجئ", "منذ الصباح",
-    "منذ الأمس", "منذ فترة", "ساعات", "أيام", "أسابيع", "شهور", "سنوات",
+    "من امتى",
+    "منذ",
+    "بقال",
+    "بدأت",
+    "بدأت من",
+    "فجأة",
+    "مفاجئ",
+    "منذ الصباح",
+    "منذ الأمس",
+    "منذ فترة",
+    "ساعات",
+    "أيام",
+    "أسابيع",
+    "شهور",
+    "سنوات",
 )
 
 # Trigger / reliever cue terms.
 _TRIGGER_CUES = (
-    "بعد الأكل", "قبل الأكل", "مع المجهود", "بعد المجهود", "في الليل", "في الصباح",
-    "مع التوتر", "مع البرد", "مع الحرارة", "عند الاستلقاء", "عند الجلوس", "عند الوقوف",
-    "الأكل الدسم", "الأكل الحار", "المقليات", "التدخين", "الكافيين",
+    "بعد الأكل",
+    "قبل الأكل",
+    "مع المجهود",
+    "بعد المجهود",
+    "في الليل",
+    "في الصباح",
+    "مع التوتر",
+    "مع البرد",
+    "مع الحرارة",
+    "عند الاستلقاء",
+    "عند الجلوس",
+    "عند الوقوف",
+    "الأكل الدسم",
+    "الأكل الحار",
+    "المقليات",
+    "التدخين",
+    "الكافيين",
 )
 _RELIEVER_CUES = (
-    "الراحة", "النوم", "الشرب", "الماء", "الدواء", "الكمادات", "الكمادة", "التدليك",
-    "الجلوس", "الاستلقاء", "تجنب", "المسكنات",
+    "الراحة",
+    "النوم",
+    "الشرب",
+    "الماء",
+    "الدواء",
+    "الكمادات",
+    "الكمادة",
+    "التدليك",
+    "الجلوس",
+    "الاستلقاء",
+    "تجنب",
+    "المسكنات",
 )
 
 
@@ -129,10 +210,26 @@ def _extract_findings(text: str) -> tuple[list[str], list[str]]:
 def _extract_timeline(text: str) -> dict[str, Any]:
     """Extract onset/duration/progression cues from scrubbed Arabic text."""
     norm = normalize_arabic(text or "")
-    timeline: dict[str, Any] = {"onset": None, "duration": None, "severity": None, "progression": None}
+    timeline: dict[str, Any] = {
+        "onset": None,
+        "duration": None,
+        "severity": None,
+        "progression": None,
+    }
 
     # Onset cues.
-    for cue in ("فجأة", "مفاجئ", "منذ", "بقال", "من امتى", "بدأت", "امبارح", "إمبارح", "البارحة", "أمس"):
+    for cue in (
+        "فجأة",
+        "مفاجئ",
+        "منذ",
+        "بقال",
+        "من امتى",
+        "بدأت",
+        "امبارح",
+        "إمبارح",
+        "البارحة",
+        "أمس",
+    ):
         if cue in norm:
             timeline["onset"] = cue
             break
@@ -192,9 +289,7 @@ def extract_clinical_state(scrubbed_input: str) -> dict[str, Any]:
     }
 
 
-def merge_asked_questions(
-    existing: list[str], new_questions: list[str]
-) -> list[str]:
+def merge_asked_questions(existing: list[str], new_questions: list[str]) -> list[str]:
     """Append new clarifying questions with strict deduplication (normalized Arabic keys)."""
     seen = {_normalize_question_key(q) for q in existing if q and q.strip()}
     merged = list(existing)
@@ -208,9 +303,7 @@ def merge_asked_questions(
     return merged
 
 
-def merge_given_guidance(
-    existing: list[str], new_guidance: list[str]
-) -> list[str]:
+def merge_given_guidance(existing: list[str], new_guidance: list[str]) -> list[str]:
     """Append new guidance items with strict deduplication (normalized Arabic keys)."""
     seen = {_normalize_question_key(g) for g in existing if g and g.strip()}
     merged = list(existing)

@@ -346,7 +346,9 @@ def test_hallucinated_rag_doc_ids_stripped_and_anchored_to_valid_citations() -> 
     )
     gemma_fallback_audited = audit_and_sanitize_verified_output(
         all_fake_raw,
-        gemma_analysis=_sample_gemma_analysis(rag_supporting_doc_ids=["FAKE-GEMMA", "NHS-CARDIO-002"]),
+        gemma_analysis=_sample_gemma_analysis(
+            rag_supporting_doc_ids=["FAKE-GEMMA", "NHS-CARDIO-002"]
+        ),
         retrieved_citations=citations,
     )
     assert gemma_fallback_audited.selected_doc_ids == ["NHS-CARDIO-002"]
@@ -751,7 +753,9 @@ def test_verifier_429_resource_exhausted_opens_breaker_300s_and_skips_gemini(
     )
     sovereign_fallback = _FakeVerifierLLM(response=_valid_raw_payload())
 
-    monkeypatch.setattr(verifier_module, "_build_verifier_gemini_llm", lambda _timeout: quota_gemini)
+    monkeypatch.setattr(
+        verifier_module, "_build_verifier_gemini_llm", lambda _timeout: quota_gemini
+    )
     monkeypatch.setattr(
         verifier_module, "_build_verifier_sovereigneg_llm", lambda _timeout: sovereign_fallback
     )

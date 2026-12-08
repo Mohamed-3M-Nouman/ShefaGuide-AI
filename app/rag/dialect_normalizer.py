@@ -343,9 +343,7 @@ class DialectNormalizer:
                     self_care_tips_ar=tuple(
                         str(t) for t in record.get("self_care_tips_ar", []) if t
                     ),
-                    warning_signs_ar=tuple(
-                        str(t) for t in record.get("warning_signs_ar", []) if t
-                    ),
+                    warning_signs_ar=tuple(str(t) for t in record.get("warning_signs_ar", []) if t),
                     follow_up_questions_ar=tuple(
                         str(t) for t in record.get("follow_up_questions_ar", []) if t
                     ),

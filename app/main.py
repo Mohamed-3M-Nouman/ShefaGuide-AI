@@ -432,9 +432,7 @@ async def persist_audit_log(
             if safe_governorate:
                 from app.db.crud import increment_governorate_daily_activity
 
-                await increment_governorate_daily_activity(
-                    session, governorate=safe_governorate
-                )
+                await increment_governorate_daily_activity(session, governorate=safe_governorate)
             return str(escalation_row.id) if escalation_row is not None else None
     except Exception as exc:
         logger.warning("Audit DB interaction logging skipped: %s", scrub_pii(str(exc)))
@@ -1345,12 +1343,8 @@ def create_app() -> FastAPI:
             norm_status = status_filter.strip().lower() if status_filter else None
             if norm_status in ("all", ""):
                 norm_status = None
-            start_at = (
-                datetime.combine(start_date, datetime_time.min, UTC) if start_date else None
-            )
-            end_at = (
-                datetime.combine(end_date, datetime_time.max, UTC) if end_date else None
-            )
+            start_at = datetime.combine(start_date, datetime_time.min, UTC) if start_date else None
+            end_at = datetime.combine(end_date, datetime_time.max, UTC) if end_date else None
 
             session_factory = create_session_factory(engine)
             async with session_factory() as session:
@@ -1677,8 +1671,7 @@ def create_app() -> FastAPI:
         return AdminAnalyticsResponse(
             **metrics,
             active_governorates=[
-                {"governorate": governorate, "count": count}
-                for governorate, count in regions
+                {"governorate": governorate, "count": count} for governorate, count in regions
             ],
         )
 
@@ -1855,11 +1848,7 @@ def create_app() -> FastAPI:
         from app.services.hospitals import load_egypt_hospitals
 
         hospital = next(
-            (
-                item
-                for item in load_egypt_hospitals()
-                if str(item.get("id")) == hospital_id
-            ),
+            (item for item in load_egypt_hospitals() if str(item.get("id")) == hospital_id),
             None,
         )
         if hospital is None:

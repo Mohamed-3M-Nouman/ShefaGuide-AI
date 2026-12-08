@@ -624,11 +624,7 @@ def sanitize_recommended_specialty_ar(
         )
 
     cleaned = scrub_pii((raw_specialty_ar or "").strip()).strip()
-    if (
-        cleaned
-        and cleaned != REDACTED_TOKEN
-        and not _contains_forbidden_medical_claim(cleaned)
-    ):
+    if cleaned and cleaned != REDACTED_TOKEN and not _contains_forbidden_medical_claim(cleaned):
         norm_key = normalize_arabic(cleaned).strip()
         if norm_key in _NORMALIZED_APPROVED_SPECIALTY_MAP:
             return _NORMALIZED_APPROVED_SPECIALTY_MAP[norm_key]
@@ -652,9 +648,7 @@ class GemmaTriageAnalysis(BaseModel):
     recommended_specialty_ar: str = Field(default="")
     rag_supporting_doc_ids: list[str] = Field(default_factory=list)
     missing_clinical_info: list[str] = Field(default_factory=list, max_length=2)
-    clinical_reasoning_notes: str = Field(
-        default="Grounded Stage 1 triage classification."
-    )
+    clinical_reasoning_notes: str = Field(default="Grounded Stage 1 triage classification.")
     latency_ms: float = 0.0
     model_name: str = DEFAULT_GEMMA_REASONER_MODEL
 
@@ -850,9 +844,7 @@ def build_gemma_reasoner_messages(
     if matched_slang_terms:
         compact_slang = [
             {
-                "slang": scrub_pii(
-                    str(item.get("slang") or item.get("slang_id") or "").strip()
-                ),
+                "slang": scrub_pii(str(item.get("slang") or item.get("slang_id") or "").strip()),
                 "meaning_ar": scrub_pii(
                     str(item.get("meaning_ar") or item.get("clinical_term_ar") or "").strip()
                 ),
@@ -883,9 +875,7 @@ def build_gemma_reasoner_messages(
             if isinstance(turn, str) and turn.strip()
         ]
         if recent_turns:
-            sections.append(
-                "Recent Scrubbed Turns:\n" + "\n".join(f"- {t}" for t in recent_turns)
-            )
+            sections.append("Recent Scrubbed Turns:\n" + "\n".join(f"- {t}" for t in recent_turns))
 
     if retrieved_citations:
         rag_lines = [
@@ -1269,7 +1259,10 @@ def run_gemma_triage_analysis(
         parsed_obj["model_name"] = config.model
 
         analysis = GemmaTriageAnalysis.model_validate(parsed_obj)
-        if not analysis.out_of_scope and analysis.assessed_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
+        if (
+            not analysis.out_of_scope
+            and analysis.assessed_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+        ):
             analysis.recommended_specialty_ar = sanitize_recommended_specialty_ar(
                 analysis.recommended_specialty_ar,
                 analysis.symptom_category,
@@ -1299,7 +1292,14 @@ def run_gemma_triage_analysis(
             type(exc).__name__,
         )
         return None
-    except (json.JSONDecodeError, ValidationError, ValueError, KeyError, IndexError, TypeError) as exc:
+    except (
+        json.JSONDecodeError,
+        ValidationError,
+        ValueError,
+        KeyError,
+        IndexError,
+        TypeError,
+    ) as exc:
         _GEMMA_CB.record_failure()
         detail = _format_validation_failure(
             exc,

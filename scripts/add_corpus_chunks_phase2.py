@@ -12,7 +12,9 @@ import json
 import re
 from pathlib import Path
 
-CORPUS_PATH = Path(__file__).resolve().parent.parent / "data" / "corpus" / "medical_guidelines_chunks.json"
+CORPUS_PATH = (
+    Path(__file__).resolve().parent.parent / "data" / "corpus" / "medical_guidelines_chunks.json"
+)
 
 # Forbidden pattern checks (mirror app/schemas/triage.py).
 FORBIDDEN_DIAGNOSIS_PATTERNS: tuple[re.Pattern[str], ...] = (
@@ -548,6 +550,7 @@ NEW_CHUNKS: list[dict] = [
     },
 ]
 
+
 def main() -> None:
     raw = CORPUS_PATH.read_text(encoding="utf-8")
     data: list[dict] = json.loads(raw)
@@ -571,7 +574,7 @@ def main() -> None:
         added += 1
 
     if violations:
-        raise SystemExit(f"FORBIDDEN PATTERN VIOLATIONS FOUND:\n" + "\n".join(violations))
+        raise SystemExit("FORBIDDEN PATTERN VIOLATIONS FOUND:\n" + "\n".join(violations))
 
     CORPUS_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Added {added} new chunks.")

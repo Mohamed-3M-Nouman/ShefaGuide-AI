@@ -60,8 +60,14 @@ def main() -> None:
     with open(json_files[0], encoding="utf-8") as f:
         slang = json.load(f)
     required_keys = {
-        "slang_id", "egyptian_phrases", "category", "clinical_term_ar",
-        "clinical_term_en", "is_red_flag", "recommended_specialty", "linked_doc_ids",
+        "slang_id",
+        "egyptian_phrases",
+        "category",
+        "clinical_term_ar",
+        "clinical_term_en",
+        "is_red_flag",
+        "recommended_specialty",
+        "linked_doc_ids",
     }
     non_red_flag = 0
     missing_new_fields = 0
@@ -74,7 +80,12 @@ def main() -> None:
                 if k not in e:
                     missing_new_fields += 1
                     violations.append(f"Slang {e.get('slang_id')}: missing {k}")
-        for key in ("egyptian_phrases", "clinical_term_ar", "clinical_term_en", "recommended_specialty"):
+        for key in (
+            "egyptian_phrases",
+            "clinical_term_ar",
+            "clinical_term_en",
+            "recommended_specialty",
+        ):
             vals = e.get(key, [])
             if isinstance(vals, str):
                 vals = [vals]

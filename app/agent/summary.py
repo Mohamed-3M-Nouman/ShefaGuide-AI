@@ -143,9 +143,7 @@ class DoctorSummary(BaseModel):
     duration: str = Field(
         default="غير محددة في المحادثة", min_length=2, description="المدة الزمنية للأعراض"
     )
-    associated_symptoms: list[str] = Field(
-        default_factory=list, description="الأعراض المصاحبة"
-    )
+    associated_symptoms: list[str] = Field(default_factory=list, description="الأعراض المصاحبة")
     negated_red_flags: list[str] = Field(
         default_factory=list, description="العلامات التحذيرية المستبعدة / المنفية"
     )
@@ -161,7 +159,9 @@ class DoctorSummaryRequest(BaseModel):
 
     model_config = ConfigDict(extra="ignore", str_strip_whitespace=True)
 
-    session_id: str | None = Field(default=None, description="Optional session ID for context lookup.")
+    session_id: str | None = Field(
+        default=None, description="Optional session ID for context lookup."
+    )
     chat_history: list[Any] | str | None = Field(
         default_factory=list,
         description="Conversation turns (strings or {role, text/content} objects).",
@@ -511,9 +511,7 @@ def _build_deterministic_summary(
     if rf_eval.matched_phrases_ar and not all_symptoms:
         all_symptoms = _merge_safe_unique(rf_eval.matched_phrases_ar)
 
-    chief_complaint = (
-        all_symptoms[0] if all_symptoms else "أعراض سريرية تستدعي التقييم الطبي"
-    )
+    chief_complaint = all_symptoms[0] if all_symptoms else "أعراض سريرية تستدعي التقييم الطبي"
     if len(chief_complaint) > 140:
         chief_complaint = chief_complaint[:140].rsplit(" ", 1)[0].strip() or chief_complaint[:140]
     associated_symptoms = all_symptoms[1:6] if len(all_symptoms) > 1 else []
@@ -600,7 +598,9 @@ def _build_sovereigneg_summary_llm() -> Any | None:
         return ChatOpenAI(
             model=(settings.SOVEREIGNEG_MODEL or "gemini-3.8-flash").strip(),
             api_key=settings.SOVEREIGNEG_API_KEY.strip(),
-            base_url=(settings.SOVEREIGNEG_BASE_URL or "https://backend.sovereigneg.com/v1").strip(),
+            base_url=(
+                settings.SOVEREIGNEG_BASE_URL or "https://backend.sovereigneg.com/v1"
+            ).strip(),
             temperature=0.1,
             timeout=10.0,
             max_retries=0,
@@ -672,7 +672,9 @@ def _coerce_llm_summary(raw_result: Any) -> _LLMDoctorSummary:
 
 def _should_retry_raw_json(exc: Exception) -> bool:
     """Return True if `.with_structured_output()` failed due to parsing/support rather than transport."""
-    if isinstance(exc, (AttributeError, NotImplementedError, TypeError, ValueError, json.JSONDecodeError)):
+    if isinstance(
+        exc, (AttributeError, NotImplementedError, TypeError, ValueError, json.JSONDecodeError)
+    ):
         return True
     msg = str(exc).lower()
     return any(tok in msg for tok in ("structured", "json", "schema", "validation", "parse"))
@@ -726,12 +728,7 @@ def _finalize_summary_zero_phi_and_ethics(
     negated = _merge_safe_unique([*summary.negated_red_flags, *fallback.negated_red_flags])
     clinical_note = _strip_redacted_scaffolding(_scrub_safe_text(summary.clinical_note_ar))
 
-    if (
-        not chief
-        or len(chief) < 2
-        or REDACTED_TOKEN in chief
-        or not _is_ethically_safe_text(chief)
-    ):
+    if not chief or len(chief) < 2 or REDACTED_TOKEN in chief or not _is_ethically_safe_text(chief):
         chief = fallback.chief_complaint
 
     if (
@@ -820,7 +817,9 @@ def generate_doctor_summary(
             parsed = _invoke_summary_llm(sovereign_llm, prompt, prefer_json_mode=True)
             return _finalize_summary_zero_phi_and_ethics(parsed, fallback_summary)
         except Exception as exc:
-            logger.warning("Tier 2 SovereignEG summary failed; falling back to deterministic: %s", exc)
+            logger.warning(
+                "Tier 2 SovereignEG summary failed; falling back to deterministic: %s", exc
+            )
 
     # Tier 3: High-quality deterministic fallback
     return fallback_summary

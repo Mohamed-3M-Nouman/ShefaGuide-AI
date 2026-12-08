@@ -15,6 +15,12 @@ from typing import Any, NamedTuple
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.clinical_state import (
+    deduplicate_symptoms,
+    extract_clinical_state,
+    merge_asked_questions,
+    merge_given_guidance,
+)
 from app.agent.session_store import (
     MAX_CLARIFICATION_TURNS,
     TURN_SEPARATOR,
@@ -26,12 +32,6 @@ from app.agent.session_store import (
     session_store,
 )
 from app.agent.state import TriageState
-from app.agent.clinical_state import (
-    deduplicate_symptoms,
-    extract_clinical_state,
-    merge_asked_questions,
-    merge_given_guidance,
-)
 from app.agent.tools import (
     build_greeting_response_fields,
     is_casual_greeting_or_chitchat,
@@ -93,13 +93,9 @@ FOLLOWUP_GREETING_RATIONALE_AR: str = (
     "لو في أي أعراض جديدة أو تفاصيل إضافية تحب تضيفها اتفضل اكتبها."
 )
 
-FAREWELL_THANKS_RATIONALE_AR: str = (
-    "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها في أي وقت أنا موجود معاك دايماً."
-)
+FAREWELL_THANKS_RATIONALE_AR: str = "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها في أي وقت أنا موجود معاك دايماً."
 
-FAREWELL_CLOSING_RATIONALE_AR: str = (
-    "مع السلامة وألف سلامة عليك! لو ظهرت أي أعراض جديدة أو احتجت استفسار في أي وقت أنا موجود لمساعدتك."
-)
+FAREWELL_CLOSING_RATIONALE_AR: str = "مع السلامة وألف سلامة عليك! لو ظهرت أي أعراض جديدة أو احتجت استفسار في أي وقت أنا موجود لمساعدتك."
 
 _FAREWELL_OR_THANKS_PHRASE = (
     r"(?:شكرا(?:\s+(?:جزيلا|لك|ليك|يا\s*دكتور|جدا|اوي))?|"
@@ -326,9 +322,13 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     prior_ruled_out = list(prior_session.ruled_out_symptoms) if prior_session is not None else []
     prior_timeline = dict(prior_session.symptom_timeline) if prior_session is not None else {}
     prior_triggers = dict(prior_session.triggers_and_relievers) if prior_session is not None else {}
-    confirmed_symptoms = merge_asked_questions(prior_confirmed, extracted_state["confirmed_symptoms"])
+    confirmed_symptoms = merge_asked_questions(
+        prior_confirmed, extracted_state["confirmed_symptoms"]
+    )
     confirmed_symptoms = deduplicate_symptoms(confirmed_symptoms)
-    ruled_out_symptoms = merge_asked_questions(prior_ruled_out, extracted_state["ruled_out_symptoms"])
+    ruled_out_symptoms = merge_asked_questions(
+        prior_ruled_out, extracted_state["ruled_out_symptoms"]
+    )
     symptom_timeline = dict(prior_timeline)
     symptom_timeline.update(extracted_state["symptom_timeline"])
     triggers_and_relievers = dict(prior_triggers)
@@ -813,10 +813,16 @@ def retrieve_guidelines_node(state: TriageState) -> TriageState:
             playbook_result = retriever.retrieve_playbooks(
                 scrubbed_input,
                 top_k=5,
-                specialty=str(primary_category.value).upper() if primary_category != SymptomCategory.UNKNOWN else None,
+                specialty=str(primary_category.value).upper()
+                if primary_category != SymptomCategory.UNKNOWN
+                else None,
             )
             for doc in playbook_result.documents:
-                source_lit = doc.source if doc.source in ("WHO", "NHS", "Mayo Clinic") else "ShefaGuide Playbook"
+                source_lit = (
+                    doc.source
+                    if doc.source in ("WHO", "NHS", "Mayo Clinic")
+                    else "ShefaGuide Playbook"
+                )
                 playbook_citations.append(
                     SourceCitation(
                         doc_id=doc.doc_id,
@@ -846,7 +852,9 @@ def retrieve_guidelines_node(state: TriageState) -> TriageState:
     for pc in playbook_citations:
         text = pc.snippet or ""
         low = text.lower()
-        if any(k in low for k in ("احتياطات", "نصائح", "أفعل", "تجنب", "المنزلية", "المراقبة المنزلية")):
+        if any(
+            k in low for k in ("احتياطات", "نصائح", "أفعل", "تجنب", "المنزلية", "المراقبة المنزلية")
+        ):
             playbook_precautions.append(text)
         if any(k in low for k in ("علامات خطر", "الطوارئ", "التصعيد", "احمر", "أحمر")):
             playbook_red_flags.append(text)
@@ -1020,9 +1028,8 @@ def _invoke_dual_llm_pipeline(state: TriageState) -> _DualLLMInvocationResult:
     except ImportError:
         return _DualLLMInvocationResult(None, None, None)
 
-    gr_fn = (
-        getattr(gr_mod, "run_gemma_triage_analysis", None)
-        or getattr(gr_mod, "run_gemma_analysis", None)
+    gr_fn = getattr(gr_mod, "run_gemma_triage_analysis", None) or getattr(
+        gr_mod, "run_gemma_analysis", None
     )
     vf_fn = (
         getattr(vf_mod, "run_gemini_verification", None)
@@ -1214,9 +1221,7 @@ def _invoke_dual_llm_pipeline(state: TriageState) -> _DualLLMInvocationResult:
         if urg == UrgencyLevel.EMERGENCY_4:
             qs = []
         else:
-            seen_norm_qs = {
-                normalize_arabic(q).strip() for q in previously_asked if str(q).strip()
-            }
+            seen_norm_qs = {normalize_arabic(q).strip() for q in previously_asked if str(q).strip()}
             raw_qs = vf_dict.get("clarifying_questions") or []
             qs = []
             if isinstance(raw_qs, (list, tuple)):
@@ -1336,9 +1341,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
             interim_self_care_tips_ar = list(
                 (verified_output or {}).get("interim_self_care_tips_ar", []) or []
             )
-            warning_signs_ar = list(
-                (verified_output or {}).get("warning_signs_ar", []) or []
-            )
+            warning_signs_ar = list((verified_output or {}).get("warning_signs_ar", []) or [])
             follow_up_guidance_ar = (
                 (verified_output or {}).get("follow_up_guidance_ar")
                 if isinstance(verified_output, dict)
@@ -1444,13 +1447,9 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
     # Build a synthesis sentence showing active listening (Turn 2+).
     synthesis_parts: list[str] = []
     if confirmed_symptoms:
-        synthesis_parts.append(
-            "أكدت إنك بتعانى من: " + "، ".join(confirmed_symptoms) + "."
-        )
+        synthesis_parts.append("أكدت إنك بتعانى من: " + "، ".join(confirmed_symptoms) + ".")
     if ruled_out_symptoms:
-        synthesis_parts.append(
-            "ونفيت وجود: " + "، ".join(ruled_out_symptoms) + "."
-        )
+        synthesis_parts.append("ونفيت وجود: " + "، ".join(ruled_out_symptoms) + ".")
     if symptom_timeline.get("onset") or symptom_timeline.get("duration"):
         timeline_bits = []
         if symptom_timeline.get("onset"):
@@ -1471,9 +1470,7 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
 
     # Merge synthesis into rationale for Turn 2+ (active listening / clinical continuity).
     if synthesis_ar and turn_count >= 2 and not escalation_triggered and not is_out_of_scope:
-        rationale_ar = (
-            f"{synthesis_ar} {rationale_ar.strip()}"
-        ).strip()
+        rationale_ar = (f"{synthesis_ar} {rationale_ar.strip()}").strip()
 
     # --- Fix 4: Intent-aware deterministic fallback for multi-turn dialogue ---
     # When the LLM verifier falls back to deterministic mode, adapt rationale_ar /
@@ -1529,7 +1526,9 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
             # Turn 3+: detect follow-up intent and answer directly using accumulated state.
             # When max_reached is True with a generic/non-intent follow-up, keep the
             # exact MAX_CLARIFICATION_RATIONALE_AR string (existing unit tests).
-            if max_reached and not (is_home_care_intent or is_emergency_intent or is_doctor_visit_intent):
+            if max_reached and not (
+                is_home_care_intent or is_emergency_intent or is_doctor_visit_intent
+            ):
                 rationale_ar = MAX_CLARIFICATION_RATIONALE_AR
             elif is_home_care_intent:
                 care_parts = []
@@ -1799,7 +1798,9 @@ def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
         initial_state["is_valid_input"] = False
         initial_state["rejection_reason_ar"] = raw_validation.safe_response_ar
 
-    redacted_session_id = "session_redacted" if contains_pii(request.session_id) else request.session_id
+    redacted_session_id = (
+        "session_redacted" if contains_pii(request.session_id) else request.session_id
+    )
     run_config = {
         "run_name": "shefaguide_triage",
         "tags": [f"mode:{request.input_mode}"],

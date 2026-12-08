@@ -887,14 +887,29 @@ def main() -> None:
         if entry.get("is_red_flag"):
             continue
         cat = entry.get("category", "systemic_fever_derm")
-        entry["self_care_tips_ar"] = list(CATEGORY_SELF_CARE_TIPS.get(cat, CATEGORY_SELF_CARE_TIPS["systemic_fever_derm"]))
-        entry["warning_signs_ar"] = list(CATEGORY_WARNING_SIGNS.get(cat, CATEGORY_WARNING_SIGNS["systemic_fever_derm"]))
-        entry["follow_up_questions_ar"] = list(CATEGORY_FOLLOW_UP_QUESTIONS.get(cat, CATEGORY_FOLLOW_UP_QUESTIONS["systemic_fever_derm"]))
+        entry["self_care_tips_ar"] = list(
+            CATEGORY_SELF_CARE_TIPS.get(cat, CATEGORY_SELF_CARE_TIPS["systemic_fever_derm"])
+        )
+        entry["warning_signs_ar"] = list(
+            CATEGORY_WARNING_SIGNS.get(cat, CATEGORY_WARNING_SIGNS["systemic_fever_derm"])
+        )
+        entry["follow_up_questions_ar"] = list(
+            CATEGORY_FOLLOW_UP_QUESTIONS.get(
+                cat, CATEGORY_FOLLOW_UP_QUESTIONS["systemic_fever_derm"]
+            )
+        )
         enriched_count += 1
 
         # Validate all text fields in this entry against forbidden patterns.
-        for key in ("egyptian_phrases", "clinical_term_ar", "clinical_term_en", "recommended_specialty"):
-            for val in entry.get(key, []) if isinstance(entry.get(key), list) else [entry.get(key, "")]:
+        for key in (
+            "egyptian_phrases",
+            "clinical_term_ar",
+            "clinical_term_en",
+            "recommended_specialty",
+        ):
+            for val in (
+                entry.get(key, []) if isinstance(entry.get(key), list) else [entry.get(key, "")]
+            ):
                 if isinstance(val, str):
                     for v in _check_forbidden(val, key):
                         violations.append(f"{entry.get('slang_id')}.{key}: {v}")
@@ -905,15 +920,23 @@ def main() -> None:
                         violations.append(f"{entry.get('slang_id')}.{key}: {v}")
 
     # Append new entries.
-    next_num = 1
     existing_ids = {e["slang_id"] for e in data}
     for new_entry in NEW_ENTRIES:
         sid = new_entry["slang_id"]
         if sid in existing_ids:
             continue
         # Validate new entry text fields.
-        for key in ("egyptian_phrases", "clinical_term_ar", "clinical_term_en", "recommended_specialty"):
-            for val in new_entry.get(key, []) if isinstance(new_entry.get(key), list) else [new_entry.get(key, "")]:
+        for key in (
+            "egyptian_phrases",
+            "clinical_term_ar",
+            "clinical_term_en",
+            "recommended_specialty",
+        ):
+            for val in (
+                new_entry.get(key, [])
+                if isinstance(new_entry.get(key), list)
+                else [new_entry.get(key, "")]
+            ):
                 if isinstance(val, str):
                     for v in _check_forbidden(val, key):
                         violations.append(f"{sid}.{key}: {v}")
@@ -926,7 +949,7 @@ def main() -> None:
         existing_ids.add(sid)
 
     if violations:
-        raise SystemExit(f"FORBIDDEN PATTERN VIOLATIONS FOUND:\n" + "\n".join(violations))
+        raise SystemExit("FORBIDDEN PATTERN VIOLATIONS FOUND:\n" + "\n".join(violations))
 
     SLANG_PATH.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
     print(f"Enriched {enriched_count} non-red-flag entries.")

@@ -359,7 +359,9 @@ class EphemeralSessionStore:
             "user": safe_turn,
             "assistant_rationale": safe_rationale,
             "asked_questions": safe_questions,
-            "recommended_specialty": _guard_scrubbed(recommended_specialty) if recommended_specialty else None,
+            "recommended_specialty": _guard_scrubbed(recommended_specialty)
+            if recommended_specialty
+            else None,
             "symptom_category": symptom_category,
             "urgency": int(urgency) if urgency is not None else None,
         }
@@ -434,9 +436,7 @@ class EphemeralSessionStore:
                         "relieving_factors": merged_relievers,
                     }
                 if given_guidance is not None:
-                    record.given_guidance = _merge_unique(
-                        record.given_guidance, given_guidance
-                    )
+                    record.given_guidance = _merge_unique(record.given_guidance, given_guidance)
 
             if urgency is not None:
                 record.last_urgency = int(urgency)

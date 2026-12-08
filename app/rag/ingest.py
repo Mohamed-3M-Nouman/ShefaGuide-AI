@@ -47,7 +47,9 @@ PASSAGE_OVERLAP_WORDS: int = 20
 _POINT_NAMESPACE = uuid.UUID("5f6b2a4e-3c1d-4e8a-9b7f-2d6c8e1a0b45")
 _SENTENCE_SPLIT = re.compile(r"(?<=[.!?])\s+")
 
-PLAYBOOKS_PATH: Path = Path(__file__).resolve().parent.parent.parent / "data" / "corpus" / "clinical_playbooks.json"
+PLAYBOOKS_PATH: Path = (
+    Path(__file__).resolve().parent.parent.parent / "data" / "corpus" / "clinical_playbooks.json"
+)
 
 
 class GuidelineChunk(BaseModel):

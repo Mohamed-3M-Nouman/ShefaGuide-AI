@@ -15,9 +15,8 @@ windows and a deliberately low dense similarity threshold.
 
 from __future__ import annotations
 
-import re
-
 import logging
+import re
 from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -115,8 +114,7 @@ class HybridRetriever:
         to_remove = [
             doc_id
             for doc_id in documents
-            if re.search(r"-(\d+)$", doc_id)
-            and int(re.search(r"-(\d+)$", doc_id).group(1)) > 30
+            if re.search(r"-(\d+)$", doc_id) and int(re.search(r"-(\d+)$", doc_id).group(1)) > 30
         ]
         for doc_id in to_remove:
             documents.pop(doc_id, None)

@@ -164,9 +164,7 @@ def _normalize_location(value: object) -> str:
         .replace("ة", "ه")
     )
     text = "".join(
-        character
-        for character in text
-        if not unicodedata.category(character).startswith("M")
+        character for character in text if not unicodedata.category(character).startswith("M")
     )
     return "".join(character for character in text if character.isalnum())
 
@@ -254,9 +252,8 @@ def _is_non_hospital(tags: dict[str, Any]) -> bool:
     if any(PHARMACY_OR_VET_NAME_RE.search(name) for name in names):
         return True
 
-    if (
-        classifications.intersection(_INDIVIDUAL_CARE_CLASSIFICATIONS)
-        or specialities.intersection(_INDIVIDUAL_CARE_CLASSIFICATIONS)
+    if classifications.intersection(_INDIVIDUAL_CARE_CLASSIFICATIONS) or specialities.intersection(
+        _INDIVIDUAL_CARE_CLASSIFICATIONS
     ):
         return True
 
@@ -295,14 +292,8 @@ def map_osm_hospital(
         amenity == "hospital"
         or healthcare == "hospital"
         or building == "hospital"
-        or (
-            amenity == "clinic"
-            and _is_explicit_hospital_name(tags)
-        )
-        or (
-            healthcare in {"clinic", "centre"}
-            and _is_explicit_hospital_name(tags)
-        )
+        or (amenity == "clinic" and _is_explicit_hospital_name(tags))
+        or (healthcare in {"clinic", "centre"} and _is_explicit_hospital_name(tags))
     ):
         return None
 
@@ -317,9 +308,7 @@ def map_osm_hospital(
         or str(tags.get("name:en") or "").strip()
     )
     name_en = str(tags.get("name:en") or "").strip()
-    if not name_en and tags.get("name") and not re.search(
-        r"[\u0600-\u06ff]", str(tags["name"])
-    ):
+    if not name_en and tags.get("name") and not re.search(r"[\u0600-\u06ff]", str(tags["name"])):
         name_en = str(tags["name"]).strip()
 
     governorate = None
@@ -357,9 +346,7 @@ def map_osm_hospital(
     specialties = sorted(
         {
             value.strip().lower()
-            for value in re.split(
-                r"[;,|]", str(tags.get("healthcare:speciality", ""))
-            )
+            for value in re.split(r"[;,|]", str(tags.get("healthcare:speciality", "")))
             if value.strip()
         }
     )
@@ -381,8 +368,7 @@ def map_osm_hospital(
         "governorate_ar": governorate,
         "address_ar": address or None,
         "type_ar": "مستشفى وفق تصنيف OpenStreetMap",
-        "phone": str(tags.get("phone") or tags.get("contact:phone") or "").strip()
-        or None,
+        "phone": str(tags.get("phone") or tags.get("contact:phone") or "").strip() or None,
         "lat": latitude,
         "lng": longitude,
         "emergency": emergency,
@@ -391,9 +377,7 @@ def map_osm_hospital(
         "source_url": source_url,
         "source_location_kind": "point" if object_type == "node" else "geometry_center",
         "source_tags": tags,
-        "source_records": [
-            {"type": object_type, "id": object_id, "url": source_url, "tags": tags}
-        ],
+        "source_records": [{"type": object_type, "id": object_id, "url": source_url, "tags": tags}],
     }
 
 
@@ -472,10 +456,7 @@ def _centroid(
         if center is None:
             continue
         area = abs(
-            sum(
-                lon1 * lat2 - lon2 * lat1
-                for (lat1, lon1), (lat2, lon2) in zip(ring, ring[1:])
-            )
+            sum(lon1 * lat2 - lon2 * lat1 for (lat1, lon1), (lat2, lon2) in zip(ring, ring[1:]))
         )
         weighted_latitude += center[0] * area
         weighted_longitude += center[1] * area
@@ -539,15 +520,12 @@ def build_governorates(payload: dict[str, Any]) -> dict[str, dict[str, Any]]:
     missing = sorted(set(GOVERNORATES) - set(result))
     if missing:
         raise ValueError(
-            "OSM did not return usable admin_level=4 boundaries for: "
-            + ", ".join(missing)
+            "OSM did not return usable admin_level=4 boundaries for: " + ", ".join(missing)
         )
     return result
 
 
-def _point_in_ring(
-    latitude: float, longitude: float, ring: list[tuple[float, float]]
-) -> bool:
+def _point_in_ring(latitude: float, longitude: float, ring: list[tuple[float, float]]) -> bool:
     inside = False
     x, y = longitude, latitude
     for (lat1, lon1), (lat2, lon2) in zip(ring, ring[1:]):
@@ -591,14 +569,10 @@ def _haversine_meters(
         math.sin(delta_lat / 2) ** 2
         + math.cos(lat1) * math.cos(lat2) * math.sin(delta_lng / 2) ** 2
     )
-    return 6_371_000 * 2 * math.atan2(
-        math.sqrt(haversine), math.sqrt(max(0.0, 1 - haversine))
-    )
+    return 6_371_000 * 2 * math.atan2(math.sqrt(haversine), math.sqrt(max(0.0, 1 - haversine)))
 
 
-def assign_governorate(
-    record: dict[str, Any], governorates: dict[str, dict[str, Any]]
-) -> str:
+def assign_governorate(record: dict[str, Any], governorates: dict[str, dict[str, Any]]) -> str:
     """Use source address tags, then polygon containment, then the OSM centroid."""
     existing = _canonical_governorate(record.get("governorate_ar"))
     if existing:
@@ -630,12 +604,10 @@ def assign_governorate(
     longitude = float(record["lng"])
     for name, boundary in governorates.items():
         is_inside_outer = any(
-            _point_in_ring(latitude, longitude, ring)
-            for ring in boundary["outer_rings"]
+            _point_in_ring(latitude, longitude, ring) for ring in boundary["outer_rings"]
         )
         is_inside_hole = any(
-            _point_in_ring(latitude, longitude, ring)
-            for ring in boundary["inner_rings"]
+            _point_in_ring(latitude, longitude, ring) for ring in boundary["inner_rings"]
         )
         if is_inside_outer and not is_inside_hole:
             return name
@@ -674,9 +646,7 @@ def _names_similar(first: dict[str, Any], second: dict[str, Any]) -> bool:
     for left in first_names:
         for right in second_names:
             shorter = min(len(left), len(right))
-            if left == right or (
-                shorter >= 7 and (left in right or right in left)
-            ):
+            if left == right or (shorter >= 7 and (left in right or right in left)):
                 return True
             if shorter >= 8 and difflib.SequenceMatcher(None, left, right).ratio() >= 0.92:
                 return True
@@ -734,9 +704,7 @@ def merge_duplicate(
 ) -> dict[str, Any]:
     """Keep the richer OSM record while retaining approved base fields and provenance."""
     preferred, other = (
-        (incoming, existing)
-        if _richness(incoming) > _richness(existing)
-        else (existing, incoming)
+        (incoming, existing) if _richness(incoming) > _richness(existing) else (existing, incoming)
     )
     merged = copy.deepcopy(preferred)
     for key, value in other.items():
@@ -827,11 +795,7 @@ def _deduplicate_base_records(
     result: list[dict[str, Any]] = []
     for record in _deduplicate_source_records(base_records):
         match_index = next(
-            (
-                index
-                for index, existing in enumerate(result)
-                if _is_duplicate(existing, record)
-            ),
+            (index for index, existing in enumerate(result) if _is_duplicate(existing, record)),
             None,
         )
         if match_index is None:
@@ -856,11 +820,7 @@ def merge_hospitals(
 
     for incoming in osm_records:
         match_index = next(
-            (
-                index
-                for index, record in enumerate(merged)
-                if _is_duplicate(record, incoming)
-            ),
+            (index for index, record in enumerate(merged) if _is_duplicate(record, incoming)),
             None,
         )
         if match_index is None:
@@ -909,9 +869,7 @@ def _fetch_overpass(
                 if attempt < 2:
                     retry_after = error.headers.get("Retry-After")
                     delay = (
-                        float(retry_after)
-                        if retry_after and retry_after.isdigit()
-                        else 2**attempt
+                        float(retry_after) if retry_after and retry_after.isdigit() else 2**attempt
                     )
                     time.sleep(min(delay, 30))
             except (
@@ -923,9 +881,7 @@ def _fetch_overpass(
                 failures.append(f"{endpoint}: {error}")
                 if attempt < 2:
                     time.sleep(2**attempt)
-    raise RuntimeError(
-        "All configured Overpass endpoints failed: " + "; ".join(failures)
-    )
+    raise RuntimeError("All configured Overpass endpoints failed: " + "; ".join(failures))
 
 
 def _write_json_atomic(path: Path, payload: Any) -> None:
@@ -973,9 +929,10 @@ def _load_base_records() -> tuple[list[dict[str, Any]], Counter[str]]:
         if _is_non_hospital(source_tags):
             counts["base_excluded_non_hospital"] += 1
             continue
-        if _coordinates(
-            {"type": "node", "lat": record.get("lat"), "lon": record.get("lng")}
-        ) is None:
+        if (
+            _coordinates({"type": "node", "lat": record.get("lat"), "lon": record.get("lng")})
+            is None
+        ):
             counts["base_excluded_out_of_bounds_or_missing_coordinates"] += 1
             continue
         records.append(record)
@@ -1065,15 +1022,11 @@ def run_enrichment(*, dry_run: bool = False, use_raw_snapshot: bool = False) -> 
     governorates = build_governorates(governorate_payload)
     base_records_before = len(json.loads(HOSPITALS_PATH.read_text(encoding="utf-8")))
     base_records, base_quality_counts = _load_base_records()
-    base_missing_governorate = sum(
-        not record.get("governorate_ar") for record in base_records
-    )
+    base_missing_governorate = sum(not record.get("governorate_ar") for record in base_records)
     for record in base_records:
         record["governorate_ar"] = assign_governorate(record, governorates)
 
-    osm_records, quality_counts = _extract_osm_records(
-        hospital_payload, governorates
-    )
+    osm_records, quality_counts = _extract_osm_records(hospital_payload, governorates)
     merged, added, duplicate_count = merge_hospitals(base_records, osm_records)
     base_duplicates_merged = len(base_records) - (len(merged) - len(added))
     for record in merged:
@@ -1082,10 +1035,7 @@ def run_enrichment(*, dry_run: bool = False, use_raw_snapshot: bool = False) -> 
     if any(not record.get("governorate_ar") for record in merged):
         raise ValueError("The merged directory contains hospitals without a governorate.")
     if any(
-        _coordinates(
-            {"type": "node", "lat": record.get("lat"), "lon": record.get("lng")}
-        )
-        is None
+        _coordinates({"type": "node", "lat": record.get("lat"), "lon": record.get("lng")}) is None
         for record in merged
     ):
         raise ValueError("The merged directory contains invalid coordinates.")
@@ -1176,18 +1126,12 @@ def run_enrichment(*, dry_run: bool = False, use_raw_snapshot: bool = False) -> 
                 "new_records_added": len(added),
                 "records_total": len(merged),
                 "records_with_phone": sum(bool(item.get("phone")) for item in merged),
-                "records_with_specialties": sum(
-                    bool(item.get("specialties")) for item in merged
-                ),
+                "records_with_specialties": sum(bool(item.get("specialties")) for item in merged),
                 "records_with_emergency_tag": sum(
                     item.get("emergency") is not None for item in merged
                 ),
-                "records_with_emergency_yes": sum(
-                    item.get("emergency") is True for item in merged
-                ),
-                "records_with_emergency_no": sum(
-                    item.get("emergency") is False for item in merged
-                ),
+                "records_with_emergency_yes": sum(item.get("emergency") is True for item in merged),
+                "records_with_emergency_no": sum(item.get("emergency") is False for item in merged),
                 "governorates_with_records": covered_governorates,
                 "governorates_total": len(GOVERNORATES),
                 "per_governorate": governorate_counts,

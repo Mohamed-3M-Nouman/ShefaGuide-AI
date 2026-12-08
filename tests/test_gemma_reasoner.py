@@ -159,10 +159,14 @@ def test_config_api_key_and_base_url_fallbacks_and_precedence(
     monkeypatch.setattr(settings, "GEMMA_REASONER_BASE_URL", "https://custom-settings.example.com")
     cfg_settings_override = get_gemma_reasoner_config()
     assert cfg_settings_override.base_url == "https://custom-settings.example.com/v1"
-    assert cfg_settings_override.api_url == "https://custom-settings.example.com/v1/chat/completions"
+    assert (
+        cfg_settings_override.api_url == "https://custom-settings.example.com/v1/chat/completions"
+    )
 
     # Explicit env GEMMA_REASONER_BASE_URL beats settings.GEMMA_REASONER_BASE_URL
-    monkeypatch.setenv("GEMMA_REASONER_BASE_URL", "https://gemma-env.example.com/v1/chat/completions")
+    monkeypatch.setenv(
+        "GEMMA_REASONER_BASE_URL", "https://gemma-env.example.com/v1/chat/completions"
+    )
     cfg_env_override = get_gemma_reasoner_config()
     assert cfg_env_override.base_url == "https://gemma-env.example.com/v1"
     assert cfg_env_override.api_url == "https://gemma-env.example.com/v1/chat/completions"
@@ -239,7 +243,11 @@ def test_layer_ab_payload_and_json_schema_400_fallback(
     result = run_gemma_analysis(
         "عندي حرقان في فم المعدة بعد الأكل",
         matched_slang_terms=[
-            {"slang": "حرقان في فم المعدة", "meaning_ar": "حرقة أعلى البطن", "category": "gastrointestinal"}
+            {
+                "slang": "حرقان في فم المعدة",
+                "meaning_ar": "حرقة أعلى البطن",
+                "category": "gastrointestinal",
+            }
         ],
         retrieved_citations=_sample_citations(),
         http_client=client,
@@ -553,7 +561,9 @@ def test_gemma_circuit_breaker_behavior_and_reset(
     # Reset re-enables calls
     reset_gemma_circuit_breaker()
     ok_client = httpx.Client(
-        transport=httpx.MockTransport(lambda _req: _chat_completion_response(_valid_medical_payload()))
+        transport=httpx.MockTransport(
+            lambda _req: _chat_completion_response(_valid_medical_payload())
+        )
     )
     resumed = run_gemma_triage_analysis(
         "عندي حرقان في المعدة",
@@ -576,15 +586,15 @@ def test_fail_safe_none_on_errors_and_thought_tag_json_extraction(
     # Thought-tagged / fenced JSON succeeds cleanly
     thought_payload = (
         "<thought>Analyzing symptoms internally...</thought>\n"
-        "```json\n"
-        + json.dumps(_valid_medical_payload(), ensure_ascii=False)
-        + "\n```"
+        "```json\n" + json.dumps(_valid_medical_payload(), ensure_ascii=False) + "\n```"
     )
     thought_client = httpx.Client(
         transport=httpx.MockTransport(
             lambda _req: httpx.Response(
                 200,
-                json={"choices": [{"message": {"content": thought_payload}, "finish_reason": "stop"}]},
+                json={
+                    "choices": [{"message": {"content": thought_payload}, "finish_reason": "stop"}]
+                },
             )
         )
     )
@@ -649,9 +659,7 @@ def test_patched_httpx_client_mock_does_not_trigger_isinstance_typeerror(
     with patch.object(
         gemma_module.httpx,
         "Client",
-        side_effect=lambda *args, **kwargs: real_client_cls(
-            transport=httpx.MockTransport(handler)
-        ),
+        side_effect=lambda *args, **kwargs: real_client_cls(transport=httpx.MockTransport(handler)),
     ):
         result = run_gemma_triage_analysis(
             "عندي حرقان في فم المعدة بعد الأكل",

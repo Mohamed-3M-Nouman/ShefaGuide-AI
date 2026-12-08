@@ -387,12 +387,52 @@ def test_level_four_returns_nearest_three_then_two_unique_nearby_emergency_optio
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     hospitals = (
-        {"id": "nearest-1", "name_ar": "مستشفى 1", "type_ar": "مستشفى", "lat": 30.0001, "lng": 31.0},
-        {"id": "emergency-1", "name_ar": "مستشفى طوارئ 1", "type_ar": "مستشفى", "lat": 30.0002, "lng": 31.0, "emergency": True},
-        {"id": "nearest-2", "name_ar": "مستشفى 2", "type_ar": "مستشفى", "lat": 30.0003, "lng": 31.0},
-        {"id": "emergency-2", "name_ar": "مستشفى طوارئ 2", "type_ar": "مستشفى", "lat": 30.0004, "lng": 31.0, "emergency": True},
-        {"id": "emergency-3", "name_ar": "مستشفى طوارئ 3", "type_ar": "مستشفى", "lat": 30.0005, "lng": 31.0, "emergency": True},
-        {"id": "far-emergency", "name_ar": "طوارئ بعيدة", "type_ar": "مستشفى", "lat": 30.3, "lng": 31.0, "emergency": True},
+        {
+            "id": "nearest-1",
+            "name_ar": "مستشفى 1",
+            "type_ar": "مستشفى",
+            "lat": 30.0001,
+            "lng": 31.0,
+        },
+        {
+            "id": "emergency-1",
+            "name_ar": "مستشفى طوارئ 1",
+            "type_ar": "مستشفى",
+            "lat": 30.0002,
+            "lng": 31.0,
+            "emergency": True,
+        },
+        {
+            "id": "nearest-2",
+            "name_ar": "مستشفى 2",
+            "type_ar": "مستشفى",
+            "lat": 30.0003,
+            "lng": 31.0,
+        },
+        {
+            "id": "emergency-2",
+            "name_ar": "مستشفى طوارئ 2",
+            "type_ar": "مستشفى",
+            "lat": 30.0004,
+            "lng": 31.0,
+            "emergency": True,
+        },
+        {
+            "id": "emergency-3",
+            "name_ar": "مستشفى طوارئ 3",
+            "type_ar": "مستشفى",
+            "lat": 30.0005,
+            "lng": 31.0,
+            "emergency": True,
+        },
+        {
+            "id": "far-emergency",
+            "name_ar": "طوارئ بعيدة",
+            "type_ar": "مستشفى",
+            "lat": 30.3,
+            "lng": 31.0,
+            "emergency": True,
+        },
     )
     monkeypatch.setattr(
         "app.services.hospitals.load_egypt_hospitals",
@@ -440,13 +480,8 @@ def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> 
     for hospital in hospitals:
         for source in hospital["source_records"]:
             tags = source.get("tags", {})
-            names = " ".join(
-                str(tags.get(key) or "")
-                for key in ("name", "name:ar", "name:en")
-            )
-            explicit_hospital_name = bool(
-                _EXPLICIT_HOSPITAL_NAME_RE.search(names)
-            )
+            names = " ".join(str(tags.get(key) or "") for key in ("name", "name:ar", "name:en"))
+            explicit_hospital_name = bool(_EXPLICIT_HOSPITAL_NAME_RE.search(names))
             assert tags.get("healthcare") not in {
                 "doctor",
                 "dentist",
@@ -455,10 +490,7 @@ def test_osm_snapshot_records_have_traceable_sources_and_valid_coordinates() -> 
                 "physiotherapist",
             }
             assert tags.get("amenity") != "doctors"
-            if (
-                tags.get("amenity") == "clinic"
-                or tags.get("healthcare") in {"clinic", "centre"}
-            ):
+            if tags.get("amenity") == "clinic" or tags.get("healthcare") in {"clinic", "centre"}:
                 assert explicit_hospital_name
             assert (
                 tags.get("amenity") == "hospital"
@@ -480,10 +512,7 @@ def test_osm_snapshot_has_no_nearby_arabic_english_nbe_duplicates() -> None:
     assert len(hospitals) > 555
 
     def is_nbe_hospital(hospital: dict[str, Any]) -> bool:
-        names = " ".join(
-            str(hospital.get(field) or "")
-            for field in ("name_ar", "name_en")
-        ).lower()
+        names = " ".join(str(hospital.get(field) or "") for field in ("name_ar", "name_en")).lower()
         arabic_name = (
             names.replace("أ", "ا")
             .replace("إ", "ا")
@@ -503,12 +532,15 @@ def test_osm_snapshot_has_no_nearby_arabic_english_nbe_duplicates() -> None:
     assert nbe_hospitals
     for index, first in enumerate(nbe_hospitals):
         for second in nbe_hospitals[index + 1 :]:
-            assert haversine_km(
-                first["lat"],
-                first["lng"],
-                second["lat"],
-                second["lng"],
-            ) > 0.3
+            assert (
+                haversine_km(
+                    first["lat"],
+                    first["lng"],
+                    second["lat"],
+                    second["lng"],
+                )
+                > 0.3
+            )
 
 
 # ===========================================================================
@@ -516,7 +548,9 @@ def test_osm_snapshot_has_no_nearby_arabic_english_nbe_duplicates() -> None:
 # ===========================================================================
 
 
-def test_post_nearest_hospitals_endpoint_validation_and_rate_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_post_nearest_hospitals_endpoint_validation_and_rate_limit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("SKIP_QDRANT_AUTO_INGEST", "1")
     app = create_app()
     app.state.db_engine = None
@@ -952,4 +986,3 @@ async def test_end_to_end_langgraph_verifier_hospital_ownership_and_zero_phi(
     resp_true = await triage_service.process_triage(req_true)
     assert len(captured_prompts) == 2
     assert 3 <= len(resp_true.nearest_hospitals) <= 5
-

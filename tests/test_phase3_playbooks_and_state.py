@@ -14,7 +14,7 @@ from app.agent.clinical_state import (
 )
 from app.agent.graph import run_triage_agent_sync
 from app.agent.session_store import session_store
-from app.rag.ingest import ingest_corpus, ingest_playbooks, load_corpus, load_playbooks
+from app.rag.ingest import ingest_corpus, ingest_playbooks
 from app.rag.retriever import HybridRetriever, retrieve_guidelines
 from app.rag.vector_store import RAGSettings, create_qdrant_client
 from app.schemas.triage import TriageRequest, UrgencyLevel
@@ -119,14 +119,14 @@ def _isolate_state():
 def test_multi_turn_cumulative_state_extraction() -> None:
     """confirmed_symptoms, ruled_out_symptoms, timeline, triggers accumulate across 4+ turns."""
     sid = "cum-state-01"
-    r1 = _turn(sid, "عندي وجع في بطني وحرقان في فم المعدة بعد الأكل")
+    _turn(sid, "عندي وجع في بطني وحرقان في فم المعدة بعد الأكل")
     rec1 = session_store.get_session(sid)
     assert rec1 is not None
     assert "وجع في بطني" in " ".join(rec1.confirmed_symptoms) or "حرقان" in " ".join(
         rec1.confirmed_symptoms
     )
 
-    r2 = _turn(sid, "مفيش غثيان ومفيش قيء، والوجع يزداد مع الأكل الدسم")
+    _turn(sid, "مفيش غثيان ومفيش قيء، والوجع يزداد مع الأكل الدسم")
     rec2 = session_store.get_session(sid)
     assert rec2 is not None
     assert any("غثيان" in s or "قيء" in s for s in rec2.ruled_out_symptoms), rec2.ruled_out_symptoms
@@ -134,12 +134,12 @@ def test_multi_turn_cumulative_state_extraction() -> None:
     assert "triggers" in rec2.triggers_and_relievers
     assert "relieving_factors" in rec2.triggers_and_relievers
 
-    r3 = _turn(sid, "بدأت الأعراض من امبارح، والوجع شديد ومتواصل")
+    _turn(sid, "بدأت الأعراض من امبارح، والوجع شديد ومتواصل")
     rec3 = session_store.get_session(sid)
     assert rec3 is not None
     assert rec3.symptom_timeline.get("onset") or rec3.symptom_timeline.get("duration")
 
-    r4 = _turn(sid, "الراحة تخفف الوجع شوية، لكن الاستلقاء يزيده")
+    _turn(sid, "الراحة تخفف الوجع شوية، لكن الاستلقاء يزيده")
     rec4 = session_store.get_session(sid)
     assert rec4 is not None
     # triggers_and_relievers structure accumulates across turns.
@@ -184,12 +184,14 @@ def test_given_guidance_strict_deduplication() -> None:
 def test_turn_3_plus_open_conversation_continuity() -> None:
     """Turn 3+: clarifying_questions == [] and user follow-ups get rich playbook-grounded answers."""
     sid = "turn3-open-01"
-    r1 = _turn(sid, "عندي وجع في بطني وحرقان في فم المعدة")
-    r2 = _turn(sid, "الوجع يزداد بعد الأكل الدسم ومفيش غثيان")
+    _turn(sid, "عندي وجع في بطني وحرقان في فم المعدة")
+    _turn(sid, "الوجع يزداد بعد الأكل الدسم ومفيش غثيان")
     r3 = _turn(sid, "ما هي النصائح للتعامل مع الحرقان في المنزل؟")
 
     # Turn 3 must stop asking clarifying questions.
-    assert r3.clarifying_questions == [], f"Turn 3 should have [] questions, got {r3.clarifying_questions}"
+    assert r3.clarifying_questions == [], (
+        f"Turn 3 should have [] questions, got {r3.clarifying_questions}"
+    )
 
     # Turn 3 response should be rich with self-care tips and warning signs.
     assert len(r3.interim_self_care_tips_ar) >= 1, "Turn 3 should provide self-care tips"
@@ -198,13 +200,17 @@ def test_turn_3_plus_open_conversation_continuity() -> None:
 
     # Turn 4: user asks a follow-up question, conversation stays open.
     r4 = _turn(sid, "هل يمكنني شرب الحليب لتخفيف الحرقان؟")
-    assert r4.clarifying_questions == [], f"Turn 4 should have [] questions, got {r4.clarifying_questions}"
+    assert r4.clarifying_questions == [], (
+        f"Turn 4 should have [] questions, got {r4.clarifying_questions}"
+    )
     assert r4.follow_up_guidance_ar, "Turn 4 should provide follow-up guidance"
     assert r4.urgency_level < UrgencyLevel.EMERGENCY_ESCALATION
 
     # Turn 5: another follow-up, still open and non-repetitive.
     r5 = _turn(sid, "ومتى يجب أن أذهب للطبيب؟")
-    assert r5.clarifying_questions == [], f"Turn 5 should have [] questions, got {r5.clarifying_questions}"
+    assert r5.clarifying_questions == [], (
+        f"Turn 5 should have [] questions, got {r5.clarifying_questions}"
+    )
     assert r5.follow_up_guidance_ar, "Turn 5 should provide follow-up guidance"
 
     # Verify session state remains open (turn_count keeps incrementing).

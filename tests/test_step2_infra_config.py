@@ -240,10 +240,18 @@ def test_gemma_reasoner_config_defaults_clamping_and_clean_namespace() -> None:
     assert Settings(_env_file=None, GEMMA_REASONER_TIMEOUT="-inf").GEMMA_REASONER_TIMEOUT == 10.0
 
     assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS=32).GEMMA_REASONER_MAX_TOKENS == 128
-    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS=4096).GEMMA_REASONER_MAX_TOKENS == 1024
-    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="nan").GEMMA_REASONER_MAX_TOKENS == 512
-    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="inf").GEMMA_REASONER_MAX_TOKENS == 512
-    assert Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="-inf").GEMMA_REASONER_MAX_TOKENS == 512
+    assert (
+        Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS=4096).GEMMA_REASONER_MAX_TOKENS == 1024
+    )
+    assert (
+        Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="nan").GEMMA_REASONER_MAX_TOKENS == 512
+    )
+    assert (
+        Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="inf").GEMMA_REASONER_MAX_TOKENS == 512
+    )
+    assert (
+        Settings(_env_file=None, GEMMA_REASONER_MAX_TOKENS="-inf").GEMMA_REASONER_MAX_TOKENS == 512
+    )
 
     # Complete absence of legacy Stage 1 attributes on Settings and app.core.config
     legacy_token = "MED" + "GEMMA"

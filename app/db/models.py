@@ -331,9 +331,7 @@ class AccountWorkspace(Base):
         PlainJSON, nullable=False, default=list
     )
     active_session_id: Mapped[str | None] = mapped_column(String(64))
-    medical_profile: Mapped[dict[str, Any]] = mapped_column(
-        PlainJSON, nullable=False, default=dict
-    )
+    medical_profile: Mapped[dict[str, Any]] = mapped_column(PlainJSON, nullable=False, default=dict)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=_utcnow, onupdate=_utcnow
     )

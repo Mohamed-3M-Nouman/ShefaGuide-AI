@@ -304,7 +304,14 @@ class _CircuitBreaker:
         status_code = getattr(exc, "status_code", None)
         is_quota = status_code == 429 or any(
             token in msg
-            for token in ("429", "resource_exhausted", "resourceexhausted", "quota", "rate_limit", "rate limit")
+            for token in (
+                "429",
+                "resource_exhausted",
+                "resourceexhausted",
+                "quota",
+                "rate_limit",
+                "rate limit",
+            )
         )
         immediate_auth = status_code in (401, 403, 404) or any(
             token in msg for token in ("401", "403", "404")
@@ -569,9 +576,7 @@ def _build_default_gemini_llm() -> Any | None:
             _log_gemini_runtime_mode(True, "key #1 (single key)")
             return llm
         except Exception as exc:
-            logger.warning(
-                "Failed to initialize ChatGoogleGenerativeAI with key #1: %s", exc
-            )
+            logger.warning("Failed to initialize ChatGoogleGenerativeAI with key #1: %s", exc)
             _mark_gemini_key_exhausted(0)
             _log_gemini_runtime_mode(False, "single Gemini key failed")
             return None
@@ -953,11 +958,21 @@ def _infer_slang_aware_route(
                 pool.append(q)
         questions = [q for q in pool if q.strip() not in asked_set][:2]
         if not questions and is_still_ambiguous:
-            questions = [det_questions[0] if det_questions else _CATEGORY_QUESTIONS_EG[SymptomCategory.UNKNOWN][0]]
+            questions = [
+                det_questions[0]
+                if det_questions
+                else _CATEGORY_QUESTIONS_EG[SymptomCategory.UNKNOWN][0]
+            ]
 
     # Populate rich clinical guidance fields for deterministic fallback.
-    self_care_tips = list(_CATEGORY_SELF_CARE_TIPS.get(det_category, _CATEGORY_SELF_CARE_TIPS[SymptomCategory.UNKNOWN]))
-    warning_signs = list(_CATEGORY_WARNING_SIGNS.get(det_category, _CATEGORY_WARNING_SIGNS[SymptomCategory.UNKNOWN]))
+    self_care_tips = list(
+        _CATEGORY_SELF_CARE_TIPS.get(
+            det_category, _CATEGORY_SELF_CARE_TIPS[SymptomCategory.UNKNOWN]
+        )
+    )
+    warning_signs = list(
+        _CATEGORY_WARNING_SIGNS.get(det_category, _CATEGORY_WARNING_SIGNS[SymptomCategory.UNKNOWN])
+    )
 
     if is_still_ambiguous:
         follow_up_guidance = (
@@ -1004,9 +1019,7 @@ def symptom_severity_tool(
         _,
         _,
         _,
-    ) = _infer_slang_aware_route(
-        scrubbed_input, matched_slang_terms=matched_slang_terms
-    )
+    ) = _infer_slang_aware_route(scrubbed_input, matched_slang_terms=matched_slang_terms)
 
     slang_context = json.dumps(matched_slang_terms or [], ensure_ascii=False)
     prompt = (
@@ -1149,9 +1162,7 @@ def specialty_mapping_tool(
             "ألف سلامة عليك، عشان أقدر أوجهك للطبيب في التخصص المناسب لحالتك بدقة، محتاج أطمن منك على نقطة بسيطة الأول: "
             f"{det_questions[0]}"
         )
-        follow_up_guidance = (
-            "أرجو الإجابة على السؤال التوضيحي أعلاه حتى أكمل تقييم حالتك وأوجهك للتخصص الطبي الدقيق."
-        )
+        follow_up_guidance = "أرجو الإجابة على السؤال التوضيحي أعلاه حتى أكمل تقييم حالتك وأوجهك للتخصص الطبي الدقيق."
     else:
         fallback_rationale = (
             f"سلامتك، حسب الأعراض اللي وصفتها الأفضل تحجز كشف مع تخصص {det_specialty} "
@@ -1366,7 +1377,9 @@ def assess_with_agent_tools(
         clarification_count=clarification_count,
         previously_asked_questions=previously_asked,
     )
-    available_citations = retrieved_citations or det_citations or [get_default_citation("NHS-SYS-005")]
+    available_citations = (
+        retrieved_citations or det_citations or [get_default_citation("NHS-SYS-005")]
+    )
     rule_urgency = state.get("rule_urgency")
     rule_floor = int(rule_urgency) if rule_urgency is not None else 1
 
@@ -1412,7 +1425,8 @@ def assess_with_agent_tools(
                 or int(verified_output.verified_urgency) >= int(UrgencyLevel.EMERGENCY_ESCALATION)
                 or (
                     not bool(getattr(gemma_analysis, "out_of_scope", False))
-                    and int(gemma_analysis.assessed_urgency) >= int(UrgencyLevel.EMERGENCY_ESCALATION)
+                    and int(gemma_analysis.assessed_urgency)
+                    >= int(UrgencyLevel.EMERGENCY_ESCALATION)
                 )
             )
             if verified_output.out_of_scope and not has_emergency_signal:
@@ -1509,10 +1523,7 @@ def assess_with_agent_tools(
                 if isinstance(q, str) and normalize_arabic(q).rstrip("?؟.،! \t\r\n").strip()
             }
             oos_key = (
-                normalize_arabic(OUT_OF_SCOPE_QUESTION_AR)
-                .rstrip("?؟.،! \t\r\n")
-                .strip()
-                .lower()
+                normalize_arabic(OUT_OF_SCOPE_QUESTION_AR).rstrip("?؟.،! \t\r\n").strip().lower()
             )
             oos_questions = [OUT_OF_SCOPE_QUESTION_AR] if oos_key not in asked_keys else []
             state["_interim_self_care_tips_ar"] = [
@@ -1652,9 +1663,7 @@ def assess_with_agent_tools(
                 red_flags_detected=state.get("red_flags_detected"),
                 user_input=scrubbed_input or current_turn,
             )
-        safe_rationale = sanitize_rationale_ar(
-            combined.rationale_ar, combined_specialty
-        )
+        safe_rationale = sanitize_rationale_ar(combined.rationale_ar, combined_specialty)
         state["_interim_self_care_tips_ar"] = list(combined.interim_self_care_tips_ar or [])[:4]
         state["_warning_signs_ar"] = list(combined.warning_signs_ar or [])[:4]
         state["_follow_up_guidance_ar"] = combined.follow_up_guidance_ar
