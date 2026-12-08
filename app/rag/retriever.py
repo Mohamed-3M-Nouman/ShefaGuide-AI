@@ -62,6 +62,10 @@ class RetrievedDocument(BaseModel):
     recommended_specialty_en: str = ""
     score: float = Field(..., description="Reciprocal Rank Fusion score of the best passage.")
     snippet: str = Field(..., description="Text of the best-matching passage.")
+    # Clinical playbook metadata (populated by retrieve_playbooks; empty for core guideline chunks).
+    dimension: str = ""
+    specialty: str = ""
+    condition: str = ""
 
 
 class RetrievalResult(BaseModel):
@@ -299,6 +303,9 @@ class HybridRetriever:
                 recommended_specialty_en=str(payload.get("recommended_specialty_en", "")),
                 score=float(point.score),
                 snippet=str(payload.get("text", "")),
+                dimension=str(payload.get("dimension", "")),
+                specialty=str(payload.get("specialty", "")),
+                condition=str(payload.get("condition", "")),
             )
             if len(documents) >= top_k:
                 break

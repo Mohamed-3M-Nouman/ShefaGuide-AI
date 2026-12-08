@@ -848,7 +848,7 @@ _CATEGORY_WARNING_SIGNS: dict[SymptomCategory, list[str]] = {
     SymptomCategory.GASTROINTESTINAL: [
         "قيء دم أو براز أسود أو مصحوب بالدم.",
         "ألم بطني شديد ومفاجئ لا يتحسن أو يزداد سوءاً.",
-        "عدم القدرة على إخراج gases أو براز مع انتفاخ بطني شديد.",
+        "عدم القدرة على إخراج الغازات أو البراز مع انتفاخ بطني شديد.",
         "اصفرار في العينين أو الجلد مع ألم في الجانب الأيمن من البطن.",
     ],
     SymptomCategory.NEUROLOGICAL_ENT_OPHTH: [

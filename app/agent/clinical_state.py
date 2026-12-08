@@ -55,6 +55,37 @@ def _normalize_question_key(question: str) -> str:
     return normalize_arabic(question or "").strip("?؟.،! \t\r\n").strip().lower()
 
 
+def _normalize_symptom(symptom: str) -> str:
+    """Normalize a symptom string for deduplication: strip punctuation/whitespace, normalize Arabic."""
+    return normalize_arabic(symptom or "").strip("،.،!؟? \t\r\n").strip().lower()
+
+
+def deduplicate_symptoms(symptoms: list[str]) -> list[str]:
+    """Order-preserving deduplication of symptoms.
+
+    Removes exact duplicates (after normalization) and substrings: if one symptom
+    is contained within another (e.g. "وجع" vs "وجع في بطني"), the shorter form is
+    dropped in favor of the more specific one, keeping the first occurrence order.
+    """
+    seen: set[str] = set()
+    merged: list[str] = []
+    for s in symptoms:
+        if not s or not s.strip():
+            continue
+        key = _normalize_symptom(s)
+        if not key:
+            continue
+        # Skip if this symptom is a substring of an already-kept symptom.
+        if any(key in existing_key for existing_key in seen):
+            continue
+        # Remove any previously-kept symptom that is a substring of this one.
+        merged = [m for m in merged if _normalize_symptom(m) not in key]
+        seen = {_normalize_symptom(m) for m in merged}
+        seen.add(key)
+        merged.append(s.strip())
+    return merged
+
+
 def _is_negated(text: str) -> bool:
     """Return True if `text` is preceded by an Arabic negation marker."""
     norm = normalize_arabic(text or "")
@@ -154,7 +185,7 @@ def extract_clinical_state(scrubbed_input: str) -> dict[str, Any]:
     safe = scrub_pii(scrubbed_input or "")
     confirmed, ruled_out = _extract_findings(safe)
     return {
-        "confirmed_symptoms": confirmed,
+        "confirmed_symptoms": deduplicate_symptoms(confirmed),
         "ruled_out_symptoms": ruled_out,
         "symptom_timeline": _extract_timeline(safe),
         "triggers_and_relievers": _extract_triggers_and_relievers(safe),
