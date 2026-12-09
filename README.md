@@ -350,7 +350,7 @@ Spin up the entire stack (FastAPI Backend + Qdrant Vector Engine + PostgreSQL 16
 
 ```bash
 # 1. Clone the repository
-git clone https://github.com/serag005/ShefaGuide-AI.git
+git clone https://github.com/Mohamed-3M-Nouman/ShefaGuide-AI.git
 cd ShefaGuide-AI
 
 # 2. Copy the environment template
