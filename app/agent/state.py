@@ -60,3 +60,11 @@ class TriageState(TypedDict, total=False):
         "max_clarification_fallback",
     ]
     response: TriageResponse
+
+    # --- Cumulative multi-turn clinical state (Zero-PHI) ---
+    confirmed_symptoms: list[str]
+    ruled_out_symptoms: list[str]
+    symptom_timeline: dict[str, Any]
+    triggers_and_relievers: dict[str, Any]
+    asked_questions: list[str]
+    given_guidance: list[str]

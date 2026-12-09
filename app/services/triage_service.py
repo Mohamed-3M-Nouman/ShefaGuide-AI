@@ -445,7 +445,7 @@ async def process_triage(
     # Pass ONLY Zero-PHI public candidate hospital summaries into Gemini Stage 2 context
     transient_candidates = (
         format_hospital_candidates_for_verifier(
-        find_available_hospitals(coords[0], coords[1], limit=3)
+            find_available_hospitals(coords[0], coords[1], limit=3)
         )
         if coords is not None
         else []
@@ -458,8 +458,7 @@ async def process_triage(
 
     # Deterministic Safety & Fallback Guarantees for `nearest_hospitals`:
     is_genuine_oos = (
-        response.recommended_specialty == OUT_OF_SCOPE_SPECIALTY_AR
-        and not explicit_hospital_intent
+        response.recommended_specialty == OUT_OF_SCOPE_SPECIALTY_AR and not explicit_hospital_intent
     )
     if is_genuine_oos:
         if response.nearest_hospitals:
@@ -471,8 +470,7 @@ async def process_triage(
 
     lat, lng = coords
     is_emergency = (
-        response.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION
-        or response.escalation_triggered
+        response.urgency_level == UrgencyLevel.EMERGENCY_ESCALATION or response.escalation_triggered
     )
     if is_emergency:
         emergency_hospitals = find_available_hospitals(

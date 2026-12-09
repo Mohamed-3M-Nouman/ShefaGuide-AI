@@ -15,6 +15,12 @@ from typing import Any, NamedTuple
 
 from langgraph.graph import END, START, StateGraph
 
+from app.agent.clinical_state import (
+    deduplicate_symptoms,
+    extract_clinical_state,
+    merge_asked_questions,
+    merge_given_guidance,
+)
 from app.agent.session_store import (
     MAX_CLARIFICATION_TURNS,
     TURN_SEPARATOR,
@@ -87,13 +93,9 @@ FOLLOWUP_GREETING_RATIONALE_AR: str = (
     "لو في أي أعراض جديدة أو تفاصيل إضافية تحب تضيفها اتفضل اكتبها."
 )
 
-FAREWELL_THANKS_RATIONALE_AR: str = (
-    "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها في أي وقت أنا موجود معاك دايماً."
-)
+FAREWELL_THANKS_RATIONALE_AR: str = "العفو، ألف سلامة عليك! لو في أي أعراض تانية حابب تطمن عليها أو تسأل عنها في أي وقت أنا موجود معاك دايماً."
 
-FAREWELL_CLOSING_RATIONALE_AR: str = (
-    "مع السلامة وألف سلامة عليك! لو ظهرت أي أعراض جديدة أو احتجت استفسار في أي وقت أنا موجود لمساعدتك."
-)
+FAREWELL_CLOSING_RATIONALE_AR: str = "مع السلامة وألف سلامة عليك! لو ظهرت أي أعراض جديدة أو احتجت استفسار في أي وقت أنا موجود لمساعدتك."
 
 _FAREWELL_OR_THANKS_PHRASE = (
     r"(?:شكرا(?:\s+(?:جزيلا|لك|ليك|يا\s*دكتور|جدا|اوي))?|"
@@ -314,6 +316,24 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
     if profile_ctx:
         conversation_context = f"بيانات المريض: {profile_ctx}\n{conversation_context}".strip()
 
+    # --- Cumulative multi-turn clinical state extraction (Zero-PHI) ---
+    extracted_state = extract_clinical_state(current_turn_scrubbed)
+    prior_confirmed = list(prior_session.confirmed_symptoms) if prior_session is not None else []
+    prior_ruled_out = list(prior_session.ruled_out_symptoms) if prior_session is not None else []
+    prior_timeline = dict(prior_session.symptom_timeline) if prior_session is not None else {}
+    prior_triggers = dict(prior_session.triggers_and_relievers) if prior_session is not None else {}
+    confirmed_symptoms = merge_asked_questions(
+        prior_confirmed, extracted_state["confirmed_symptoms"]
+    )
+    confirmed_symptoms = deduplicate_symptoms(confirmed_symptoms)
+    ruled_out_symptoms = merge_asked_questions(
+        prior_ruled_out, extracted_state["ruled_out_symptoms"]
+    )
+    symptom_timeline = dict(prior_timeline)
+    symptom_timeline.update(extracted_state["symptom_timeline"])
+    triggers_and_relievers = dict(prior_triggers)
+    triggers_and_relievers.update(extracted_state["triggers_and_relievers"])
+
     # Fix 4: Guard against chitchat hijacking in active clinical sessions while still
     # routing pure greetings and farewells cleanly to greeting_fast_path.
     has_active_clinical_session = bool(
@@ -393,6 +413,10 @@ def scrub_and_validate_node(state: TriageState) -> TriageState:
         "clarification_count": clarification_count,
         "max_clarification_reached": max_reached,
         "pii_redacted_types": pii_types,
+        "confirmed_symptoms": confirmed_symptoms,
+        "ruled_out_symptoms": ruled_out_symptoms,
+        "symptom_timeline": symptom_timeline,
+        "triggers_and_relievers": triggers_and_relievers,
     }
 
     # Precedence Rule: Life-threatening emergencies (on ANY turn) override rejections and clarification
@@ -664,13 +688,21 @@ def safe_rejection_node(state: TriageState) -> TriageState:
 
 
 def greeting_fast_path_node(state: TriageState) -> TriageState:
-    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/farewells without burning clinical turns."""
+    """Zero-LLM Fast-Path Node: Warm Egyptian Arabic reply for casual greetings/farewells without burning clinical turns.
+
+    If there is active clinical context (turn_count > 0 or conversation_context), inject the
+    active clinical summary and interim care reminder instead of a generic cold-start template,
+    and keep relevant citations.
+    """
     session_id = state.get("session_id", "fallback-session")
     current_turn = state.get("current_turn_scrubbed") or state.get("scrubbed_input", "")
     turn_count = int(state.get("turn_count", 0) or 0)
+    conversation_context = str(state.get("conversation_context", "") or "")
     specialty, questions, rationale_ar = build_greeting_response_fields(current_turn)
     norm_turn = normalize_arabic(current_turn)
     is_farewell_or_thanks = bool(_FAREWELL_OR_THANKS_SEARCH_RE.search(norm_turn))
+
+    has_active_clinical_context = bool(turn_count > 0 and conversation_context.strip())
 
     if is_farewell_or_thanks:
         questions = []
@@ -678,6 +710,15 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
             rationale_ar = FAREWELL_THANKS_RATIONALE_AR
         else:
             rationale_ar = FAREWELL_CLOSING_RATIONALE_AR
+    elif has_active_clinical_context:
+        # Inject active clinical context so follow-up greetings don't lose context.
+        rationale_ar = (
+            "أهلاً بيك مرة تانية! إحنا مكملين متابعة حالتك. "
+            f"{conversation_context.strip()[:600]} "
+            "لو في أي أعراض جديدة أو تفاصيل إضافية تحب تضيفها اتفضل اكتبها، "
+            "وأذكر لو ظهرت أي علامات خطر تستدعي التوجه للطوارئ فوراً."
+        )
+        questions = []
     elif turn_count > 0:
         rationale_ar = FOLLOWUP_GREETING_RATIONALE_AR
         questions = []
@@ -696,6 +737,15 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
         citations=citations,
         disclaimer_ar=DEFAULT_DISCLAIMER_AR,
         escalation_triggered=False,
+        interim_self_care_tips_ar=[
+            "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+            "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+        ],
+        warning_signs_ar=[
+            "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+            "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+        ],
+        follow_up_guidance_ar="يرجى وصف أي أعراض جسدية تشعر بها حالياً ومتى بدأت، حتى أستطيع توجيهك للتخصص المناسب.",
     )
 
     return {
@@ -711,7 +761,13 @@ def greeting_fast_path_node(state: TriageState) -> TriageState:
 
 
 def retrieve_guidelines_node(state: TriageState) -> TriageState:
-    """Node 4: Retrieve authoritative WHO/NHS/Mayo clinical citations via adapter or local corpus."""
+    """Node 4: Retrieve authoritative WHO/NHS/Mayo clinical citations via adapter or local corpus.
+
+    Core guideline retrieval uses `retriever.retrieve(..., include_playbooks=False)` untouched
+    so Recall@5 >= 90% stays intact. Separately, `retriever.retrieve_playbooks(...)` is called
+    for the active `symptom_category` / user query, and top relevant `PLAYBOOK-...` chunks are
+    appended to `citations` (after core citations) to enrich interim self-care tips and warning signs.
+    """
     linked_doc_ids = list(state.get("linked_doc_ids", []))
     primary_category = state.get("primary_category", SymptomCategory.UNKNOWN)
     scrubbed_input = state.get("scrubbed_input", "")
@@ -748,15 +804,94 @@ def retrieve_guidelines_node(state: TriageState) -> TriageState:
                 citations.append(get_default_citation(str(chunk["doc_id"])))
                 break
 
+    # --- Fix 3: Append clinical playbook chunks separately (after core citations) ---
+    playbook_citations: list[SourceCitation] = []
+    try:
+        retriever_mod = importlib.import_module("app.rag.retriever")
+        if hasattr(retriever_mod, "get_shared_retriever"):
+            retriever = retriever_mod.get_shared_retriever()
+            playbook_result = retriever.retrieve_playbooks(
+                scrubbed_input,
+                top_k=5,
+                specialty=str(primary_category.value).upper()
+                if primary_category != SymptomCategory.UNKNOWN
+                else None,
+            )
+            for doc in playbook_result.documents:
+                source_lit = (
+                    doc.source
+                    if doc.source in ("WHO", "NHS", "Mayo Clinic")
+                    else "ShefaGuide Playbook"
+                )
+                playbook_citations.append(
+                    SourceCitation(
+                        doc_id=doc.doc_id,
+                        source=source_lit,
+                        title=doc.title,
+                        url=doc.url,
+                        snippet=doc.snippet,
+                    )
+                )
+    except Exception as exc:
+        logger.warning(
+            "Playbook retrieval fallback triggered (%s): %s",
+            type(exc).__name__,
+            scrub_pii(str(exc)),
+        )
+
+    # Append playbook citations after core citations (dedup by doc_id).
+    seen_doc_ids = {c.doc_id for c in citations}
+    for pc in playbook_citations:
+        if pc.doc_id not in seen_doc_ids:
+            citations.append(pc)
+            seen_doc_ids.add(pc.doc_id)
+
+    # Stash playbook metadata on state for use by clinical_assessment_node (self-care tips / warning signs).
+    playbook_precautions: list[str] = []
+    playbook_red_flags: list[str] = []
+    for pc in playbook_citations:
+        text = pc.snippet or ""
+        low = text.lower()
+        if any(
+            k in low for k in ("احتياطات", "نصائح", "أفعل", "تجنب", "المنزلية", "المراقبة المنزلية")
+        ):
+            playbook_precautions.append(text)
+        if any(k in low for k in ("علامات خطر", "الطوارئ", "التصعيد", "احمر", "أحمر")):
+            playbook_red_flags.append(text)
+
     return {
         "retrieved_citations": citations,
+        "_playbook_precautions": playbook_precautions,
+        "_playbook_red_flags": playbook_red_flags,
     }
 
 
-# Pluggable clinical assessment hook and optional injected LLM for structured tools
+# Pluggable clinical assessment hook and optional injected LLM for structured tools.
+# Supports both the backward-compatible 6-tuple and the enriched 9-tuple:
+#   6-tuple: (category, specialty, urgency, citations, clarifying_questions, rationale)
+#   9-tuple: (category, specialty, urgency, citations, clarifying_questions, rationale,
+#             interim_self_care_tips_ar, warning_signs_ar, follow_up_guidance_ar)
 ClinicalAssessorHook = Callable[
     [TriageState],
-    tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str | None],
+    tuple[
+        SymptomCategory,
+        str,
+        UrgencyLevel,
+        list[SourceCitation],
+        list[str],
+        str,
+    ]
+    | tuple[
+        SymptomCategory,
+        str,
+        UrgencyLevel,
+        list[SourceCitation],
+        list[str],
+        str,
+        list[str],
+        list[str],
+        str | None,
+    ],
 ]
 
 _injected_agent_llm: Any | None = None
@@ -770,7 +905,17 @@ def set_agent_llm(llm: Any | None) -> None:
 
 def _default_clinical_assessor(
     state: TriageState,
-) -> tuple[SymptomCategory, str, UrgencyLevel, list[SourceCitation], list[str], str | None]:
+) -> tuple[
+    SymptomCategory,
+    str,
+    UrgencyLevel,
+    list[SourceCitation],
+    list[str],
+    str,
+    list[str],
+    list[str],
+    str | None,
+]:
     """Default clinical assessor invoking `symptom_severity_tool` and `specialty_mapping_tool`."""
     from app.agent.tools import assess_with_agent_tools
 
@@ -883,9 +1028,8 @@ def _invoke_dual_llm_pipeline(state: TriageState) -> _DualLLMInvocationResult:
     except ImportError:
         return _DualLLMInvocationResult(None, None, None)
 
-    gr_fn = (
-        getattr(gr_mod, "run_gemma_triage_analysis", None)
-        or getattr(gr_mod, "run_gemma_analysis", None)
+    gr_fn = getattr(gr_mod, "run_gemma_triage_analysis", None) or getattr(
+        gr_mod, "run_gemma_analysis", None
     )
     vf_fn = (
         getattr(vf_mod, "run_gemini_verification", None)
@@ -1077,9 +1221,7 @@ def _invoke_dual_llm_pipeline(state: TriageState) -> _DualLLMInvocationResult:
         if urg == UrgencyLevel.EMERGENCY_4:
             qs = []
         else:
-            seen_norm_qs = {
-                normalize_arabic(q).strip() for q in previously_asked if str(q).strip()
-            }
+            seen_norm_qs = {normalize_arabic(q).strip() for q in previously_asked if str(q).strip()}
             raw_qs = vf_dict.get("clarifying_questions") or []
             qs = []
             if isinstance(raw_qs, (list, tuple)):
@@ -1132,13 +1274,57 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
     verified_output: dict[str, Any] | None = None
 
     if _clinical_assessor_hook is not _default_clinical_assessor:
-        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-            _clinical_assessor_hook(state)
-        )
+        hook_result = _clinical_assessor_hook(state)
+        if len(hook_result) == 9:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+                interim_self_care_tips_ar,
+                warning_signs_ar,
+                follow_up_guidance_ar,
+            ) = hook_result
+        else:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = hook_result
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
     elif _injected_agent_llm is not None:
-        category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-            _default_clinical_assessor(state)
-        )
+        hook_result = _default_clinical_assessor(state)
+        if len(hook_result) == 9:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+                interim_self_care_tips_ar,
+                warning_signs_ar,
+                follow_up_guidance_ar,
+            ) = hook_result
+        else:
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = hook_result
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
     else:
         dual_tuple, gr_out, gr_dict = _invoke_dual_llm_pipeline(state)
         if dual_tuple is not None:
@@ -1152,19 +1338,36 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
                 gemma_assessment,
                 verified_output,
             ) = dual_tuple
+            interim_self_care_tips_ar = list(
+                (verified_output or {}).get("interim_self_care_tips_ar", []) or []
+            )
+            warning_signs_ar = list((verified_output or {}).get("warning_signs_ar", []) or [])
+            follow_up_guidance_ar = (
+                (verified_output or {}).get("follow_up_guidance_ar")
+                if isinstance(verified_output, dict)
+                else None
+            )
         else:
             if gr_dict is not None:
                 gemma_assessment = gr_dict
             from app.agent.tools import assess_with_agent_tools
 
-            category, specialty, llm_urgency, route_citations, questions, custom_rationale = (
-                assess_with_agent_tools(
-                    state,
-                    llm=None,
-                    skip_gemma=True,
-                    precomputed_gemma_analysis=gr_out,
-                )
+            (
+                category,
+                specialty,
+                llm_urgency,
+                route_citations,
+                questions,
+                custom_rationale,
+            ) = assess_with_agent_tools(
+                state,
+                llm=None,
+                skip_gemma=True,
+                precomputed_gemma_analysis=gr_out,
             )
+            interim_self_care_tips_ar = list(state.get("_interim_self_care_tips_ar") or [])
+            warning_signs_ar = list(state.get("_warning_signs_ar") or [])
+            follow_up_guidance_ar = state.get("_follow_up_guidance_ar")
 
     # Enforce Supremacy Rule: deterministic rule urgency can never be downgraded by LLM urgency
     final_urgency = apply_supremacy_rule(rule_urgency, llm_urgency)
@@ -1233,6 +1436,179 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         rationale_ar = MAX_CLARIFICATION_RATIONALE_AR
         route_taken = "max_clarification_fallback"
 
+    # --- Turn-based progressive dialogue strategy (Phase 1) ---
+    turn_count = int(state.get("turn_count", 0) or 0)
+    confirmed_symptoms = list(state.get("confirmed_symptoms", []) or [])
+    ruled_out_symptoms = list(state.get("ruled_out_symptoms", []) or [])
+    symptom_timeline = dict(state.get("symptom_timeline", {}) or {})
+    triggers_and_relievers = dict(state.get("triggers_and_relievers", {}) or {})
+    prior_given_guidance = list(state.get("given_guidance", []) or [])
+
+    # Build a synthesis sentence showing active listening (Turn 2+).
+    synthesis_parts: list[str] = []
+    if confirmed_symptoms:
+        synthesis_parts.append("أكدت إنك بتعانى من: " + "، ".join(confirmed_symptoms) + ".")
+    if ruled_out_symptoms:
+        synthesis_parts.append("ونفيت وجود: " + "، ".join(ruled_out_symptoms) + ".")
+    if symptom_timeline.get("onset") or symptom_timeline.get("duration"):
+        timeline_bits = []
+        if symptom_timeline.get("onset"):
+            timeline_bits.append(f"البداية: {symptom_timeline['onset']}")
+        if symptom_timeline.get("duration"):
+            timeline_bits.append(f"المدة: {symptom_timeline['duration']}")
+        if timeline_bits:
+            synthesis_parts.append("حول التوقيت: " + "، ".join(timeline_bits) + ".")
+    synthesis_ar = " ".join(synthesis_parts) if synthesis_parts else ""
+
+    # Progressive question limits: Turn 1 → 2 targeted, Turn 2 → 1 deeper, Turn 3+ → [].
+    if turn_count >= 2 and not max_reached:
+        # Turn 2: keep at most 1 deeper clarifying question (never repeat Turn 1).
+        questions = questions[:1] if questions else []
+    elif turn_count >= 3:
+        # Turn 3+: stop interrogating; open-ended follow-up only.
+        questions = []
+
+    # Merge synthesis into rationale for Turn 2+ (active listening / clinical continuity).
+    if synthesis_ar and turn_count >= 2 and not escalation_triggered and not is_out_of_scope:
+        rationale_ar = (f"{synthesis_ar} {rationale_ar.strip()}").strip()
+
+    # --- Fix 4: Intent-aware deterministic fallback for multi-turn dialogue ---
+    # When the LLM verifier falls back to deterministic mode, adapt rationale_ar /
+    # follow_up_guidance_ar to the turn and user's intent instead of repeating a static sentence.
+    current_turn_text = str(state.get("current_turn_scrubbed") or state.get("scrubbed_input", ""))
+    norm_current = normalize_arabic(current_turn_text)
+
+    playbook_precautions = list(state.get("_playbook_precautions") or [])
+    playbook_red_flags = list(state.get("_playbook_red_flags") or [])
+
+    is_home_care_intent = bool(
+        re.search(
+            r"(أعمل|إيه|في البيت|المنزل|أشرب|آكل|أكل|شرب|طعام|شراب|نصائح|نصيحة|كيف|أdeal|أتعامل)",
+            norm_current,
+        )
+    )
+    is_emergency_intent = bool(
+        re.search(
+            r"(علامات|طوارئ|خطر|إسعاف|123|تصعيد|خطيرة|سوء|تدهور|تزيد|تسوء)",
+            norm_current,
+        )
+    )
+    is_doctor_visit_intent = bool(
+        re.search(
+            r"(أقول|الدكتور|الطبيب|تحاليل|كشف|فحص|تقرير|ملخص|أحجز|حجز|أكتب|ماذا|ماذا أقول)",
+            norm_current,
+        )
+    )
+
+    if not escalation_triggered and not is_out_of_scope:
+        # max_reached only suppresses new clarifying questions (already set to [] above);
+        # it must NOT block the Turn 3+ intent-aware response logic.
+        if turn_count == 1 and not questions:
+            # Turn 1: ensure warm empathy + targeted differential questions are present.
+            if not rationale_ar or "بناءً على الأعراض المذكورة" in rationale_ar:
+                rationale_ar = (
+                    "أهلاً بك في شفاء جايد! فهمت إن عندك أعراض وتحتاج توجيه. "
+                    "لو تكرمت أجبني على سؤالين بسيطين عشان أقدر أوجهك للتخصص المناسب."
+                )
+        elif turn_count == 2 and not questions:
+            # Turn 2: synthesize confirmed/ruled out + immediate Do's & Don'ts.
+            do_donts = []
+            if interim_self_care_tips_ar:
+                do_donts.extend(list(interim_self_care_tips_ar)[:2])
+            if playbook_precautions:
+                do_donts.extend(playbook_precautions[:1])
+            do_donts_str = ("\nنصائح مؤقتة: " + "، ".join(do_donts)) if do_donts else ""
+            rationale_ar = (
+                f"{synthesis_ar}{do_donts_str} "
+                "إذا ظهرت أي أعراض جديدة أو زادت حدة الأعراض الحالية، راجع الطبيب فوراً."
+            ).strip()
+        elif turn_count >= 3 and not questions:
+            # Turn 3+: detect follow-up intent and answer directly using accumulated state.
+            # When max_reached is True with a generic/non-intent follow-up, keep the
+            # exact MAX_CLARIFICATION_RATIONALE_AR string (existing unit tests).
+            if max_reached and not (
+                is_home_care_intent or is_emergency_intent or is_doctor_visit_intent
+            ):
+                rationale_ar = MAX_CLARIFICATION_RATIONALE_AR
+            elif is_home_care_intent:
+                care_parts = []
+                if interim_self_care_tips_ar:
+                    care_parts.extend(list(interim_self_care_tips_ar)[:3])
+                if playbook_precautions:
+                    care_parts.extend(playbook_precautions[:2])
+                if not care_parts:
+                    care_parts = [
+                        "احصل على راحة وراقب أعراضك، واشرب كميات كافية من الماء، وتجنب المجهود الشاق حتى تزور الطبيب."
+                    ]
+                rationale_ar = "بخصوص الرعاية المنزلية والأكل والشرب: " + " ".join(care_parts)
+                follow_up_guidance_ar = (
+                    "إذا زادت الأعراض أو ظهرت علامات خطر، توجه للطوارئ فوراً أو اتصل بالإسعاف (123)."
+                )
+            elif is_emergency_intent:
+                warn_parts = []
+                if warning_signs_ar:
+                    warn_parts.extend(list(warning_signs_ar)[:3])
+                if playbook_red_flags:
+                    warn_parts.extend(playbook_red_flags[:2])
+                if not warn_parts:
+                    warn_parts = [
+                        "أي أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس أو إغماء تستدعي التوجه للطوارئ فوراً."
+                    ]
+                rationale_ar = "علامات الخطر التي تستدعي الطوارئ: " + " ".join(warn_parts)
+                follow_up_guidance_ar = (
+                    "في حال ظهور أي من هذه العلامات، اتصل بالإسعاف (123) أو توجه لأقرب طوارئ فوراً."
+                )
+            elif is_doctor_visit_intent:
+                summary_parts = []
+                if confirmed_symptoms:
+                    summary_parts.append("الأعراض المؤكدة: " + "، ".join(confirmed_symptoms))
+                negated = list(state.get("negated_red_flags", []) or [])
+                if negated:
+                    summary_parts.append("تم نفي: " + "، ".join(negated))
+                if symptom_timeline.get("onset") or symptom_timeline.get("duration"):
+                    tl = []
+                    if symptom_timeline.get("onset"):
+                        tl.append(f"البداية: {symptom_timeline['onset']}")
+                    if symptom_timeline.get("duration"):
+                        tl.append(f"المدة: {symptom_timeline['duration']}")
+                    if tl:
+                        summary_parts.append("التوقيت: " + "، ".join(tl))
+                triggers = (triggers_and_relievers or {}).get("triggers", [])
+                if triggers:
+                    summary_parts.append("المحفزات: " + "، ".join(triggers))
+                summary_parts.append("التخصص الموصى به: " + specialty)
+                rationale_ar = "ملخص لزيارة الطبيب: " + " | ".join(summary_parts)
+                follow_up_guidance_ar = (
+                    "أخرج هذا الملخص معك عند زيارة الطبيب، وإذا ظهرت أي أعراض جديدة أخبرني بها."
+                )
+            else:
+                # Default Turn 3+: synthesize accumulated state + actionable next steps.
+                if synthesis_ar:
+                    rationale_ar = (
+                        f"{synthesis_ar} بناءً على ما ذكرته، التخصص الموصى به هو {specialty}. "
+                        "إذا ظهرت أي أعراض جديدة أو زادت حدة الأعراض الحالية، يرجى مراجعة الطبيب فوراً."
+                    )
+                else:
+                    rationale_ar = (
+                        f"بناءً على أعراضك، التخصص الموصى به هو {specialty}. "
+                        "يرجى حجز كشف لدى هذا التخصص وإخبار الطبيب بكل الأعراض التي شعرت بها ومتى بدأت. "
+                        "إذا ظهرت أي علامات خطر، توجه للطوارئ فوراً أو اتصل بالإسعاف (123)."
+                    )
+                follow_up_guidance_ar = follow_up_guidance_ar or (
+                    "يرجى وصف أي أعراض جديدة تظهر عليك ومتى بدأت، حتى أستطيع توجيهك بشكل أدق."
+                )
+
+    # Track given_guidance with strict deduplication (build new value each turn).
+    new_guidance: list[str] = []
+    for item in (
+        list(interim_self_care_tips_ar or [])
+        + list(warning_signs_ar or [])
+        + ([follow_up_guidance_ar] if follow_up_guidance_ar else [])
+    ):
+        if item and item.strip():
+            new_guidance.append(item.strip())
+    given_guidance = merge_given_guidance(prior_given_guidance, new_guidance)
+
     response = TriageResponse(
         session_id=_safe_response_session_id(session_id),
         urgency_level=final_urgency,
@@ -1244,6 +1620,9 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         citations=final_citations,
         disclaimer_ar=DEFAULT_DISCLAIMER_AR,
         escalation_triggered=escalation_triggered,
+        interim_self_care_tips_ar=list(interim_self_care_tips_ar or [])[:4],
+        warning_signs_ar=list(warning_signs_ar or [])[:4],
+        follow_up_guidance_ar=follow_up_guidance_ar,
     )
 
     result_state: TriageState = {
@@ -1260,6 +1639,11 @@ def clinical_assessment_node(state: TriageState) -> TriageState:
         "max_clarification_reached": max_reached,
         "route_taken": route_taken,
         "response": response,
+        "confirmed_symptoms": confirmed_symptoms,
+        "ruled_out_symptoms": ruled_out_symptoms,
+        "symptom_timeline": symptom_timeline,
+        "triggers_and_relievers": triggers_and_relievers,
+        "given_guidance": given_guidance,
     }
     if gemma_assessment is not None:
         result_state["gemma_assessment"] = gemma_assessment
@@ -1369,6 +1753,11 @@ def _persist_session_turn(request: TriageRequest, final_state: TriageState) -> N
             assistant_rationale=response.rationale_ar,
             asked_questions=[] if is_non_clinical_turn else response.clarifying_questions,
             patient_profile=final_state.get("patient_profile"),
+            confirmed_symptoms=final_state.get("confirmed_symptoms", []),
+            ruled_out_symptoms=final_state.get("ruled_out_symptoms", []),
+            symptom_timeline=final_state.get("symptom_timeline", {}),
+            triggers_and_relievers=final_state.get("triggers_and_relievers", {}),
+            given_guidance=final_state.get("given_guidance", []),
             is_greeting=is_greeting_turn,
             is_out_of_scope=is_oos_turn,
         )
@@ -1409,7 +1798,9 @@ def invoke_triage_graph_state(request: TriageRequest) -> TriageState:
         initial_state["is_valid_input"] = False
         initial_state["rejection_reason_ar"] = raw_validation.safe_response_ar
 
-    redacted_session_id = "session_redacted" if contains_pii(request.session_id) else request.session_id
+    redacted_session_id = (
+        "session_redacted" if contains_pii(request.session_id) else request.session_id
+    )
     run_config = {
         "run_name": "shefaguide_triage",
         "tags": [f"mode:{request.input_mode}"],

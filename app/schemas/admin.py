@@ -1,6 +1,7 @@
 """Admin-only analytics and hospital review API contracts."""
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -30,3 +31,18 @@ class AdminHospitalItem(BaseModel):
     is_active: bool = True
     review_note: str | None = None
     updated_at: datetime | None = None
+
+
+class AdminUserItem(BaseModel):
+    id: int
+    name: str
+    email: str
+    role: Literal["patient", "admin"]
+    is_active: bool
+    created_at: datetime
+
+
+class AdminUserRoleUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    role: Literal["patient", "admin"]

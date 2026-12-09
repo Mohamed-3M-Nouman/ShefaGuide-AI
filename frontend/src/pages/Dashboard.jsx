@@ -8,6 +8,7 @@ import {
   createEscalationEventSource,
 } from "../services/api";
 import AdminHospitalManagement from "./AdminHospitalManagement";
+import AdminUserManagement from "./AdminUserManagement";
 
 const CATEGORY_LABELS_AR = {
   cardiopulmonary: "القلب والصدر والتنفس",
@@ -858,6 +859,7 @@ export default function Dashboard() {
           {[
             { id: "overview", label: "المؤشرات والبلاغات" },
             { id: "hospitals", label: "مراجعة المستشفيات" },
+            { id: "users", label: "إدارة المستخدمين والصلاحيات" },
           ].map((tab) => (
             <button
               key={tab.id}
@@ -887,6 +889,8 @@ export default function Dashboard() {
         >
           {activeTab === "hospitals" ? (
             <AdminHospitalManagement />
+          ) : activeTab === "users" ? (
+            <AdminUserManagement />
           ) : (
             <>
         {/* Live SSE Alert Banner */}

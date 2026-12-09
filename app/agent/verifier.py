@@ -123,12 +123,15 @@ def _sanitize_hospital_candidates(
         safe_items.append(
             {
                 "name_ar": name_ar,
-                "governorate_ar": scrub_pii(str(raw_dict.get("governorate_ar") or "").strip()).strip(),
+                "governorate_ar": scrub_pii(
+                    str(raw_dict.get("governorate_ar") or "").strip()
+                ).strip(),
                 "type_ar": scrub_pii(str(raw_dict.get("type_ar") or "").strip()).strip(),
                 "distance_km": dist_km,
             }
         )
     return safe_items
+
 
 _MIN_TIMEOUT_SECONDS: float = 0.5
 _MAX_TIMEOUT_SECONDS: float = 30.0
@@ -186,9 +189,7 @@ _EXTRA_MEDICATION_PATTERNS: tuple[re.Pattern[str], ...] = (
         r"\b\d+\s*(?:ملجم|مجم|جم|جرام|مل|قرص|اقراص|كبسوله|كبسولات|حبايه|حبايات|mg|ml|mcg|g)\b",
         re.IGNORECASE,
     ),
-    re.compile(
-        r"(?:قرص|كبسوله|معلقه|حبايه|برشامه)\s+كل\s+\d*\s*(?:ساعات|ساعه|يوم|ايام)"
-    ),
+    re.compile(r"(?:قرص|كبسوله|معلقه|حبايه|برشامه)\s+كل\s+\d*\s*(?:ساعات|ساعه|يوم|ايام)"),
     re.compile(
         r"(?:^|\s)(?:خد|خدي|اخد|تاخد|تاخدي|تناول|استخدم|اشرب|استعمل)\s+"
         r"(?:دواء|علاج|مضاد\s+حيوي|مسكن|برشام|اقراص|كبسولات|حقن|حقنه|شراب)"
@@ -252,7 +253,14 @@ class _VerifierGeminiCircuitBreaker:
         status_code = getattr(exc, "status_code", None)
         is_quota = status_code == 429 or any(
             token in msg
-            for token in ("429", "resource_exhausted", "resourceexhausted", "quota", "rate_limit", "rate limit")
+            for token in (
+                "429",
+                "resource_exhausted",
+                "resourceexhausted",
+                "quota",
+                "rate_limit",
+                "rate limit",
+            )
         )
         immediate_auth = status_code in (401, 403, 404) or any(
             token in msg for token in ("401", "403", "404")
@@ -333,6 +341,18 @@ class _RawVerifierLLMOutput(BaseModel):
     recommended_specialty_ar: str = Field(default="طبيب عام / طب الأسرة")
     rationale_ar: str = Field(..., min_length=5)
     clarifying_questions: list[str] = Field(default_factory=list, max_length=3)
+    interim_self_care_tips_ar: list[str] = Field(
+        default_factory=list,
+        description="Safe, non-prescriptive interim self-care tips in Egyptian Arabic (rest, hydration, posture, avoiding triggers/exertion — strictly NO drug names or dosages).",
+    )
+    warning_signs_ar: list[str] = Field(
+        default_factory=list,
+        description="Specific escalation red flags to watch for in Egyptian Arabic, directing to 123 / nearest ER if they appear.",
+    )
+    follow_up_guidance_ar: str | None = Field(
+        default=None,
+        description="Context-aware follow-up guidance for the next turn in Egyptian Arabic.",
+    )
     selected_doc_ids: list[str] = Field(default_factory=list)
     rag_grounded: bool = True
     include_nearest_hospitals: bool = False
@@ -451,6 +471,15 @@ def build_out_of_scope_verified_output(
         recommended_specialty_ar=OUT_OF_SCOPE_SPECIALTY_AR,
         rationale_ar=OUT_OF_SCOPE_RATIONALE_AR,
         clarifying_questions=oos_questions,
+        interim_self_care_tips_ar=[
+            "احصل على راحة وراقب أي أعراض جديدة تظهر عليك.",
+            "اشرب كميات كافية من الماء وتجنب المجهود الشاق حتى توضح أعراضك للطبيب.",
+        ],
+        warning_signs_ar=[
+            "إذا ظهرت أعراض شديدة أو مفاجئة مثل ألم صدر أو ضيق تنفس، توجه للطوارئ فوراً.",
+            "إذا شعرت بدوخة شديدة أو إغماء، اتصل بالإسعاف (123) فوراً.",
+        ],
+        follow_up_guidance_ar="لو حاسس بأي أعراض جسدية دلوقتي، احكيلي عنها وهساعدك تتوجه للتخصص المناسب.",
         selected_doc_ids=[],
         rag_grounded=False,
         include_nearest_hospitals=False,
@@ -539,9 +568,19 @@ def build_verifier_prompt(
         "Arabic (`العامية المصرية`) like a caring Egyptian doctor. NEVER use robotic boilerplate "
         'such as "بناءً على الأعراض المذكورة، يُنصح بحجز كشف لدى...".',
         "7. Clarifying Questions & Convergence: Never repeat any question in "
-        "`previously_asked_questions`. Return AT MOST 1 focused, concise Egyptian Arabic "
-        "clarifying question when needed. Converge (`clarifying_questions=[]`) if "
-        "`clarification_count >= 1` and symptoms are clear, or whenever `verified_urgency` is `4`.",
+        "`previously_asked_questions`. Return UP TO 3 focused, concise Egyptian Arabic "
+        "clarifying questions when needed (not just 1). Converge (`clarifying_questions=[]`) if "
+        "`clarification_count >= 1` and symptoms are clear, or whenever `verified_urgency` is `4`.\n"
+        "8. Rich Clinical Guidance: Every clinical response MUST include:\n"
+        "   - `interim_self_care_tips_ar`: 2 to 4 safe, non-prescriptive interim self-care tips in "
+        "   Egyptian Arabic (rest, hydration, posture, avoiding triggers/exertion — strictly NO drug "
+        "   names or dosages).\n"
+        "   - `warning_signs_ar`: 2 to 4 specific escalation red flags to watch for in Egyptian "
+        "   Arabic, directing to 123 / nearest ER if they appear.\n"
+        "   - `follow_up_guidance_ar`: context-aware follow-up guidance for the next turn in "
+        "   Egyptian Arabic.\n"
+        "   If the user asks about self-care (e.g., 'أعمل إيه لحد ما أوصل للدكتور؟'), populate these "
+        "   fields richly and specifically for their symptoms — do not fall back to a generic greeting.",
         "8. Nearest Hospitals Tool Ownership (`include_nearest_hospitals`): You own deciding "
         "whether to surface the nearest hospitals tool results to the patient. "
         "Set `include_nearest_hospitals=true` for actionable clinical referrals (Level 1, Level 2, "
@@ -565,9 +604,7 @@ def build_verifier_prompt(
     if matched_slang_terms:
         compact_slang = [
             {
-                "slang": scrub_pii(
-                    str(item.get("slang") or item.get("slang_id") or "").strip()
-                ),
+                "slang": scrub_pii(str(item.get("slang") or item.get("slang_id") or "").strip()),
                 "meaning_ar": scrub_pii(
                     str(item.get("meaning_ar") or item.get("clinical_term_ar") or "").strip()
                 ),
@@ -578,9 +615,7 @@ def build_verifier_prompt(
             if isinstance(item, dict)
         ]
         if compact_slang:
-            lines.append(
-                f"Matched Egyptian Slang: {json.dumps(compact_slang, ensure_ascii=False)}"
-            )
+            lines.append(f"Matched Egyptian Slang: {json.dumps(compact_slang, ensure_ascii=False)}")
 
     if conversation_context and conversation_context.strip():
         lines.append(f"Conversation Context:\n{scrub_pii(conversation_context.strip())}")
@@ -718,12 +753,7 @@ def audit_and_sanitize_verified_output(
             verification_passed = False
 
         # Ensure out-of-scope response invites describing medical symptoms and never leaks unsafe claims
-        if (
-            has_diag
-            or has_med
-            or len(rationale_candidate) < 10
-            or not raw.out_of_scope
-        ):
+        if has_diag or has_med or len(rationale_candidate) < 10 or not raw.out_of_scope:
             safe_oos_rationale = OUT_OF_SCOPE_RATIONALE_AR
         else:
             safe_oos_rationale = rationale_candidate
@@ -749,7 +779,8 @@ def audit_and_sanitize_verified_output(
             rag_grounded=False,
             include_nearest_hospitals=False,
             verification_notes_internal=scrub_pii(
-                raw.verification_notes_internal or "Out-of-scope non-medical input boundary enforced."
+                raw.verification_notes_internal
+                or "Out-of-scope non-medical input boundary enforced."
             ).strip(),
             verification_passed=verification_passed,
             filtered_violations=filtered_violations,
@@ -862,9 +893,53 @@ def audit_and_sanitize_verified_output(
     if verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION:
         clarifying_questions: list[str] = []
     else:
-        clarifying_questions = kept_questions[:1]
+        clarifying_questions = kept_questions[:3]
 
-    # 7. RAG Citation Whitelist
+    # 7. Sanitize new rich clinical guidance fields through diagnosis/medication/PII scrubbers.
+    raw_self_care = list(raw.interim_self_care_tips_ar or [])
+    clean_self_care: list[str] = []
+    for tip in raw_self_care:
+        if not isinstance(tip, str):
+            continue
+        t = tip.strip()
+        if not t:
+            continue
+        if _has_forbidden_diagnosis(t) or _has_forbidden_medication(t):
+            _append_violation(filtered_violations, "unsafe_self_care_tip_removed")
+            verification_passed = False
+            continue
+        t = scrub_pii(t).strip()
+        if t and t != REDACTED_TOKEN:
+            clean_self_care.append(t)
+
+    raw_warnings = list(raw.warning_signs_ar or [])
+    clean_warnings: list[str] = []
+    for w in raw_warnings:
+        if not isinstance(w, str):
+            continue
+        w = w.strip()
+        if not w:
+            continue
+        if _has_forbidden_diagnosis(w) or _has_forbidden_medication(w):
+            _append_violation(filtered_violations, "unsafe_warning_sign_removed")
+            verification_passed = False
+            continue
+        w = scrub_pii(w).strip()
+        if w and w != REDACTED_TOKEN:
+            clean_warnings.append(w)
+
+    raw_follow_up = (raw.follow_up_guidance_ar or "").strip()
+    if raw_follow_up:
+        if _has_forbidden_diagnosis(raw_follow_up) or _has_forbidden_medication(raw_follow_up):
+            _append_violation(filtered_violations, "unsafe_follow_up_guidance_removed")
+            verification_passed = False
+            raw_follow_up = ""
+        else:
+            raw_follow_up = scrub_pii(raw_follow_up).strip()
+            if raw_follow_up == REDACTED_TOKEN:
+                raw_follow_up = ""
+
+    # 8. RAG Citation Whitelist
     citations_list = list(retrieved_citations or [])
     allowed_doc_ids = {citation.doc_id for citation in citations_list}
     selected_doc_ids: list[str] = []
@@ -901,10 +976,15 @@ def audit_and_sanitize_verified_output(
         out_of_scope=False,
         verified_urgency=verified_urgency,
         symptom_category=symptom_category,
-        red_flag_suspected=bool(any_red_flag or verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION),
+        red_flag_suspected=bool(
+            any_red_flag or verified_urgency == UrgencyLevel.EMERGENCY_ESCALATION
+        ),
         recommended_specialty_ar=recommended_specialty_ar,
         rationale_ar=rationale_ar,
         clarifying_questions=clarifying_questions,
+        interim_self_care_tips_ar=clean_self_care[:4],
+        warning_signs_ar=clean_warnings[:4],
+        follow_up_guidance_ar=raw_follow_up or None,
         selected_doc_ids=selected_doc_ids,
         rag_grounded=raw.rag_grounded,
         include_nearest_hospitals=include_hospitals,
@@ -1067,12 +1147,21 @@ def run_gemini_verification(
             else get_transient_hospital_candidates()
         )
 
+        has_active_clinical_context = bool(
+            conversation_context.strip()
+            or (
+                previously_asked_questions
+                and any(str(q).strip() for q in previously_asked_questions)
+            )
+        )
         if (
             gemma_analysis is not None
             and gemma_analysis.out_of_scope
             and not effective_hospital_lookup
             and not gemma_analysis.red_flag_suspected
-            and evaluate_red_flags(scrubbed_input).urgency_level != UrgencyLevel.EMERGENCY_ESCALATION
+            and evaluate_red_flags(scrubbed_input).urgency_level
+            != UrgencyLevel.EMERGENCY_ESCALATION
+            and not has_active_clinical_context
         ):
             oos_result = build_out_of_scope_verified_output(
                 previously_asked_questions=previously_asked_questions,

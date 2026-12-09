@@ -535,10 +535,7 @@ class VoiceAdapter:
             or getattr(settings, "GEMINI_MODEL", "")
             or "gemini-3.8-flash"
         ).strip()
-        url = (
-            "https://generativelanguage.googleapis.com/v1beta/models/"
-            f"{model}:generateContent"
-        )
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         language_instruction = (
             "Egyptian Arabic (Masri)" if language.lower().startswith("ar") else language
         )
@@ -631,9 +628,9 @@ class VoiceAdapter:
                 provider="fallback_text",
             )
 
-        provider_preference = str(
-            getattr(settings, "STT_PROVIDER", "gemini-groq") or "gemini-groq"
-        ).strip().lower()
+        provider_preference = (
+            str(getattr(settings, "STT_PROVIDER", "gemini-groq") or "gemini-groq").strip().lower()
+        )
         use_gemini = provider_preference in {
             "gemini",
             "gemini-audio",
@@ -715,9 +712,7 @@ class VoiceAdapter:
             except Exception:
                 logger.exception("Unexpected Groq STT error.")
 
-        fallback_provider = (
-            "gemini-audio+groq-whisper" if gemini_was_attempted else "groq-whisper"
-        )
+        fallback_provider = "gemini-audio+groq-whisper" if gemini_was_attempted else "groq-whisper"
         reason = (
             "تعذر تحويل التسجيل إلى نص بالخدمات المتاحة؛ يرجى مراجعة النص الظاهر أو كتابة الأعراض."
             if gemini_was_attempted
@@ -736,7 +731,9 @@ class VoiceAdapter:
         if not spoken_text:
             return None
 
-        tts_model = (getattr(settings, "GEMINI_TTS_MODEL", "") or "gemini-3.8-flash-lite-tts").strip()
+        tts_model = (
+            getattr(settings, "GEMINI_TTS_MODEL", "") or "gemini-3.8-flash-lite-tts"
+        ).strip()
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={api_key}"
         # Pass only the target Arabic transcript: dedicated `-tts` models treat `contents`
         # text verbatim (reading prepended prompts aloud) and reject `systemInstruction`.
@@ -862,7 +859,9 @@ class VoiceAdapter:
         timeout_s = self._resolve_timeout("tts")
         configured_provider = self._resolve_tts_provider()
         spoken_text_ar = ensure_spoken_disclaimer(text, include_disclaimer=include_disclaimer)
-        default_provider = "edge-tts" if "edge" in configured_provider.lower() else configured_provider
+        default_provider = (
+            "edge-tts" if "edge" in configured_provider.lower() else configured_provider
+        )
 
         if configured_provider.lower() in ("browser", "browser-only", "browser-fallback"):
             elapsed_ms = round((time.perf_counter() - start_t) * 1000.0, 3)

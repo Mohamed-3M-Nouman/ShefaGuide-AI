@@ -51,9 +51,7 @@ def _sanitize_session_id(session_id: Any) -> str:
     return cleaned[:64]
 
 
-def format_sse_event(
-    event_name: str, data: dict[str, Any], event_id: str | None = None
-) -> str:
+def format_sse_event(event_name: str, data: dict[str, Any], event_id: str | None = None) -> str:
     """Format an SSE frame (`[id: <id>\\n]event: <name>\\ndata: <json>\\n\\n`)."""
     serialized = json.dumps(data, ensure_ascii=False)
     frame_id = event_id or (
@@ -112,7 +110,11 @@ class EscalationBroadcaster:
         for queue in list(self._subscribers):
             sub_loop = self._subscriber_loops.get(queue)
             try:
-                if sub_loop is not None and not sub_loop.is_closed() and sub_loop is not running_loop:
+                if (
+                    sub_loop is not None
+                    and not sub_loop.is_closed()
+                    and sub_loop is not running_loop
+                ):
                     sub_loop.call_soon_threadsafe(_push, queue)
                 else:
                     _push(queue)

@@ -335,7 +335,9 @@ def test_gemini_tts_sends_only_arabic_transcript_without_prompt_leakage(
     adapter = VoiceAdapter()
     with patch("httpx.AsyncClient.post", new=_fake_post):
         res = async_runner.run(
-            adapter.synthesize_speech("سلامتك ألف سلامة، الأفضل تروح لدكتور باطنة.", include_disclaimer=False)
+            adapter.synthesize_speech(
+                "سلامتك ألف سلامة، الأفضل تروح لدكتور باطنة.", include_disclaimer=False
+            )
         )
 
     assert res.success is True

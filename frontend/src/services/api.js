@@ -3,15 +3,24 @@
  * Handles Zero-PHI requests, Voice Triage, Speech Synthesis, Escalations, and SSE streams.
  */
 
-const API_BASE_URL = (
-  import.meta.env.VITE_API_BASE_URL ?? "http://localhost:8000"
-).replace(/\/+$/, "");
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL ?? "").replace(
+  /\/+$/,
+  ""
+);
 
 const AUTH_TOKEN_STORAGE_KEY = "shefaguide_access_token";
 
 export function getAuthToken() {
   try {
-    return window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY) || "";
+    const persisted = window.localStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (persisted) return persisted;
+    const legacySessionToken = window.sessionStorage.getItem(AUTH_TOKEN_STORAGE_KEY);
+    if (legacySessionToken) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, legacySessionToken);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      return legacySessionToken;
+    }
+    return "";
   } catch {
     return "";
   }
@@ -19,10 +28,15 @@ export function getAuthToken() {
 
 export function setAuthToken(token) {
   try {
-    if (token) window.sessionStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
-    else window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    if (token) {
+      window.localStorage.setItem(AUTH_TOKEN_STORAGE_KEY, token);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    } else {
+      window.localStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+      window.sessionStorage.removeItem(AUTH_TOKEN_STORAGE_KEY);
+    }
   } catch (error) {
-    console.warn("Unable to store the authentication token for this tab:", error);
+    console.warn("Unable to persist the authentication token:", error);
   }
 }
 
@@ -54,7 +68,7 @@ async function authRequest(path, options = {}) {
       throw timeoutError;
     }
     throw new Error(
-      "تعذر الاتصال بالخادم حالياً. تأكد من تشغيل الـ Backend على المنفذ 8000 وحاول مرة أخرى.",
+      "تعذر الاتصال بالخادم حالياً. تحقق من اتصالك بالإنترنت وحاول مرة أخرى.",
       { cause: err }
     );
   } finally {
@@ -72,6 +86,11 @@ async function authRequest(path, options = {}) {
         : formatErrorDetail(data, fallbackMsg)
     );
     error.status = response.status;
+    try {
+      error.detail = data?.detail ?? null;
+    } catch {
+      error.detail = null;
+    }
     throw error;
   }
   return data;
@@ -87,6 +106,44 @@ export function signupPatient(payload) {
 export function loginUser(payload) {
   return authRequest("/api/v1/auth/login", {
     method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function requestPasswordResetOtp(payload) {
+  return authRequest("/api/v1/auth/forgot-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resetPasswordWithOtp(payload) {
+  return authRequest("/api/v1/auth/reset-password", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function verifyEmailWithOtp(payload) {
+  return authRequest("/api/v1/auth/verify-email", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function resendEmailVerification(payload) {
+  return authRequest("/api/v1/auth/resend-verification", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export function sendTriageSummaryEmail(payload) {
+  const token = getAuthToken();
+  if (!token) return Promise.reject(new Error("No active session"));
+  return authRequest("/api/v1/consultations/send-summary-email", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}` },
     body: JSON.stringify(payload),
   });
 }
@@ -107,12 +164,17 @@ export function fetchAccountWorkspace() {
   });
 }
 
-export function saveAccountWorkspace(payload, tokenOverride = getAuthToken()) {
+export function saveAccountWorkspace(
+  payload,
+  tokenOverride = getAuthToken(),
+  options = {}
+) {
   const token = tokenOverride;
   if (!token) return Promise.reject(new Error("No active session"));
   return authRequest("/api/v1/auth/workspace", {
     method: "PUT",
     body: JSON.stringify(payload),
+    keepalive: Boolean(options.keepalive),
     headers: { Authorization: `Bearer ${token}` },
   });
 }
@@ -471,6 +533,25 @@ export async function updateAdminHospitalStatus(hospitalId, payload) {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function fetchAdminUsers() {
+  const url = new URL("/api/v1/admin/users", API_BASE_URL || window.location.origin);
+  return adminJsonRequest(url.toString());
+}
+
+export async function updateAdminUserRole(userId, role) {
+  return adminJsonRequest(
+    new URL(
+      `/api/v1/admin/users/${encodeURIComponent(userId)}/role`,
+      API_BASE_URL || window.location.origin
+    ).toString(),
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ role }),
     }
   );
 }

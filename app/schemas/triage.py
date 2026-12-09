@@ -140,6 +140,18 @@ class TriageResponse(BaseModel):
     disclaimer_ar: str = Field(default=DEFAULT_DISCLAIMER_AR)
     escalation_triggered: bool
     nearest_hospitals: list[NearestHospital] = Field(default_factory=list)
+    interim_self_care_tips_ar: list[str] = Field(
+        default_factory=list,
+        description="Safe, non-prescriptive interim self-care tips in Egyptian Arabic (rest, hydration, posture, avoiding triggers/exertion — strictly NO drug names or dosages).",
+    )
+    warning_signs_ar: list[str] = Field(
+        default_factory=list,
+        description="Specific escalation red flags to watch for in Egyptian Arabic, directing to 123 / nearest ER if they appear.",
+    )
+    follow_up_guidance_ar: str | None = Field(
+        default=None,
+        description="Context-aware follow-up guidance for the next turn in Egyptian Arabic.",
+    )
 
     @field_validator("rationale_ar")
     @classmethod

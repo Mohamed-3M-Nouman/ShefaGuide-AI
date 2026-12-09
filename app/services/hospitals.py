@@ -28,6 +28,7 @@ def _normalize_ar(text: str) -> str:
     )
     return re.sub(r"\s+", " ", cleaned).strip().lower()
 
+
 _HOSPITALS_JSON_PATH = Path(__file__).resolve().parents[2] / "data" / "egypt_hospitals.json"
 
 _NON_HOSPITAL_CLASSIFICATION_VALUES = frozenset(
@@ -293,14 +294,18 @@ EGYPT_HOSPITALS: tuple[dict[str, Any], ...] = (
 
 # Explicit Egyptian/MSA Arabic + English patterns requesting nearest hospitals / ERs
 _HOSPITAL_LOOKUP_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(r"(?:اقرب|قريب[هة]?)\s+(?:مستشف[يي]|مستشفيات|طوار[ئيي]|مركز\s+طوار[ئيي]|مركز\s+طبي)"),
+    re.compile(
+        r"(?:اقرب|قريب[هة]?)\s+(?:مستشف[يي]|مستشفيات|طوار[ئيي]|مركز\s+طوار[ئيي]|مركز\s+طبي)"
+    ),
     re.compile(r"(?:مستشف[يي]|مستشفيات|طوار[ئيي])\s+(?:قريب[هة]?|جنبي|حواليا|بالقرب|مني)"),
     re.compile(r"(?:فين|وين|اين)\s+(?:اقرب\s+)?(?:ال)?(?:مستشف[يي]|مستشفيات|طوار[ئيي])"),
     re.compile(
         r"(?:عايز|محتاج|دورلي\s+علي|ابحث\s+عن|اروح\s+(?:انهي|اي|فين))\s+"
         r"(?:اقرب\s+)?(?:مستشف[يي]|مستشفيات|طوار[ئيي])"
     ),
-    re.compile(r"\b(?:nearest|closest|nearby)\s+(?:hospital|hospitals|er|emergency)\b", re.IGNORECASE),
+    re.compile(
+        r"\b(?:nearest|closest|nearby)\s+(?:hospital|hospitals|er|emergency)\b", re.IGNORECASE
+    ),
 )
 
 # Specialty hint groups: (hint trigger regex, hospital name/type match regex)
@@ -366,9 +371,7 @@ _SPECIALTY_BOOST_RULES: tuple[tuple[re.Pattern[str], re.Pattern[str]], ...] = (
 
 _MAX_PROXIMITY_DELTA_KM = 12.0
 
-_SPECIALTY_RULES: tuple[
-    tuple[str, re.Pattern[str], re.Pattern[str], frozenset[str]], ...
-] = (
+_SPECIALTY_RULES: tuple[tuple[str, re.Pattern[str], re.Pattern[str], frozenset[str]], ...] = (
     (
         "cardiology",
         re.compile(r"(?:قلب|اوعي[هة]\s+دموي[هة]|cardiology|cardiac|heart)"),
@@ -389,7 +392,9 @@ _SPECIALTY_RULES: tuple[
     ),
     (
         "obstetrics_gynecology",
-        re.compile(r"(?:نساء|نسا|توليد|ولاد[هة]|حمل|حامل|obstetric|gynaecolog|gynecolog|maternity)"),
+        re.compile(
+            r"(?:نساء|نسا|توليد|ولاد[هة]|حمل|حامل|obstetric|gynaecolog|gynecolog|maternity)"
+        ),
         re.compile(r"(?:نساء|نسا|توليد|ولاد[هة]|obstetric|gynaecolog|gynecolog|maternity)"),
         frozenset({"obstetrics", "gynaecology", "gynecology", "maternity"}),
     ),
@@ -528,10 +533,7 @@ def haversine_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     phi2 = math.radians(lat2)
     d_phi = math.radians(lat2 - lat1)
     d_lambda = math.radians(lon2 - lon1)
-    a = (
-        math.sin(d_phi / 2.0) ** 2
-        + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
-    )
+    a = math.sin(d_phi / 2.0) ** 2 + math.cos(phi1) * math.cos(phi2) * math.sin(d_lambda / 2.0) ** 2
     a = max(0.0, min(1.0, a))
     c = 2.0 * math.atan2(math.sqrt(a), math.sqrt(1.0 - a))
     return radius_km * c
@@ -554,17 +556,9 @@ def load_egypt_hospitals() -> tuple[dict[str, Any], ...]:
 def _hospital_specialty_values(hospital: dict[str, Any]) -> list[str]:
     specialties = hospital.get("specialties", [])
     if isinstance(specialties, str):
-        values = [
-            value.strip()
-            for value in re.split(r"[;,|]", specialties)
-            if value.strip()
-        ]
+        values = [value.strip() for value in re.split(r"[;,|]", specialties) if value.strip()]
     elif isinstance(specialties, (list, tuple, set)):
-        values = [
-            str(value).strip()
-            for value in specialties
-            if str(value).strip()
-        ]
+        values = [str(value).strip() for value in specialties if str(value).strip()]
     else:
         values = []
     return values
@@ -576,15 +570,10 @@ def _is_non_hospital_facility(hospital: dict[str, Any]) -> bool:
     source_records = hospital.get("source_records")
     if isinstance(source_records, list):
         source_tags.extend(
-            record.get("tags")
-            for record in source_records
-            if isinstance(record, dict)
+            record.get("tags") for record in source_records if isinstance(record, dict)
         )
 
-    names = [
-        str(hospital.get(key) or "")
-        for key in ("name_ar", "name_en", "type_ar")
-    ]
+    names = [str(hospital.get(key) or "") for key in ("name_ar", "name_en", "type_ar")]
     classifications: list[str] = []
     for tags in source_tags:
         if not isinstance(tags, dict):
@@ -613,15 +602,11 @@ def _is_non_hospital_facility(hospital: dict[str, Any]) -> bool:
 
 def _hospital_specialty_categories(hospital: dict[str, Any]) -> set[str]:
     specialty_tags = {
-        value.lower().replace("-", "_")
-        for value in _hospital_specialty_values(hospital)
+        value.lower().replace("-", "_") for value in _hospital_specialty_values(hospital)
     }
 
     name_searchable = _normalize_ar(
-        " ".join(
-            str(hospital.get(key) or "")
-            for key in ("name_ar", "name_en", "type_ar")
-        )
+        " ".join(str(hospital.get(key) or "") for key in ("name_ar", "name_en", "type_ar"))
     )
     name_categories = {
         category
@@ -710,14 +695,11 @@ def find_nearest_hospitals_tool(
     raw_ranked.sort(key=lambda item: item[0])
     active_categories = _active_specialty_categories(specialty_hint)
     candidates = [
-        (dist, hospital, _hospital_specialty_categories(hospital))
-        for dist, hospital in raw_ranked
+        (dist, hospital, _hospital_specialty_categories(hospital)) for dist, hospital in raw_ranked
     ]
     if active_categories:
         candidates = [
-            item
-            for item in candidates
-            if not item[2] or not item[2].isdisjoint(active_categories)
+            item for item in candidates if not item[2] or not item[2].isdisjoint(active_categories)
         ]
     if not candidates:
         return []
@@ -726,8 +708,7 @@ def find_nearest_hospitals_tool(
     is_emergency = urgency_level == 4
     nearest = candidates[:safe_limit]
     results = [
-        _build_nearest_hospital(hospital, distance)
-        for distance, hospital, _categories in nearest
+        _build_nearest_hospital(hospital, distance) for distance, hospital, _categories in nearest
     ]
     if not is_emergency:
         return results

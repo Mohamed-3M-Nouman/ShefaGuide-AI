@@ -35,9 +35,8 @@ function RouteAccess({ children, roles }) {
 }
 
 function LandingRoute() {
-  const { authStatus, authUser } = useApp();
+  const { authStatus } = useApp();
   if (authStatus === "loading") return null;
-  if (authUser?.role === "admin") return <Navigate to="/dashboard" replace />;
   return <LandingPage />;
 }
 
@@ -63,9 +62,9 @@ function AppRoutes() {
       <Routes>
         <Route path="/" element={<LandingRoute />} />
         <Route path="/auth" element={<AuthRoute />} />
-        <Route path="/profile" element={<RouteAccess roles={["patient", "guest"]}><ProfileVaultPage /></RouteAccess>} />
-        <Route path="/triage" element={<RouteAccess roles={["patient", "guest"]}><ChatInterface /></RouteAccess>} />
-        <Route path="/history" element={<RouteAccess roles={["patient", "guest"]}><HistoryArchivePage /></RouteAccess>} />
+        <Route path="/profile" element={<RouteAccess roles={["patient", "guest", "admin"]}><ProfileVaultPage /></RouteAccess>} />
+        <Route path="/triage" element={<RouteAccess roles={["patient", "guest", "admin"]}><ChatInterface /></RouteAccess>} />
+        <Route path="/history" element={<RouteAccess roles={["patient", "guest", "admin"]}><HistoryArchivePage /></RouteAccess>} />
         <Route path="/dashboard" element={<RouteAccess roles={["admin"]}><Dashboard /></RouteAccess>} />
         <Route
           path="*"

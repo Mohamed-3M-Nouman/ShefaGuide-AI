@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from "react";
-import { synthesizeVoice, fetchNearestHospitals } from "../services/api";
+import { synthesizeVoice, fetchNearestHospitals, sendTriageSummaryEmail } from "../services/api";
 import { useApp } from "../context/appContext";
 import { requestBrowserLocation } from "../utils/geolocation";
 
@@ -183,6 +183,11 @@ export default function TriageCard({
   const [isLoadingAudio, setIsLoadingAudio] = useState(false);
   const [audioError, setAudioError] = useState(null);
   const [summaryFeedback, setSummaryFeedback] = useState("");
+  const [emailSummaryState, setEmailSummaryState] = useState("idle"); // idle | sending | sent | error
+  const [emailSummaryMsg, setEmailSummaryMsg] = useState("");
+  const [showFollowUp, setShowFollowUp] = useState(false);
+  const [followUpNote, setFollowUpNote] = useState("");
+  const [followUpRemindAt, setFollowUpRemindAt] = useState("");
   const [showFullDetailsEarly, setShowFullDetailsEarly] = useState(false);
   const storageKey = getLiveHospitalsStorageKey(
     sessionId || response?.session_id,
@@ -470,6 +475,9 @@ export default function TriageCard({
     disclaimer_ar,
     escalation_triggered,
     escalation_note,
+    interim_self_care_tips_ar = [],
+    warning_signs_ar = [],
+    follow_up_guidance_ar,
   } = response;
 
   const redFlags =
@@ -648,6 +656,32 @@ export default function TriageCard({
     setSummaryFeedback("سيُفتح واتساب برسالة جاهزة؛ لن تُرسل إلا بعد تأكيدك هناك.");
   }
 
+  async function handleSendSummaryEmail() {
+    if (emailSummaryState === "sending") return;
+    if (authStatus !== "authenticated") {
+      setEmailSummaryState("error");
+      setEmailSummaryMsg("سجّل الدخول أولاً لإرسال التقرير إلى بريدك الإلكتروني.");
+      return;
+    }
+    setEmailSummaryState("sending");
+    setEmailSummaryMsg("");
+    try {
+      const result = await sendTriageSummaryEmail({
+        triage: response,
+        follow_up_note: followUpNote.trim() || null,
+        follow_up_remind_at: followUpRemindAt.trim() || null,
+      });
+      setEmailSummaryState("sent");
+      setEmailSummaryMsg(result?.message || "تم إرسال نسخة من التقرير إلى بريدك الإلكتروني.");
+      setShowFollowUp(false);
+      setFollowUpNote("");
+      setFollowUpRemindAt("");
+    } catch (error) {
+      setEmailSummaryState("error");
+      setEmailSummaryMsg(error?.message || "تعذر إرسال التقرير. حاول مرة أخرى.");
+    }
+  }
+
   async function handleAudioPlayback() {
     if (isPlayingAudio || isLoadingAudio) {
       cleanupAudioResources();
@@ -784,6 +818,40 @@ export default function TriageCard({
           {rationale_ar}
         </p>
 
+        {interim_self_care_tips_ar.length > 0 || warning_signs_ar.length > 0 || follow_up_guidance_ar ? (
+          <div className="mt-4 rounded-2xl border border-teal-100 bg-teal-50/60 p-4 dark:border-teal-900/60 dark:bg-teal-950/30">
+            {interim_self_care_tips_ar.length > 0 && (
+              <>
+                <h3 className="text-xs sm:text-sm font-extrabold text-teal-950 dark:text-teal-200">
+                  🛡️ إرشادات أمان مؤقتة لحين زيارة الطبيب
+                </h3>
+                <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                  {interim_self_care_tips_ar.map((tip, index) => (
+                    <li key={`self-care-${index}`}>{tip}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {warning_signs_ar.length > 0 && (
+              <>
+                <h3 className="text-xs sm:text-sm font-extrabold text-red-950 dark:text-red-200 mt-3">
+                  🚨 علامات خطر تستدعي التوجه للطوارئ فوراً
+                </h3>
+                <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                  {warning_signs_ar.map((sign, index) => (
+                    <li key={`warning-${index}`}>{sign}</li>
+                  ))}
+                </ul>
+              </>
+            )}
+            {follow_up_guidance_ar && (
+              <p className="mt-3 text-sm text-slate-700 dark:text-slate-300 italic">
+                {follow_up_guidance_ar}
+              </p>
+            )}
+          </div>
+        ) : null}
+
         <div className="mt-4 rounded-2xl border border-indigo-100 bg-indigo-50/50 p-4 dark:border-indigo-900/60 dark:bg-indigo-950/30">
           <h3 className="text-xs sm:text-sm font-extrabold text-indigo-950 dark:text-indigo-200">
             🩺 أسئلة سريعة لمساعدتك في توضيح حالتك:
@@ -895,6 +963,40 @@ export default function TriageCard({
         {recommended_specialty}
       </h2>
       <p className="mt-2.5 text-sm sm:text-base leading-8">{rationale_ar}</p>
+
+      {interim_self_care_tips_ar.length > 0 || warning_signs_ar.length > 0 || follow_up_guidance_ar ? (
+        <div className="mt-4 rounded-2xl border border-teal-100 bg-teal-50/60 p-4 dark:border-teal-900/60 dark:bg-teal-950/30">
+          {interim_self_care_tips_ar.length > 0 && (
+            <>
+              <h3 className="text-xs sm:text-sm font-extrabold text-teal-950 dark:text-teal-200">
+                🛡️ إرشادات أمان مؤقتة لحين زيارة الطبيب
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                {interim_self_care_tips_ar.map((tip, index) => (
+                  <li key={`self-care-${index}`}>{tip}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {warning_signs_ar.length > 0 && (
+            <>
+              <h3 className="text-xs sm:text-sm font-extrabold text-red-950 dark:text-red-200 mt-3">
+                🚨 علامات خطر تستدعي التوجه للطوارئ فوراً
+              </h3>
+              <ul className="mt-2 space-y-1.5 text-sm text-slate-800 dark:text-slate-200 list-disc pl-4">
+                {warning_signs_ar.map((sign, index) => (
+                  <li key={`warning-${index}`}>{sign}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          {follow_up_guidance_ar && (
+            <p className="mt-3 text-sm text-slate-700 dark:text-slate-300 italic">
+              {follow_up_guidance_ar}
+            </p>
+          )}
+        </div>
+      ) : null}
 
       {/* Level 4 Emergency Callout with clickable tel:123 */}
       {isEmergency && (
@@ -1143,6 +1245,68 @@ export default function TriageCard({
         >
           <span>💬 مشاركة عبر واتساب</span>
         </button>
+
+        <button
+          type="button"
+          onClick={() => {
+            setShowFollowUp((prev) => !prev);
+            setEmailSummaryMsg("");
+          }}
+          className="inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 shadow-xs hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:bg-slate-800 transition-colors cursor-pointer"
+        >
+          <span>📧 إرسال نسخة من التقرير وتذكير المتابعة إلى بريدي الإلكتروني</span>
+        </button>
+
+        {showFollowUp && (
+          <div className="w-full space-y-3 rounded-2xl border border-slate-200 bg-white/90 p-4 dark:border-slate-700 dark:bg-slate-900/80">
+            <div>
+              <label htmlFor="follow-up-note" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                ملاحظة المتابعة (اختياري)
+              </label>
+              <input
+                id="follow-up-note"
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white"
+                value={followUpNote}
+                onChange={(e) => setFollowUpNote(e.target.value)}
+                maxLength={500}
+                placeholder="مثال: أعد المتابعة بعد يومين إن استمرت الأعراض"
+              />
+            </div>
+            <div>
+              <label htmlFor="follow-up-date" className="mb-1.5 block text-xs font-bold text-slate-700 dark:text-slate-300">
+                موعد تذكير المتابعة (اختياري)
+              </label>
+              <input
+                id="follow-up-date"
+                type="date"
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-sm text-slate-900 outline-none transition focus:border-[#0D9488] focus:ring-2 focus:ring-teal-100 dark:border-slate-700 dark:bg-slate-800 dark:text-white font-en"
+                value={followUpRemindAt}
+                onChange={(e) => setFollowUpRemindAt(e.target.value)}
+              />
+            </div>
+            <button
+              type="button"
+              onClick={handleSendSummaryEmail}
+              disabled={emailSummaryState === "sending"}
+              className="w-full rounded-2xl bg-[#0D9488] px-5 py-3 text-sm font-bold text-white shadow-sm transition-colors hover:bg-teal-700 disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer"
+            >
+              {emailSummaryState === "sending" ? "جاري الإرسال..." : "تأكيد الإرسال إلى بريدي"}
+            </button>
+            {emailSummaryMsg && (
+              <p
+                role="status"
+                aria-live="polite"
+                className={`text-xs font-medium ${
+                  emailSummaryState === "error"
+                    ? "text-rose-600 dark:text-rose-300"
+                    : "text-teal-700 dark:text-teal-300"
+                }`}
+              >
+                {emailSummaryMsg}
+              </p>
+            )}
+          </div>
+        )}
 
         {showFullDetailsEarly && !isEmergency && clarifying_questions.length > 0 && (
           <button

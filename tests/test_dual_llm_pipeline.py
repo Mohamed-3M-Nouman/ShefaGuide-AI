@@ -1108,4 +1108,3 @@ def test_tools_gemini_429_opens_300s_breaker_and_skips_directly_to_sovereigneg(
         assert v2.verifier_provider == "sovereigneg"
         assert len(quota_gemini.calls) == 1
         assert len(sovereign_verifier.calls) == 2
-

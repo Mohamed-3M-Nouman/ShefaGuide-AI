@@ -22,7 +22,7 @@ from fastapi import APIRouter, BackgroundTasks, Depends, FastAPI, Header, Query,
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.exc import SQLAlchemyError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -31,6 +31,7 @@ from app.agent.summary import _safe_empty_summary, summary_router
 from app.api.auth import (
     bearer_token_from_header,
     ensure_db_engine,
+    get_current_user,
     is_active_admin_token,
     jwt_auth_configured,
     require_admin,
@@ -40,10 +41,13 @@ from app.core.config import configure_langsmith_tracing, settings
 from app.core.rate_limiter import extract_client_ip, rate_limiter
 from app.core.regions import normalize_governorate
 from app.core.sse import escalation_broadcaster
+from app.db.models import User
 from app.safety.pii_scrubber import REDACTED_TOKEN, contains_pii, scrub_pii
 from app.schemas.admin import (
     AdminAnalyticsResponse,
     AdminHospitalItem,
+    AdminUserItem,
+    AdminUserRoleUpdate,
     HospitalReviewUpdate,
 )
 from app.schemas.triage import (
@@ -66,7 +70,7 @@ from app.schemas.triage import (
     VoiceTriageRequest,
     VoiceTriageResponse,
 )
-from app.services import triage_service
+from app.services import email_service, triage_service
 from app.services.triage_service import create_fallback_triage_response
 from app.voice import decode_audio_base64, ensure_spoken_disclaimer, voice_adapter
 
@@ -428,9 +432,7 @@ async def persist_audit_log(
             if safe_governorate:
                 from app.db.crud import increment_governorate_daily_activity
 
-                await increment_governorate_daily_activity(
-                    session, governorate=safe_governorate
-                )
+                await increment_governorate_daily_activity(session, governorate=safe_governorate)
             return str(escalation_row.id) if escalation_row is not None else None
     except Exception as exc:
         logger.warning("Audit DB interaction logging skipped: %s", scrub_pii(str(exc)))
@@ -1341,12 +1343,8 @@ def create_app() -> FastAPI:
             norm_status = status_filter.strip().lower() if status_filter else None
             if norm_status in ("all", ""):
                 norm_status = None
-            start_at = (
-                datetime.combine(start_date, datetime_time.min, UTC) if start_date else None
-            )
-            end_at = (
-                datetime.combine(end_date, datetime_time.max, UTC) if end_date else None
-            )
+            start_at = datetime.combine(start_date, datetime_time.min, UTC) if start_date else None
+            end_at = datetime.combine(end_date, datetime_time.max, UTC) if end_date else None
 
             session_factory = create_session_factory(engine)
             async with session_factory() as session:
@@ -1673,8 +1671,7 @@ def create_app() -> FastAPI:
         return AdminAnalyticsResponse(
             **metrics,
             active_governorates=[
-                {"governorate": governorate, "count": count}
-                for governorate, count in regions
+                {"governorate": governorate, "count": count} for governorate, count in regions
             ],
         )
 
@@ -1746,6 +1743,95 @@ def create_app() -> FastAPI:
         items.sort(key=lambda item: (item.governorate_ar or "", item.name_ar))
         return {"items": items, "count": len(items)}
 
+    @api_v1_router.get(
+        "/admin/users",
+        summary="List registered users and their roles",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def get_admin_users(
+        _admin: Any = Depends(require_admin),
+    ) -> dict[str, Any]:
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            )
+        from app.db.crud import create_session_factory, list_users
+
+        try:
+            async with create_session_factory(engine)() as session:
+                users = await list_users(session)
+        except SQLAlchemyError as exc:
+            logger.warning("Admin user list query failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            ) from exc
+        items = [
+            AdminUserItem(
+                id=user.id,
+                name=user.name,
+                email=user.email,
+                role=user.role,  # type: ignore[arg-type]
+                is_active=user.is_active,
+                created_at=user.created_at,
+            )
+            for user in users
+        ]
+        return {"items": items, "count": len(items)}
+
+    @api_v1_router.patch(
+        "/admin/users/{user_id}/role",
+        response_model=AdminUserItem,
+        summary="Promote or demote a user's role",
+        tags=["Admin"],
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def patch_admin_user_role(
+        user_id: int,
+        payload: AdminUserRoleUpdate,
+        admin: Any = Depends(require_admin),
+    ) -> AdminUserItem:
+        if user_id == admin.id and payload.role != "admin":
+            raise StarletteHTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="لا يمكنك إزالة صلاحية المشرف عن حسابك الحالي.",
+            )
+        engine = getattr(app.state, "db_engine", None)
+        if engine is None:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            )
+        from app.db.crud import create_session_factory, get_user_by_id
+
+        try:
+            async with create_session_factory(engine)() as session, session.begin():
+                target_user = await get_user_by_id(session, user_id)
+                if target_user is None:
+                    raise StarletteHTTPException(
+                        status_code=status.HTTP_404_NOT_FOUND,
+                        detail="User not found",
+                    )
+                target_user.role = payload.role
+                await session.flush()
+                return AdminUserItem(
+                    id=target_user.id,
+                    name=target_user.name,
+                    email=target_user.email,
+                    role=target_user.role,  # type: ignore[arg-type]
+                    is_active=target_user.is_active,
+                    created_at=target_user.created_at,
+                )
+        except SQLAlchemyError as exc:
+            logger.warning("Admin user role update failed: %s", type(exc).__name__)
+            raise StarletteHTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Account database is unavailable",
+            ) from exc
+
     @api_v1_router.patch(
         "/admin/hospitals/{hospital_id}",
         response_model=AdminHospitalItem,
@@ -1762,11 +1848,7 @@ def create_app() -> FastAPI:
         from app.services.hospitals import load_egypt_hospitals
 
         hospital = next(
-            (
-                item
-                for item in load_egypt_hospitals()
-                if str(item.get("id")) == hospital_id
-            ),
+            (item for item in load_egypt_hospitals() if str(item.get("id")) == hospital_id),
             None,
         )
         if hospital is None:
@@ -1840,6 +1922,54 @@ def create_app() -> FastAPI:
 
     # Authentication: /api/v1/auth/signup, /api/v1/auth/login, /api/v1/auth/me
     api_v1_router.include_router(auth_router, dependencies=[Depends(_enforce_rate_limit)])
+
+    class SendTriageSummaryEmailRequest(BaseModel):
+        """Authenticated request to email a triage/guidance report to the user."""
+
+        model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+        triage: TriageResponse
+        follow_up_note: str | None = Field(default=None, max_length=500)
+        follow_up_remind_at: str | None = Field(default=None, max_length=64)
+
+    class SendTriageSummaryEmailResponse(BaseModel):
+        success: bool
+        message: str
+
+    @api_v1_router.post(
+        "/consultations/send-summary-email",
+        response_model=SendTriageSummaryEmailResponse,
+        summary="Email a copy of the preliminary triage report and optional follow-up reminder",
+        dependencies=[Depends(_enforce_rate_limit)],
+    )
+    async def send_triage_summary_email_endpoint(
+        request: Request,
+        user: User = Depends(get_current_user),
+    ) -> SendTriageSummaryEmailResponse:
+        try:
+            raw = await request.json()
+        except Exception:  # noqa: BLE001
+            raw = {}
+        body = SendTriageSummaryEmailRequest.model_validate(raw)
+        if not user.is_verified:
+            raise StarletteHTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="يجب تأكيد بريدك الإلكتروني أولاً.",
+            )
+        follow_up: dict[str, object] | None = None
+        if body.follow_up_note or body.follow_up_remind_at:
+            follow_up = {
+                "note": body.follow_up_note,
+                "remind_at": body.follow_up_remind_at,
+            }
+        subject, text_body, html_body = email_service.build_triage_summary_email(
+            body.triage.model_dump(mode="json"), follow_up
+        )
+        email_service.send_email(user.email, subject, text_body, html_body)
+        return SendTriageSummaryEmailResponse(
+            success=True,
+            message="تم إرسال نسخة من التقرير إلى بريدك الإلكتروني.",
+        )
 
     # Mount API v1 router and AI Doctor Summary router
     app.include_router(api_v1_router)
